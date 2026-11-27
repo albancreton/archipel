@@ -14,7 +14,8 @@
 //! | command output under `_meta.terminal_*` | `terminal_update`, `terminal_output_chunk` |
 //! | diff as old and new text | diff as a patch |
 //! | config options keyed by `id` | keyed by `configId` |
-//! | `current_mode_update` | dropped; v2 has no modes |
+//! | modes (`session/set_mode`, `current_mode_update`) | a `mode` config option, unless the adapter has one |
+//! | a request refused with "authentication required" | the same, and `auth/status_update` |
 //! | `session/load`, which always replays | `session/resume`, replaying only when asked |
 //! | a permission request with `toolCall` | the same with the tool call under `subject` |
 //!
@@ -77,18 +78,63 @@ pub fn hello() -> Value {
 
 /// A v1 `initialize` result in the v2 shape. `name` is used when the adapter does not say
 /// what it is.
+///
+/// Listing and reopening sessions are not capabilities in v2: every adapter is asked. The
+/// translation answers for an adapter that cannot (see [`Acp`]).
 #[must_use]
 pub fn welcome(v1: &Value, name: &str) -> Value {
+    let has = |pointer: &str| {
+        v1.pointer(pointer)
+            .is_some_and(|value| !matches!(value, Value::Null | Value::Bool(false)))
+    };
     let mut prompt = Map::new();
-    if v1.pointer("/agentCapabilities/promptCapabilities/image") == Some(&json!(true)) {
-        prompt.insert("image".to_owned(), json!({}));
+    for kind in ["image", "audio", "embeddedContext"] {
+        if has(&format!("/agentCapabilities/promptCapabilities/{kind}")) {
+            prompt.insert(kind.to_owned(), json!({}));
+        }
     }
+    let mut session = Map::new();
+    session.insert("prompt".to_owned(), prompt.into());
+    // Every v1 adapter takes MCP servers that are programs.
+    let mut mcp = Map::from_iter([("stdio".to_owned(), json!({}))]);
+    if has("/agentCapabilities/mcpCapabilities/http") {
+        mcp.insert("http".to_owned(), json!({}));
+    }
+    session.insert("mcp".to_owned(), mcp.into());
+    for kind in ["delete", "fork", "additionalDirectories"] {
+        if has(&format!("/agentCapabilities/sessionCapabilities/{kind}")) {
+            session.insert(kind.to_owned(), json!({}));
+        }
+    }
+    let methods: Vec<Value> = v1["authMethods"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|method| {
+            // v1 names the key `id` and leaves the type out when the adapter signs in itself.
+            let mut method = method.clone();
+            if let Some(object) = method.as_object_mut() {
+                if let Some(id) = object.remove("id") {
+                    object.insert("methodId".to_owned(), id);
+                }
+                object.entry("type").or_insert_with(|| "agent".into());
+            }
+            method
+        })
+        .collect();
     json!({
         "protocolVersion": 2,
         "info": v1.get("agentInfo").cloned().unwrap_or_else(|| json!({"name": name, "version": "0"})),
-        "capabilities": {"session": {"prompt": prompt}},
-        "authMethods": [],
+        // `auth.status`: the translation says when the adapter asks for a sign-in.
+        "capabilities": {"session": session, "auth": {"status": {}}},
+        "authMethods": methods,
     })
+}
+
+/// Whether a response is the adapter saying that the user must sign in first.
+#[must_use]
+pub fn needs_login(response: &Value) -> bool {
+    response.pointer("/error/code") == Some(&json!(-32000))
 }
 
 /// A `notice` update made from a failed response.
@@ -237,6 +283,11 @@ pub struct Session {
     pub outstanding: usize,
     /// The run of chunks being streamed: its kind and the `messageId` given to it.
     stream: Option<(String, String)>,
+    /// The session's config options as last heard, in the v2 shape.
+    options: Vec<Value>,
+    /// The session's v1 modes (`currentModeId`, `availableModes`), if the adapter has modes
+    /// and no config option that says the same.
+    modes: Option<Value>,
 }
 
 impl Session {
@@ -305,6 +356,68 @@ impl Session {
         ]
     }
 
+    /// Takes in the answer to `session/new`, `session/load`, `session/resume` or
+    /// `session/set_config_option`, and returns the session's config options in the v2 shape.
+    ///
+    /// v2 has no modes: a setting like any other says the same. An adapter that only has
+    /// modes gets a `mode` option made from them (see [`Session::sets_mode`]).
+    pub fn settings(&mut self, answer: &Value) -> Value {
+        if let Some(heard) = answer.get("configOptions")
+            && let Value::Array(options) = config_options(Some(heard))
+        {
+            self.options = options;
+        }
+        if let Some(modes) = answer.get("modes").filter(|modes| modes.is_object()) {
+            self.modes = Some(modes.clone());
+        }
+        self.config_options()
+    }
+
+    /// Whether the `mode` option is one made here from the adapter's modes, so that setting
+    /// it is `session/set_mode`.
+    #[must_use]
+    pub fn sets_mode(&self) -> bool {
+        self.modes.is_some() && !self.options.iter().any(is_mode)
+    }
+
+    /// The mode was set, by the daemon or by the adapter.
+    pub fn mode_set(&mut self, mode: &Value) {
+        if let Some(modes) = &mut self.modes {
+            modes["currentModeId"] = mode.clone();
+        }
+    }
+
+    /// The config options in the v2 shape, with the modes as one of them if need be.
+    #[must_use]
+    pub fn config_options(&self) -> Value {
+        let mut options = self.options.clone();
+        if self.sets_mode()
+            && let Some(modes) = &self.modes
+        {
+            let choices: Vec<Value> = modes["availableModes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|mode| {
+                    let mut choice = json!({"value": mode["id"], "name": mode["name"]});
+                    if let Some(description) = mode.get("description") {
+                        choice["description"] = description.clone();
+                    }
+                    choice
+                })
+                .collect();
+            options.push(json!({
+                "configId": "mode",
+                "name": "Mode",
+                "category": "mode",
+                "type": "select",
+                "currentValue": modes["currentModeId"],
+                "options": choices,
+            }));
+        }
+        options.into()
+    }
+
     /// Turns one v1 update into the v2 updates that say the same.
     pub fn translate(&mut self, update: &Value, ids: &Ids) -> Vec<Value> {
         let kind = text(update, "/sessionUpdate").unwrap_or_default();
@@ -328,14 +441,25 @@ impl Session {
             }
             "config_option_update" => {
                 let mut changed = update.clone();
-                changed["configOptions"] = config_options(update.get("configOptions"));
+                changed["configOptions"] = self.settings(update);
                 vec![changed]
             }
-            // v2 has no modes.
+            // v2 has no modes. One that is no config option of the adapter's is one here.
+            "current_mode_update" if self.sets_mode() => {
+                self.mode_set(&update["currentModeId"]);
+                vec![json!({
+                    "sessionUpdate": "config_option_update",
+                    "configOptions": self.config_options(),
+                })]
+            }
             "current_mode_update" => Vec::new(),
             _ => vec![update.clone()],
         }
     }
+}
+
+fn is_mode(option: &Value) -> bool {
+    option["configId"] == "mode" || option["category"] == "mode"
 }
 
 /// An adapter that speaks ACP v1 or v2. Which one is found out when it answers `initialize`.
@@ -456,6 +580,7 @@ async fn run(mut daemon: Link, mut adapter: Link, known_v1: bool, ids: Ids) {
         calls: HashMap::new(),
         asks: HashMap::new(),
         next: 0,
+        logged_out: false,
     };
     translator.send(result(&id, translator.welcome()));
     for message in early_adapter {
@@ -509,6 +634,13 @@ enum Call {
     },
     Config {
         id: Value,
+        session: String,
+    },
+    /// `session/set_mode`, standing in for setting the `mode` option.
+    Mode {
+        id: Value,
+        session: String,
+        mode: Value,
     },
     /// `session/resume`, or `session/load` standing in for it. `replayed` says whether the
     /// daemon asked for the history; a `session/load` sends it either way.
@@ -535,6 +667,8 @@ struct Translator {
     /// Requests passed from the adapter to the daemon: our id, and the adapter's.
     asks: HashMap<String, Value>,
     next: u64,
+    /// The adapter said that the user must sign in, and nothing has worked since.
+    logged_out: bool,
 }
 
 impl Translator {
@@ -634,7 +768,29 @@ impl Translator {
                 self.call(Call::Prompt { session }, "session/prompt", params);
             }
             (Some("session/set_config_option"), Some(id)) => {
-                self.call(Call::Config { id }, "session/set_config_option", params);
+                let Some(session) = session else {
+                    return self.send(failure(&id, "expected a sessionId"));
+                };
+                let entry = self.sessions.entry(session.clone()).or_default();
+                if params["configId"] == "mode" && entry.sets_mode() {
+                    let mode = params["value"].clone();
+                    let params = json!({"sessionId": session, "modeId": mode});
+                    self.call(Call::Mode { id, session, mode }, "session/set_mode", params);
+                } else {
+                    let params = json!({
+                        "sessionId": session,
+                        "configId": params["configId"],
+                        "value": params["value"],
+                    });
+                    let call = Call::Config { id, session };
+                    self.call(call, "session/set_config_option", params);
+                }
+            }
+            // v2 asks every adapter for its sessions. One that keeps no list has none.
+            (Some("session/list"), Some(id))
+                if !self.can("/agentCapabilities/sessionCapabilities/list") =>
+            {
+                self.send(result(&id, json!({"sessions": []})));
             }
             // Not a method the translation knows: pass it on and let the adapter decide.
             (Some(method), Some(id)) => self.call(Call::Relay { id }, method, params),
@@ -691,14 +847,26 @@ impl Translator {
 
     fn answered(&mut self, call: Call, response: &Value) {
         let answer = response.get("result");
+        // v1 has no word for the sign-in state: a request is refused, or it is not.
+        let logged_out = needs_login(response);
+        if logged_out != self.logged_out && (logged_out || answer.is_some()) {
+            self.logged_out = logged_out;
+            let state = if logged_out {
+                "unauthenticated"
+            } else {
+                "authenticated"
+            };
+            self.send(json!({"jsonrpc": "2.0", "method": "auth/status_update", "params": {"state": state}}));
+        }
         match call {
             Call::New { id, cwd } => {
                 let Some(session) = answer.and_then(|answer| text(answer, "/sessionId")) else {
                     return self.send(relay(&id, response));
                 };
                 // The adapter may have spoken about the session before answering.
-                self.sessions.entry(session.to_owned()).or_default().cwd = cwd;
-                let options = config_options(answer.and_then(|a| a.get("configOptions")));
+                let entry = self.sessions.entry(session.to_owned()).or_default();
+                entry.cwd = cwd;
+                let options = entry.settings(answer.unwrap_or(&Value::Null));
                 self.send(result(
                     &id,
                     json!({"sessionId": session, "configOptions": options}),
@@ -711,24 +879,34 @@ impl Translator {
                 };
                 self.emit(&session, updates);
             }
-            Call::Config { id } => match answer {
+            Call::Config { id, session } => match answer {
                 Some(answer) => {
-                    let options = config_options(answer.get("configOptions"));
+                    let entry = self.sessions.entry(session).or_default();
+                    let options = entry.settings(answer);
                     self.send(result(&id, json!({ "configOptions": options })));
                 }
                 None => self.send(relay(&id, response)),
             },
+            Call::Mode { id, session, mode } => {
+                if answer.is_none() {
+                    return self.send(relay(&id, response));
+                }
+                let entry = self.sessions.entry(session).or_default();
+                entry.mode_set(&mode);
+                let options = entry.config_options();
+                self.send(result(&id, json!({ "configOptions": options })));
+            }
             Call::Load {
                 id,
                 session,
                 replayed,
             } => {
-                if let Some(entry) = self.sessions.get_mut(&session) {
-                    entry.break_stream();
-                }
                 let Some(answer) = answer else {
                     return self.send(relay(&id, response));
                 };
+                let entry = self.sessions.entry(session.clone()).or_default();
+                entry.break_stream();
+                let options = entry.settings(answer);
                 // What ACP asks of a resume: the replay if any, the current state, the answer.
                 let mut updates = Vec::new();
                 if replayed {
@@ -738,7 +916,6 @@ impl Translator {
                     json!({"sessionUpdate": "state_update", "state": "idle", "background": []}),
                 );
                 self.emit(&session, updates);
-                let options = config_options(answer.get("configOptions"));
                 self.send(result(&id, json!({ "configOptions": options })));
             }
             Call::Relay { id } => self.send(relay(&id, response)),

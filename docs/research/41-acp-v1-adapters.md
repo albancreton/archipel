@@ -34,9 +34,22 @@ The daemon also never looked at the version an adapter answered `initialize` wit
 - A prompt answered with text; the session got its title.
 - A prompt that reads a file and runs a command: a thought, a `read` tool call, an `execute` tool call that waited on an approval (`allow`, `deny`), the answer passed back, the command's output in the tool call, `idle · end_turn`.
 
+## What Pi never needed
+
+Added the same day, and tried with `agy acp` where it has the thing.
+
+- **What the adapter can do** is said in v2 terms: images, audio and embedded context in a prompt, MCP servers, `delete`, `fork` and `additionalDirectories`. Listing and reopening sessions are not capabilities in v2, so an adapter without a list answers with an empty one. The Pi profile still says only what was tried with Pi.
+- **Sign-in.** v1 has no word for the sign-in state; a request is refused with code -32000, or it is not. The translation says `auth/status_update` `unauthenticated` at such a refusal, which is what makes the daemon report `needs_login`, and `authenticated` at the first request that works after it. The sign-in methods are passed on in the v2 shape.
+- **Modes** become a `mode` config option, set with `session/set_mode`, when the adapter has modes and no option for them. `agy acp` has both and its own option is used.
+- **`session/resume`** is used when the adapter has it and no history is asked for; otherwise `session/load`, with its replay dropped.
+
+Live: `archipel sessions` listed the earlier session; `mode`, `model` and `thought_level` were set and read back; after the daemon was stopped and started, the session was reopened with `session/resume` and answered a prompt.
+
 ## Not done
 
-- **Whatever Pi never sent.** `authMethods` are not passed on (the answer says none), modes are dropped, and of the adapter's capabilities only images are reported. Antigravity has sign-in methods, and session `resume`, `close` and `list`.
-- **Recordings of Antigravity**, and so any test of it. The live run above is the only evidence.
+- **A session reopened in `agy acp` is back on the default model and thinking level** (the mode was not checked). Seen live: `gemini-3.8-flash` and `low` were set, and after a restart the session said `gemini-4-hydrogen` and `high`. The `acp.restore-settings` addon exists for this fault in Claude's adapter, but it applies to adapters with `session.options`, and it sends the settings on `session/resume`, which the translation does not act on yet.
+- **A logged-out adapter is `ready` until something is refused.** There is nothing to ask a v1 adapter before that.
+- **Questions.** v2 calls them `elicitation/create`. What a v1 adapter sends is passed on under its own name; none was seen.
+- **Recordings of Antigravity**, and so any test of it. The live runs above are the only evidence.
 - **What Antigravity sends that is its own**: the path in a `read` call's title is relative to somewhere else (`../../../../private/tmp/…`), and command output arrives as text in the tool call, not as a terminal. Plans, subagents and questions were not tried.
 - **A v1 adapter that asks the client to read files or run commands** (`fs/*`, `terminal/*`). The greeting says the daemon does neither.

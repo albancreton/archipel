@@ -725,7 +725,13 @@ impl Translator {
 
     /// `pi-acp`'s `initialize` result in the v2 shape.
     fn welcome_v2(&self) -> Value {
-        v1::welcome(self.welcome.as_ref().unwrap_or(&Value::Null), "pi-acp")
+        let mut welcome = v1::welcome(self.welcome.as_ref().unwrap_or(&Value::Null), "pi-acp");
+        // Only what was tried with Pi is said: `pi-acp` names more than this profile passes on.
+        let image = welcome["capabilities"]["session"]["prompt"].get("image");
+        let prompt = image.map_or_else(|| json!({}), |image| json!({ "image": image }));
+        welcome["capabilities"] = json!({"session": {"prompt": prompt}});
+        welcome["authMethods"] = json!([]);
+        welcome
     }
 }
 

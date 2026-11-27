@@ -252,6 +252,290 @@ async fn when_the_adapter_goes_away_so_does_the_link() {
     }
 }
 
+/// A v1 adapter held by the test, already greeted. Returns the daemon's end, the adapter's
+/// end, and the answer the daemon got.
+async fn greeted(welcome: Value) -> (Link, Link, Value) {
+    let (adapter, mut theirs) = by_hand();
+    let mut daemon = acp(adapter).launch().unwrap().link;
+    let hello = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"protocolVersion": 2}});
+    daemon.tx.send(hello).await.unwrap();
+    let greeting = next(&mut theirs).await.unwrap();
+    theirs
+        .tx
+        .send(json!({"jsonrpc": "2.0", "id": greeting["id"], "result": welcome}))
+        .await
+        .unwrap();
+    let answer = next(&mut daemon).await.unwrap();
+    (daemon, theirs, answer["result"].clone())
+}
+
+/// Sends a request as the daemon and returns what the adapter is asked.
+async fn ask(daemon: &mut Link, theirs: &mut Link, id: u64, method: &str, params: Value) -> Value {
+    daemon
+        .tx
+        .send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+        .await
+        .unwrap();
+    next(theirs).await.unwrap()
+}
+
+async fn answer(theirs: &mut Link, asked: &Value, outcome: Value) {
+    let mut message = json!({"jsonrpc": "2.0", "id": asked["id"]});
+    let key = if outcome.get("code").is_some() {
+        "error"
+    } else {
+        "result"
+    };
+    message[key] = outcome;
+    theirs.tx.send(message).await.unwrap();
+}
+
+#[tokio::test]
+async fn what_a_v1_adapter_can_do_is_said_in_v2_terms() {
+    // What `agy acp` 1.5.18 answers, without what is said twice.
+    let welcome = json!({
+        "protocolVersion": 1,
+        "agentInfo": {"name": "Antigravity ACP Server", "version": "1.5.18"},
+        "agentCapabilities": {
+            "loadSession": true,
+            "promptCapabilities": {"image": true, "audio": false, "embeddedContext": true},
+            "sessionCapabilities": {"resume": {}, "close": {}, "load": {}, "list": {}, "additionalDirectories": {}},
+            "auth": {"logout": {}},
+        },
+        "authMethods": [
+            {"id": "oauth-personal", "name": "Log in with Google", "description": "Log in with your Google account"},
+            {"id": "login", "name": "In a terminal", "type": "terminal", "args": ["--login"]},
+        ],
+    });
+    let (_daemon, _theirs, said) = greeted(welcome).await;
+    assert_eq!(
+        said,
+        json!({
+            "protocolVersion": 2,
+            "info": {"name": "Antigravity ACP Server", "version": "1.5.18"},
+            "capabilities": {
+                "session": {
+                    "prompt": {"image": {}, "embeddedContext": {}},
+                    "mcp": {"stdio": {}},
+                    "additionalDirectories": {},
+                },
+                "auth": {"status": {}},
+            },
+            "authMethods": [
+                {"methodId": "oauth-personal", "name": "Log in with Google", "description": "Log in with your Google account", "type": "agent"},
+                {"methodId": "login", "name": "In a terminal", "type": "terminal", "args": ["--login"]},
+            ],
+        })
+    );
+}
+
+#[tokio::test]
+async fn modes_are_a_setting_unless_the_adapter_has_one_for_them() {
+    let modes = json!({"currentModeId": "ask", "availableModes": [
+        {"id": "ask", "name": "Ask", "description": "Ask first"},
+        {"id": "code", "name": "Code"},
+    ]});
+    let model = json!({"id": "model", "name": "Model", "type": "select", "currentValue": "a", "options": []});
+    let model_v2 = json!({"name": "Model", "type": "select", "currentValue": "a", "options": [], "configId": "model"});
+    let mode_v2 = |current: &str| {
+        json!({"configId": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": current, "options": [
+            {"value": "ask", "name": "Ask", "description": "Ask first"},
+            {"value": "code", "name": "Code"},
+        ]})
+    };
+
+    // Modes only: they are offered as the `mode` option.
+    let (mut daemon, mut theirs, _) = greeted(json!({"protocolVersion": 1})).await;
+    let asked = ask(
+        &mut daemon,
+        &mut theirs,
+        1,
+        "session/new",
+        json!({"cwd": "/work"}),
+    )
+    .await;
+    answer(
+        &mut theirs,
+        &asked,
+        json!({"sessionId": "s", "modes": modes, "configOptions": [model]}),
+    )
+    .await;
+    let made = next(&mut daemon).await.unwrap();
+    assert_eq!(
+        made["result"]["configOptions"],
+        json!([model_v2, mode_v2("ask")])
+    );
+
+    // Setting it is `session/set_mode`.
+    let set = json!({"sessionId": "s", "configId": "mode", "type": "id", "value": "code"});
+    let asked = ask(
+        &mut daemon,
+        &mut theirs,
+        2,
+        "session/set_config_option",
+        set,
+    )
+    .await;
+    assert_eq!(asked["method"], json!("session/set_mode"));
+    assert_eq!(asked["params"], json!({"sessionId": "s", "modeId": "code"}));
+    answer(&mut theirs, &asked, json!({})).await;
+    let done = next(&mut daemon).await.unwrap();
+    assert_eq!(
+        done["result"]["configOptions"],
+        json!([model_v2, mode_v2("code")])
+    );
+
+    // Another setting is set as itself.
+    let set = json!({"sessionId": "s", "configId": "model", "type": "id", "value": "b"});
+    let asked = ask(
+        &mut daemon,
+        &mut theirs,
+        3,
+        "session/set_config_option",
+        set,
+    )
+    .await;
+    assert_eq!(asked["method"], json!("session/set_config_option"));
+    assert_eq!(
+        asked["params"],
+        json!({"sessionId": "s", "configId": "model", "value": "b"})
+    );
+    answer(&mut theirs, &asked, json!({"configOptions": [model]})).await;
+    assert_eq!(
+        next(&mut daemon).await.unwrap()["result"]["configOptions"],
+        json!([model_v2, mode_v2("code")])
+    );
+
+    // The adapter changes the mode itself: the option changes.
+    let changed = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update": {
+        "sessionUpdate": "current_mode_update", "currentModeId": "ask",
+    }}});
+    theirs.tx.send(changed.clone()).await.unwrap();
+    let update = next(&mut daemon).await.unwrap()["params"]["update"].clone();
+    assert_eq!(update["sessionUpdate"], json!("config_option_update"));
+    assert_eq!(update["configOptions"], json!([model_v2, mode_v2("ask")]));
+
+    // An adapter with a mode option of its own, as `agy acp` has: nothing is added, the
+    // option is set as any other, and what it says about modes besides is not said twice.
+    let own = json!({"id": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "ask", "options": []});
+    let (mut daemon, mut theirs, _) = greeted(json!({"protocolVersion": 1})).await;
+    let asked = ask(
+        &mut daemon,
+        &mut theirs,
+        1,
+        "session/new",
+        json!({"cwd": "/work"}),
+    )
+    .await;
+    answer(
+        &mut theirs,
+        &asked,
+        json!({"sessionId": "s", "modes": modes, "configOptions": [own]}),
+    )
+    .await;
+    let made = next(&mut daemon).await.unwrap();
+    assert_eq!(made["result"]["configOptions"].as_array().unwrap().len(), 1);
+    let set = json!({"sessionId": "s", "configId": "mode", "type": "id", "value": "code"});
+    let asked = ask(
+        &mut daemon,
+        &mut theirs,
+        2,
+        "session/set_config_option",
+        set,
+    )
+    .await;
+    assert_eq!(asked["method"], json!("session/set_config_option"));
+    answer(&mut theirs, &asked, json!({"configOptions": [own]})).await;
+    assert_eq!(next(&mut daemon).await.unwrap()["id"], json!(2));
+    theirs.tx.send(changed).await.unwrap();
+    let asked = ask(
+        &mut daemon,
+        &mut theirs,
+        3,
+        "session/close",
+        json!({"sessionId": "s"}),
+    )
+    .await;
+    // The next thing the daemon hears is not about modes.
+    assert_eq!(asked["method"], json!("session/close"));
+    answer(&mut theirs, &asked, json!({})).await;
+    assert_eq!(next(&mut daemon).await.unwrap()["id"], json!(3));
+}
+
+#[tokio::test]
+async fn a_refusal_for_want_of_a_sign_in_is_said_as_the_sign_in_state() {
+    let (mut daemon, mut theirs, _) = greeted(json!({"protocolVersion": 1})).await;
+    let asked = ask(
+        &mut daemon,
+        &mut theirs,
+        1,
+        "session/new",
+        json!({"cwd": "/work"}),
+    )
+    .await;
+    answer(
+        &mut theirs,
+        &asked,
+        json!({"code": -32000, "message": "Authentication required"}),
+    )
+    .await;
+    let state = next(&mut daemon).await.unwrap();
+    assert_eq!(state["method"], json!("auth/status_update"));
+    assert_eq!(state["params"], json!({"state": "unauthenticated"}));
+    let refused = next(&mut daemon).await.unwrap();
+    assert_eq!(refused["id"], json!(1));
+    assert_eq!(
+        refused["error"]["message"],
+        json!("Authentication required")
+    );
+
+    // Refused again: nothing new to say. Then it works: the user has signed in.
+    let asked = ask(
+        &mut daemon,
+        &mut theirs,
+        2,
+        "session/new",
+        json!({"cwd": "/work"}),
+    )
+    .await;
+    answer(
+        &mut theirs,
+        &asked,
+        json!({"code": -32000, "message": "Authentication required"}),
+    )
+    .await;
+    assert_eq!(next(&mut daemon).await.unwrap()["id"], json!(2));
+    let asked = ask(
+        &mut daemon,
+        &mut theirs,
+        3,
+        "session/new",
+        json!({"cwd": "/work"}),
+    )
+    .await;
+    answer(&mut theirs, &asked, json!({"sessionId": "s"})).await;
+    let state = next(&mut daemon).await.unwrap();
+    assert_eq!(state["params"], json!({"state": "authenticated"}));
+    assert_eq!(
+        next(&mut daemon).await.unwrap()["result"]["sessionId"],
+        json!("s")
+    );
+}
+
+#[tokio::test]
+async fn an_adapter_that_keeps_no_list_of_sessions_has_none() {
+    let (mut daemon, _theirs, _) = greeted(json!({"protocolVersion": 1})).await;
+    daemon
+        .tx
+        .send(json!({"jsonrpc": "2.0", "id": 1, "method": "session/list", "params": {}}))
+        .await
+        .unwrap();
+    assert_eq!(
+        next(&mut daemon).await.unwrap()["result"],
+        json!({"sessions": []})
+    );
+}
+
 #[test]
 fn a_missing_program_is_reported_as_missing() {
     let process = archipel_agents::Process {
