@@ -3,29 +3,30 @@
 //! Two things differ from Claude's adapter, and both are hidden here so the daemon has one way
 //! of working:
 //!
-//! **The protocol.** `pi-acp` speaks ACP v1. This module translates:
+//! **The protocol.** `pi-acp` speaks ACP v1. The translation is the one every v1 adapter gets
+//! ([`crate::v1`]), with what is particular to Pi added here:
 //!
-//! | `pi-acp` (v1) | What the daemon sees (v2) |
+//! | `pi-acp` | What the daemon sees |
 //! |---|---|
-//! | `session/prompt` answers when the turn ends | answers at once with a `messageId`; `state_update` `running`, then `idle` with the stop reason |
-//! | no echo of the user's message | `user_message` for each prompt |
-//! | message and thought chunks without ids | a `messageId` per run of chunks |
-//! | `tool_call`, `tool_call_update` | `tool_call_update` |
-//! | command output under `_meta.terminal_*` | `terminal_update`, `terminal_output_chunk` |
-//! | diff as old and new text | diff as a patch |
-//! | config options keyed by `id` | keyed by `configId` |
 //! | startup banner and "Queued message" as assistant text | dropped |
-//! | `session/load`, which always replays | `session/resume`, replaying only when asked |
+//! | the tool's name as the title of a tool call | the tool call's `name` |
+//! | `_meta.piAcp` (queue depth, running flag) | dropped; the turn state comes from the prompts |
+//! | no way to choose the model when a session is made | the configured model, selected right after |
 //!
 //! **Processes.** One `pi-acp` (and its `pi`) serves one session. This module starts one per
 //! session, stops those that have been idle for a while, and starts them again with
 //! `session/load` when the session is used. The daemon sees one adapter with many sessions that
 //! are always there.
 
-use crate::{AgentSpec, Launcher, Running};
+pub use crate::v1::Ids;
+use crate::{
+    AgentSpec, Launcher, Running,
+    v1::{
+        self, config_options as config_options_v2, failure, notice, random_id, relay, result, text,
+    },
+};
 use archipel_transport::{Link, QUEUE};
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::{
     any::Any,
     collections::HashMap,
@@ -34,9 +35,6 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc;
-
-/// Makes ids for messages. The default is random; tests use a counter.
-pub type Ids = Arc<dyn Fn() -> String + Send + Sync>;
 
 /// The Pi profile. As a [`Launcher`] it starts the translator, which starts `pi-acp` as needed.
 #[derive(Clone)]
@@ -82,12 +80,6 @@ impl Launcher for Pi {
             guard: None,
         })
     }
-}
-
-fn random_id() -> String {
-    let mut bytes = [0u8; 12];
-    let _ = getrandom::fill(&mut bytes);
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 async fn run(config: Pi, daemon: Link) {
@@ -184,38 +176,15 @@ enum Call {
 }
 
 struct Session {
-    cwd: String,
+    /// The turns and the message being streamed, as every v1 adapter needs them kept.
+    turns: v1::Session,
     process: Option<u64>,
-    /// Prompts sent whose turn has not ended.
-    outstanding: usize,
     /// `session/load` is under way.
     loading: bool,
     /// The daemon asked for the history, so the reload's replay is passed on.
     replaying: bool,
-    /// The run of chunks being streamed: its kind and the `messageId` given to it.
-    stream: Option<(String, String)>,
     /// Daemon messages held back until the session's process is up again.
     waiting: Vec<Value>,
-}
-
-fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
-    value.pointer(pointer).and_then(Value::as_str)
-}
-
-fn result(id: &Value, result: Value) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "result": result})
-}
-
-fn failure(id: &Value, message: &str) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32603, "message": message}})
-}
-
-/// A response with the same outcome under another id.
-fn relay(id: &Value, response: &Value) -> Value {
-    match response.get("error") {
-        Some(error) => json!({"jsonrpc": "2.0", "id": id, "error": error}),
-        None => result(id, response.get("result").cloned().unwrap_or(Value::Null)),
-    }
 }
 
 impl Translator {
@@ -251,11 +220,8 @@ impl Translator {
             }
             let _ = events.send((id, None)).await;
         });
-        let hello = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
-            "protocolVersion": 1,
-            "clientInfo": {"name": "archipel", "version": env!("CARGO_PKG_VERSION")},
-            "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
-        }});
+        let hello =
+            json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": v1::hello()});
         let _ = tx.try_send(hello);
         self.processes.insert(
             id,
@@ -390,7 +356,7 @@ impl Translator {
         }
         entry.waiting.push(message);
         if entry.process.is_none() {
-            let cwd = entry.cwd.clone();
+            let cwd = entry.turns.cwd.clone();
             self.load(session, cwd, None, false);
         }
     }
@@ -407,18 +373,16 @@ impl Translator {
             }
         };
         let entry = self.sessions.entry(session.to_owned()).or_insert(Session {
-            cwd: cwd.clone(),
+            turns: v1::Session::new(cwd.clone()),
             process: None,
-            outstanding: 0,
             loading: false,
             replaying: false,
-            stream: None,
             waiting: Vec::new(),
         });
         entry.process = Some(process);
         entry.loading = true;
         entry.replaying = replay;
-        entry.stream = None;
+        entry.turns.break_stream();
         if let Some(started) = self.processes.get_mut(&process) {
             started.session = Some(session.to_owned());
         }
@@ -454,20 +418,10 @@ impl Translator {
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         match (text(message, "/method"), message.get("id").cloned()) {
             (Some("session/prompt"), Some(id)) => {
-                let message_id = (self.config.ids)();
-                let first = entry.outstanding == 0;
-                entry.outstanding += 1;
-                entry.stream = None;
-                self.send(result(&id, json!({"messageId": message_id})));
-                self.emit(
-                    session,
-                    json!({"sessionUpdate": "user_message", "messageId": message_id, "content": params["prompt"]}),
-                );
-                if first {
-                    self.emit(
-                        session,
-                        json!({"sessionUpdate": "state_update", "state": "running", "background": []}),
-                    );
+                let (answer, updates) = entry.turns.prompted(&params["prompt"], &self.config.ids);
+                self.send(result(&id, answer));
+                for update in updates {
+                    self.emit(session, update);
                 }
                 let call = Call::Prompt {
                     session: session.to_owned(),
@@ -544,7 +498,7 @@ impl Translator {
                 let ask = format!("pi-ask-{}", self.next);
                 self.asks.insert(ask.clone(), (process, id.clone()));
                 let params = match method {
-                    "session/request_permission" => permission_v2(params),
+                    "session/request_permission" => v1::permission(params),
                     _ => params,
                 };
                 self.send(json!({"jsonrpc": "2.0", "id": ask, "method": method, "params": params}));
@@ -590,12 +544,10 @@ impl Translator {
                 self.sessions.insert(
                     session.clone(),
                     Session {
-                        cwd,
+                        turns: v1::Session::new(cwd),
                         process: Some(process),
-                        outstanding: 0,
                         loading: false,
                         replaying: false,
-                        stream: None,
                         waiting: Vec::new(),
                     },
                 );
@@ -637,21 +589,8 @@ impl Translator {
                 let Some(entry) = self.sessions.get_mut(&session) else {
                     return;
                 };
-                entry.outstanding = entry.outstanding.saturating_sub(1);
-                let over = entry.outstanding == 0;
-                if over {
-                    entry.stream = None;
-                }
-                if answer.is_none() {
-                    self.emit(&session, notice("error", "The prompt failed", response));
-                }
-                if over {
-                    let mut state =
-                        json!({"sessionUpdate": "state_update", "state": "idle", "background": []});
-                    if let Some(reason) = answer.and_then(|answer| answer.get("stopReason")) {
-                        state["stopReason"] = reason.clone();
-                    }
-                    self.emit(&session, state);
+                for update in entry.turns.turn_ended(response) {
+                    self.emit(&session, update);
                 }
             }
             Call::Config { id } => match answer {
@@ -668,7 +607,7 @@ impl Translator {
                 };
                 entry.loading = false;
                 let replayed = std::mem::take(&mut entry.replaying);
-                entry.stream = None;
+                entry.turns.break_stream();
                 let Some(answer) = answer else {
                     entry.process = None;
                     self.processes.remove(&process);
@@ -733,11 +672,8 @@ impl Translator {
         };
         known.process = None;
         known.loading = false;
-        known.stream = None;
-        let was_running = std::mem::take(&mut known.outstanding) > 0;
-        if was_running {
-            self.emit(&session, json!({"sessionUpdate": "notice", "severity": "error", "title": "The turn was interrupted", "description": why}));
-            self.emit(&session, json!({"sessionUpdate": "state_update", "state": "idle", "stopReason": "cancelled", "background": []}));
+        for update in known.turns.interrupted(why) {
+            self.emit(&session, update);
         }
         self.fail_waiting(&session, why);
     }
@@ -758,7 +694,9 @@ impl Translator {
             .filter(|(id, process)| {
                 let busy = match &process.session {
                     Some(session) => self.sessions.get(session).is_none_or(|session| {
-                        session.outstanding > 0 || session.loading || !session.waiting.is_empty()
+                        session.turns.outstanding > 0
+                            || session.loading
+                            || !session.waiting.is_empty()
                     }),
                     None => false,
                 };
@@ -787,94 +725,35 @@ impl Translator {
 
     /// `pi-acp`'s `initialize` result in the v2 shape.
     fn welcome_v2(&self) -> Value {
-        let v1 = self.welcome.as_ref().unwrap_or(&Value::Null);
-        let mut prompt = Map::new();
-        if v1.pointer("/agentCapabilities/promptCapabilities/image") == Some(&json!(true)) {
-            prompt.insert("image".to_owned(), json!({}));
-        }
-        json!({
-            "protocolVersion": 2,
-            "info": v1.get("agentInfo").cloned().unwrap_or_else(|| json!({"name": "pi-acp", "version": "0"})),
-            "capabilities": {"session": {"prompt": prompt}},
-            "authMethods": [],
-        })
+        v1::welcome(self.welcome.as_ref().unwrap_or(&Value::Null), "pi-acp")
     }
 }
 
-fn notice(severity: &str, title: &str, response: &Value) -> Value {
-    json!({
-        "sessionUpdate": "notice",
-        "severity": severity,
-        "title": title,
-        "description": text(response, "/error/message"),
-    })
-}
-
-/// v1 config options name their key `id`; v2 names it `configId`.
-fn config_options_v2(options: Option<&Value>) -> Value {
-    let Some(options) = options.and_then(Value::as_array) else {
-        return json!([]);
-    };
-    options
-        .iter()
-        .map(|option| {
-            let mut option = option.clone();
-            if let Some(object) = option.as_object_mut()
-                && let Some(id) = object.remove("id")
-            {
-                object.insert("configId".to_owned(), id);
-            }
-            option
-        })
-        .collect()
-}
-
-/// A v1 permission request in the v2 shape: the tool call moves under `subject`.
-fn permission_v2(mut params: Value) -> Value {
-    if let Some(object) = params.as_object_mut()
-        && let Some(tool_call) = object.remove("toolCall")
-    {
-        object.insert(
-            "title".to_owned(),
-            tool_call.get("title").cloned().unwrap_or(Value::Null),
-        );
-        object.insert(
-            "subject".to_owned(),
-            json!({"type": "tool_call", "toolCall": tool_call}),
-        );
-    }
-    params
-}
-
-/// Turns one v1 update into the v2 updates that say the same.
+/// Turns one v1 update into the v2 updates that say the same, without what is Pi's own noise.
 fn translate(session: &mut Session, update: &Value, ids: &Ids) -> Vec<Value> {
     let kind = text(update, "/sessionUpdate").unwrap_or_default();
     match kind {
-        "agent_message_chunk" | "agent_thought_chunk" | "user_message_chunk" => {
+        "agent_message_chunk" | "agent_thought_chunk" => {
             let piece = text(update, "/content/text").unwrap_or_default();
             // Outside a turn Pi only prints its startup banner. Inside one, "Queued message"
             // is its own announcement, not something the model said.
-            let outside_a_turn = session.outstanding == 0 && !session.loading;
-            if kind != "user_message_chunk" && (outside_a_turn || is_queue_notice(piece)) {
+            let outside_a_turn = session.turns.outstanding == 0 && !session.loading;
+            if outside_a_turn || is_queue_notice(piece) {
                 // What follows a notice is a new message, not more of the one before it.
-                session.stream = None;
+                session.turns.break_stream();
                 return Vec::new();
             }
-            let message_id = match &session.stream {
-                Some((current, id)) if current == kind => id.clone(),
-                _ => {
-                    let id = ids();
-                    session.stream = Some((kind.to_owned(), id.clone()));
-                    id
-                }
-            };
-            let mut chunk = update.clone();
-            chunk["messageId"] = message_id.into();
-            vec![chunk]
+            session.turns.translate(update, ids)
         }
-        "tool_call" | "tool_call_update" => {
-            session.stream = None;
-            tool_call_v2(session, update)
+        "tool_call" => {
+            session.turns.break_stream();
+            // Pi puts the tool's name in the title, except for commands, where the title is
+            // the command.
+            let name = match text(update, "/kind") {
+                Some("execute") => Some("bash".to_owned()),
+                _ => text(update, "/title").map(str::to_owned),
+            };
+            v1::tool_call(&session.turns.cwd, update, name)
         }
         "session_info_update" => {
             // `_meta.piAcp` carries the queue depth and a running flag. The turn state is
@@ -889,14 +768,8 @@ fn translate(session: &mut Session, update: &Value, ids: &Ids) -> Vec<Value> {
                 Vec::new()
             }
         }
-        "config_option_update" => {
-            let mut changed = update.clone();
-            changed["configOptions"] = config_options_v2(update.get("configOptions"));
-            vec![changed]
-        }
-        // v2 has no modes; Pi's "thinking level" stays reachable as a config option.
-        "current_mode_update" => Vec::new(),
-        _ => vec![update.clone()],
+        // Pi's "thinking level" mode stays reachable as a config option.
+        _ => session.turns.translate(update, ids),
     }
 }
 
@@ -904,95 +777,4 @@ fn translate(session: &mut Session, update: &Value, ids: &Ids) -> Vec<Value> {
 /// "Starting queued message. (0 remaining)".
 fn is_queue_notice(text: &str) -> bool {
     text.starts_with("Queued message (position") || text.starts_with("Starting queued message")
-}
-
-fn tool_call_v2(session: &Session, update: &Value) -> Vec<Value> {
-    let mut updates = Vec::new();
-    let mut call = update.clone();
-    call["sessionUpdate"] = "tool_call_update".into();
-    let title = text(update, "/title").map(str::to_owned);
-    let Some(object) = call.as_object_mut() else {
-        return updates;
-    };
-    // Command output travels under `_meta`. In v2 it is a terminal of its own.
-    if let Some(Value::Object(mut meta)) = object.remove("_meta") {
-        if let Some(info) = meta.remove("terminal_info") {
-            updates.push(json!({
-                "sessionUpdate": "terminal_update",
-                "terminalId": info["terminal_id"],
-                "command": title,
-                "cwd": info["cwd"],
-            }));
-        }
-        if let Some(output) = meta.remove("terminal_output") {
-            updates.push(json!({
-                "sessionUpdate": "terminal_output_chunk",
-                "terminalId": output["terminal_id"],
-                "data": BASE64.encode(output["data"].as_str().unwrap_or_default()),
-            }));
-        }
-        if let Some(exit) = meta.remove("terminal_exit") {
-            updates.push(json!({
-                "sessionUpdate": "terminal_update",
-                "terminalId": exit["terminal_id"],
-                "exitStatus": {"exitCode": exit["exit_code"], "signal": exit["signal"]},
-            }));
-        }
-        if !meta.is_empty() {
-            object.insert("_meta".to_owned(), Value::Object(meta));
-        }
-    }
-    // Pi puts the tool's name in the title, except for commands, where the title is the command.
-    if text(update, "/sessionUpdate") == Some("tool_call") {
-        let name = match text(update, "/kind") {
-            Some("execute") => Some("bash".to_owned()),
-            _ => title,
-        };
-        if let Some(name) = name {
-            object.insert("name".to_owned(), name.into());
-        }
-    }
-    if let Some(Value::Array(content)) = object.get_mut("content") {
-        for block in content.iter_mut() {
-            if block["type"] == "diff" && block.get("changes").is_none() {
-                *block = diff_v2(block, &session.cwd);
-            }
-        }
-    }
-    // The terminal exists before the tool call that points at it.
-    updates.insert(
-        updates
-            .iter()
-            .position(|update| {
-                update["sessionUpdate"] != "terminal_update" || update.get("command").is_none()
-            })
-            .unwrap_or(updates.len()),
-        call,
-    );
-    updates
-}
-
-/// A v1 diff (old and new text) as a v2 diff (which files changed, and a patch).
-fn diff_v2(block: &Value, cwd: &str) -> Value {
-    let path = text(block, "/path").unwrap_or_default();
-    let path = if path.starts_with('/') || cwd.is_empty() {
-        path.to_owned()
-    } else {
-        format!("{}/{path}", cwd.trim_end_matches('/'))
-    };
-    let old = block.get("oldText").and_then(Value::as_str);
-    let new = text(block, "/newText").unwrap_or_default();
-    let patch = similar::TextDiff::from_lines(old.unwrap_or_default(), new)
-        .unified_diff()
-        .header(&path, &path)
-        .to_string();
-    json!({
-        "type": "diff",
-        "changes": [{
-            "operation": if old.is_some() { "modify" } else { "add" },
-            "path": path,
-            "fileType": "text",
-        }],
-        "patch": {"format": "git_patch", "text": format!("diff --git {path} {path}\n{patch}")},
-    })
 }

@@ -2,11 +2,15 @@
 //!
 //! An agent is described by an [`AgentSpec`]. Its [`Launcher`] starts the adapter and returns a
 //! [`Link`] of JSON-RPC messages: [`Process`] runs a program and uses its stdin and stdout,
-//! [`Fake`] replays a recorded session without any program. [`pi::Pi`] is the Pi profile: a
-//! translator in front of one `pi-acp` process per session.
+//! [`Fake`] replays a recorded session without any program.
+//!
+//! The daemon speaks ACP v2. [`v1::Acp`] stands in front of an adapter that may speak v1
+//! instead, and translates if it does. [`pi::Pi`] is the Pi profile: that translation, plus one
+//! `pi-acp` process per session.
 
 pub mod fake;
 pub mod pi;
+pub mod v1;
 
 use archipel_core::transcript::Transcript;
 use archipel_transport::{Link, lines};

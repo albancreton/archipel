@@ -16,7 +16,7 @@
 //! }
 //! ```
 
-use archipel_agents::{AgentSpec, Fake, Process, claude, pi::Pi};
+use archipel_agents::{AgentSpec, Fake, Process, claude, pi::Pi, v1::Acp};
 use archipel_core::transcript::Transcript;
 use archipel_server::{
     Addon, Scope, Server, SqliteStore,
@@ -87,6 +87,9 @@ config.json:
 Without it, one agent `claude` is started as `claude-agent-acp` from PATH.
 Pi: {\"id\": \"pi\", \"profile\": \"pi\", \"command\": \"pi-acp\", \"model\": \"provider/model\",
      \"idleSeconds\": 600}. One pi process runs per session and is stopped when idle.
+Any other ACP adapter: {\"id\": \"name\", \"command\": \"its-program\"}, with no profile. It may
+speak ACP v2 or v1: it is asked when it starts, and a v1 adapter is translated. \"protocol\": 1
+or 2 skips the question, for an adapter that answers it wrongly.
 whenOpenElsewhere: \"block\" (default) refuses to act on a session that another process of the
 harness has open, such as its own terminal UI; the app can fork it. \"allow\" acts anyway.
 addons: {\"<id>\": true|false} switches addons on and off. An addon is code between the daemon
@@ -336,8 +339,11 @@ struct AgentConfig {
     /// Shown to users. Defaults to the id.
     name: Option<String>,
     /// `claude` applies the Claude Code settings; `pi` puts the Pi translator in front of
-    /// `pi-acp`. Absent: a plain ACP v2 adapter.
+    /// `pi-acp`. Absent: a plain ACP adapter, v1 or v2.
     profile: Option<String>,
+    /// Without a profile: the ACP version the adapter speaks, 1 or 2. Absent: the adapter is
+    /// asked when it starts.
+    protocol: Option<u8>,
     /// Pi only: the model to select in every new session.
     model: Option<String>,
     /// Pi only: stop a session's process after this many seconds without a turn (default 600).
@@ -446,6 +452,7 @@ fn agents(home: &Path, args: &mut Vec<String>) -> Result<(Vec<AgentSpec>, Settin
                 id: "claude".into(),
                 name: None,
                 profile: Some("claude".into()),
+                protocol: None,
                 model: None,
                 idle_seconds: None,
                 command: "claude-agent-acp".into(),
@@ -492,7 +499,17 @@ fn agents(home: &Path, args: &mut Vec<String>) -> Result<(Vec<AgentSpec>, Settin
                     id: String::new(),
                     name: agent.id.clone(),
                     harness: None,
-                    launcher: Arc::new(process),
+                    launcher: match agent.protocol {
+                        Some(2) => Arc::new(process),
+                        None | Some(1) => {
+                            let mut acp = Acp::new(Arc::new(process));
+                            acp.protocol = agent.protocol;
+                            Arc::new(acp)
+                        }
+                        Some(other) => {
+                            return Err(format!("protocol: {other} is not 1 or 2").into());
+                        }
+                    },
                 },
                 Some(other) => return Err(format!("unknown profile `{other}`").into()),
             };

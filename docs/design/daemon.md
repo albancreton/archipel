@@ -149,6 +149,8 @@ Each recorded transcript has a readable rendering of the resulting items in `tes
 
 One profile per adapter: whatever it takes for the adapter to look, to the daemon, like an ACP v2 adapter that hosts many sessions. The daemon itself has no code for any particular harness (done, `docs/research/15`).
 
+An adapter with no profile is asked, when it starts, which ACP version it speaks. A v2 adapter is passed through; a v1 adapter gets the translation every v1 adapter needs (`crates/archipel-agents/src/v1.rs`, `docs/research/41`). A profile is then only what is particular to one harness.
+
 ### Claude (`claude-agent-acp`, v2)
 
 Driven over v2, so little translation is needed.
