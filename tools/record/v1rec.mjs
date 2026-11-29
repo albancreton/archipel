@@ -2,14 +2,15 @@
 // them. The tests of the v1 translation play them back (crates/archipel-agents/tests/v1.rs).
 //
 //   node v1rec.mjs <scenario|all>                 Antigravity: `agy acp`, signed in already
-//   AGENT=name COMMAND="program arg" MODEL=id HARNESS="name 1.2" node v1rec.mjs simple
+//   AGENT=name COMMAND="program arg" MODEL=id HARNESS="name 1.2" WORK=/a/folder node v1rec.mjs simple
 //
 // One live turn or two per scenario, on MODEL. Scrub before committing (see the README).
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 const here = import.meta.dirname;
-const cwd = path.join(here, "work");
+// WORK names another folder to work in, such as one outside any repository.
+const cwd = process.env.WORK ?? path.join(here, "work");
 const agent = process.env.AGENT ?? "antigravity";
 const [program, ...args] = (process.env.COMMAND ?? "agy acp").split(" ");
 const model = process.env.MODEL ?? "gemini-3.8-flash";
@@ -28,7 +29,7 @@ const SCENARIOS = {
   // Antigravity ends the turn with its question, so the answer is a second prompt.
   question: { mode: "default", prompts: ["Ask me one multiple-choice question with your question tool: which colour I prefer, with options Red and Blue. Then reply with exactly the option I chose.", "Red"] },
   subagent: { mode: "auto", prompts: ["Spawn one subagent whose only task is to read package.json and reply with its name field. Wait for its result, then reply with exactly what it said."] },
-  plan: { mode: "plan", prompts: ["Plan how to add a NOTES.md with a one-line description to this directory. Keep the plan to three bullet points and present it for approval."] },
+  plan: { mode: "plan", prompts: ["Plan how to add a NOTES.md with a one-line description to this directory. Keep the plan to three bullet points and present it for approval. Keep a list of your steps with your steps tool (update_steps) while you work."] },
   web_search: { mode: "auto", prompts: ["Search the web for the current stable Node.js LTS version, then answer in one short sentence."] },
   interrupt: { mode: "auto", cancelAfterToolMs: 2500, prompts: [`Run this exact local command and wait for it: ${NODE_SLEEP("late", 30000)}  Do not answer until it completes.`] },
   command_output: { mode: "auto", prompts: ["Run this exact shell command in the foreground: for i in 1 2 3 4; do echo stream line $i; sleep 1; done  Then reply with exactly: done."] },

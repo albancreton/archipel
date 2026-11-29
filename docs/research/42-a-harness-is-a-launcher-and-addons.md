@@ -88,5 +88,5 @@ What `testdata/transcripts/pi-v2` holds did change: it is what the profile passe
 ## Not done
 
 - **Claude's baseline does not have the two new scenarios** (`subagent.shown`, `question.asked`) or the new facts. They will show as new on its next run.
-- **Antigravity's recordings are of two versions.** `agy` updated itself to 1.5.20 between the two days; only `question` was recorded again. `tools/watch/sources.json` still names 1.5.18.
+- **Antigravity's recordings are of two versions.** `agy` updated itself to 1.5.20 between the two days; only `question` and `plan` were recorded again, `plan` in an empty folder outside any repository because the first one held this repository's `git status`. `tools/watch/sources.json` still names 1.5.18.
 - **Claude has no addon folder.** Its profile holds no message fix to move.

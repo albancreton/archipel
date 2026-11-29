@@ -14,6 +14,7 @@ cd ../.. && scripts/scrub-recordings.py testdata/transcripts && just vectors
 
 ```
 node v1rec.mjs <scenario|all>      # a live turn or two per scenario
+WORK=/an/empty/folder node v1rec.mjs plan   # outside this repository, when the agent may look around
 cd ../.. && scripts/scrub-recordings.py testdata/adapters && just vectors
 ```
 

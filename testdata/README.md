@@ -28,7 +28,7 @@ A transcript can also stand in for an adapter: `archipeld --fake <transcript>` r
 Recordings of adapters that do not speak ACP v2, in the same file format.
 
 - `pi-v1/` holds twelve sessions of Pi 1.6.0 through `pi-acp` 0.0.35 (ACP v1). They are the input of the Pi profile's tests; its output is `transcripts/pi-v2/`.
-- `antigravity-v1/` holds fourteen sessions of Google's Antigravity CLI (`agy acp`, ACP v1) on Gemini 3.8 Flash, made with `tools/record/v1rec.mjs`: thirteen with 1.5.18, and `question` with 1.5.20, recorded again with the answer as a second message. They are the input of the tests of the v1 translation (`crates/archipel-agents/tests/v1.rs`), which has no code for Antigravity; its output is `transcripts/antigravity-v2/`.
+- `antigravity-v1/` holds fourteen sessions of Google's Antigravity CLI (`agy acp`, ACP v1) on Gemini 3.8 Flash, made with `tools/record/v1rec.mjs`: twelve with 1.5.18, and two recorded again with 1.5.20: `question`, with the answer as a second message, and `plan`, in an empty folder outside any repository (the first one held this repository's `git status`). They are the input of the tests of the v1 translation (`crates/archipel-agents/tests/v1.rs`), which has no code for Antigravity; its output is `transcripts/antigravity-v2/`.
 
 ## vectors/
 
