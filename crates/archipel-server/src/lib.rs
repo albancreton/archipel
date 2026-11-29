@@ -48,6 +48,7 @@ impl Server {
             store: Box::new(MemoryStore::default()),
             retention: None,
             share: false,
+            start_timeout: Duration::from_secs(60),
             addons: Vec::new(),
         }
     }
@@ -59,6 +60,7 @@ pub struct Builder {
     store: Box<dyn Store>,
     retention: Option<Duration>,
     share: bool,
+    start_timeout: Duration,
     addons: Vec<Box<dyn Addon>>,
 }
 
@@ -95,6 +97,15 @@ impl Builder {
         self
     }
 
+    /// How long an adapter may take to answer `initialize` after it was started. One that
+    /// takes longer is stopped, and what waited for it fails as when it exits. Without this
+    /// it is a minute.
+    #[must_use]
+    pub fn start_timeout(mut self, limit: Duration) -> Self {
+        self.start_timeout = limit;
+        self
+    }
+
     /// Adds an addon: code that sees the messages between the daemon and the adapters and may
     /// change them. Addons see a message in the order they were added. See [`addon`].
     #[must_use]
@@ -121,6 +132,7 @@ impl Builder {
             events.clone(),
             retention,
             self.share,
+            self.start_timeout,
             self.addons,
         );
         tokio::spawn(daemon.run(inbox));

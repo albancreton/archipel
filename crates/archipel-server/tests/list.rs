@@ -2,11 +2,16 @@
 
 mod common;
 
+use archipel_agents::{AgentSpec, Elsewhere, Launcher, Running};
 use archipel_schema::ext;
 use archipel_server::Server;
 use archipel_transport::Link;
-use common::{agent, answer, ask, next, response, started};
+use common::{Scripted, agent, answer, ask, next, response, started};
 use serde_json::{Value, json};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 use tokio::sync::mpsc;
 
 /// Asks for a list, lets the adapter report its sessions, and returns the response.
@@ -98,5 +103,102 @@ async fn the_session_list_comes_in_pages_when_asked_with_a_limit() {
         let (refused, _) = response(&mut app, id).await;
         assert_eq!(refused["error"]["code"], -32602);
     }
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn sessions_are_ordered_by_when_they_were_updated_however_the_time_is_written() {
+    let (launched, mut adapters) = mpsc::unbounded_channel();
+    let server = Server::builder()
+        .agent(agent("claude", None, launched))
+        .start();
+    let (mut app, theirs) = Link::pair();
+    server.connect(theirs);
+    ask(&app, 1, ext::METHOD_SESSIONS_LIST, json!({})).await;
+    let mut adapter = started(&mut adapters).await;
+    // A harness may write times with an offset, or with more or fewer digits than the
+    // daemon. As text these would come out in another order.
+    let reported = json!([
+        {"sessionId": "second", "cwd": "/work", "updatedAt": "2026-01-02T01:00:00+02:00"},
+        {"sessionId": "third", "cwd": "/work", "updatedAt": "2026-01-01T22:59:59.999999Z"},
+        {"sessionId": "first", "cwd": "/work", "updatedAt": "2026-01-01T23:30:00Z"},
+        {"sessionId": "fourth", "cwd": "/work", "updatedAt": "2026-01-01T17:00:00-05:00"},
+        {"sessionId": "last", "cwd": "/work", "updatedAt": "some time ago"},
+    ]);
+    let order = ["first", "second", "third", "fourth", "last"];
+    let listing = next(&mut adapter).await;
+    answer(&adapter, &listing, json!({"sessions": reported})).await;
+    let (all, _) = response(&mut app, 1).await;
+    assert_eq!(ids(&all), order);
+
+    // A cursor names the same place in that order.
+    let mut cursor = Value::Null;
+    for (page, expected) in order.chunks(2).enumerate() {
+        let params = json!({"limit": 2, "cursor": cursor});
+        ask(&app, 2 + page as u64, ext::METHOD_SESSIONS_LIST, params).await;
+        let listing = next(&mut adapter).await;
+        answer(&adapter, &listing, json!({"sessions": reported})).await;
+        let (listed, _) = response(&mut app, 2 + page as u64).await;
+        assert_eq!(ids(&listed), expected);
+        cursor = listed["result"]["nextCursor"].clone();
+    }
+    assert!(cursor.is_null(), "the last page has no cursor");
+    server.shutdown().await;
+}
+
+/// Counts how often the daemon asks whether a session is open in another process.
+struct Counting {
+    inner: Scripted,
+    asked: Arc<AtomicUsize>,
+}
+
+impl Launcher for Counting {
+    fn launch(&self) -> std::io::Result<Running> {
+        self.inner.launch()
+    }
+
+    fn elsewhere(&self, session_id: &str) -> Option<Elsewhere> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        (session_id == "h1").then_some(Elsewhere {
+            pid: 1,
+            status: None,
+            client: None,
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_page_looks_for_other_processes_only_for_the_sessions_it_returns() {
+    let (launched, mut adapters) = mpsc::unbounded_channel();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let spec = AgentSpec {
+        id: "claude".into(),
+        name: "claude".into(),
+        harness: None,
+        launcher: Arc::new(Counting {
+            inner: Scripted(launched),
+            asked: asked.clone(),
+        }),
+    };
+    let server = Server::builder().agent(spec).start();
+    let (mut app, theirs) = Link::pair();
+    server.connect(theirs);
+    ask(&app, 1, "initialize", json!({})).await;
+    let mut adapter = started(&mut adapters).await;
+    response(&mut app, 1).await;
+
+    // Looking is not free (Claude's reads a folder and may run `ps`), so five sessions of
+    // which two are returned cost two looks.
+    asked.store(0, Ordering::SeqCst);
+    let page = list(&mut app, &mut adapter, 2, json!({"limit": 2})).await;
+    assert_eq!(ids(&page), ["h1", "h2"]);
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+    let open: Vec<&Value> = page["result"]["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|session| &session["openElsewhere"])
+        .collect();
+    assert_eq!(open, [&json!(true), &json!(false)]);
     server.shutdown().await;
 }
