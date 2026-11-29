@@ -11,12 +11,20 @@
 
 pub mod fake;
 pub mod pi;
+mod registry;
 pub mod v1;
 
 use archipel_core::transcript::Transcript;
 use archipel_transport::{Link, lines};
 use serde_json::{Value, json};
-use std::{any::Any, collections::BTreeMap, io, process::Stdio, sync::Arc};
+use std::{
+    any::Any,
+    collections::BTreeMap,
+    io,
+    process::Stdio,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 /// A started adapter.
 pub struct Running {
@@ -35,6 +43,9 @@ pub trait Launcher: Send + Sync {
 
     /// Another process of the harness, not started by this daemon, that has the session open
     /// right now. The default says there is none, for harnesses that offer no way to know.
+    ///
+    /// The daemon asks for every session it lists and at every request, on the task that
+    /// does everything else. So an answer has to be cheap, and may be a moment old.
     fn elsewhere(&self, _session_id: &str) -> Option<Elsewhere> {
         None
     }
@@ -70,13 +81,30 @@ pub struct Process {
     pub args: Vec<String>,
     /// Added to the daemon's own environment.
     pub env: BTreeMap<String, String>,
-    /// Show what the adapter prints on stderr instead of discarding it.
+    /// Show everything the adapter prints on stderr. Without it only the last of it is
+    /// shown, and only when the adapter stops by itself with a failure.
     pub show_stderr: bool,
 }
 
 impl Launcher for Process {
     fn launch(&self) -> io::Result<Running> {
-        let mut child = tokio::process::Command::new(&self.command)
+        self.start(Arc::new(|line| eprintln!("archipel: {line}")))
+    }
+}
+
+/// Told why an adapter stopped, when it stopped by itself and not well.
+type Report = Arc<dyn Fn(String) + Send + Sync>;
+
+/// How long a stopped adapter has to end by itself before it is killed.
+const GRACE: Duration = Duration::from_secs(2);
+
+/// How much of what an adapter last printed on stderr is kept, to say why it stopped.
+const LAST_WORDS: usize = 2048;
+
+impl Process {
+    fn start(&self, report: Report) -> io::Result<Running> {
+        let mut command = tokio::process::Command::new(&self.command);
+        command
             .args(&self.args)
             .envs(&self.env)
             .stdin(Stdio::piped())
@@ -84,18 +112,106 @@ impl Launcher for Process {
             .stderr(if self.show_stderr {
                 Stdio::inherit()
             } else {
-                Stdio::null()
+                Stdio::piped()
             })
-            .kill_on_drop(true)
+            .kill_on_drop(true);
+        // A group of its own, so that what the adapter starts (the harness, the harness's
+        // commands) can be stopped with it.
+        #[cfg(unix)]
+        command.process_group(0);
+        let mut child = command
             .spawn()
             .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", self.command)))?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             return Err(io::Error::other("the adapter has no stdin or stdout"));
         };
+        let said = Arc::new(Mutex::new(Vec::new()));
+        let listening = child.stderr.take().map(|stderr| {
+            let said = said.clone();
+            tokio::spawn(async move { keep_last_words(stderr, &said).await })
+        });
+        let (guard, dropped) = tokio::sync::oneshot::channel::<()>();
+        let name = self.command.clone();
+        tokio::spawn(async move {
+            let group = Group(child.id());
+            tokio::select! {
+                status = child.wait() => {
+                    // It stopped by itself. Say why, if it left a reason.
+                    if let Some(listening) = listening {
+                        let _ = tokio::time::timeout(Duration::from_millis(200), listening).await;
+                    }
+                    if let Ok(status) = status
+                        && !status.success()
+                    {
+                        let said = said.lock().map(|said| said.clone()).unwrap_or_default();
+                        report(last_words(&name, &status.to_string(), &said));
+                    }
+                }
+                _ = dropped => {
+                    group.signal(false);
+                    let _ = tokio::time::timeout(GRACE, child.wait()).await;
+                }
+            }
+            // Dropping `group` kills whatever is left of it, here or when the runtime ends.
+        });
         Ok(Running {
             link: lines(stdout, stdin),
-            guard: Some(Box::new(child)),
+            guard: Some(Box::new(guard)),
         })
+    }
+}
+
+/// Reads an adapter's stderr to its end and keeps the last of it.
+async fn keep_last_words(mut stderr: tokio::process::ChildStderr, said: &Mutex<Vec<u8>>) {
+    use tokio::io::AsyncReadExt as _;
+    let mut buffer = [0u8; 1024];
+    while let Ok(read) = stderr.read(&mut buffer).await {
+        if read == 0 {
+            return;
+        }
+        let Ok(mut said) = said.lock() else { return };
+        said.extend_from_slice(&buffer[..read]);
+        let extra = said.len().saturating_sub(LAST_WORDS);
+        said.drain(..extra);
+    }
+}
+
+fn last_words(command: &str, status: &str, said: &[u8]) -> String {
+    let said = String::from_utf8_lossy(said);
+    match said.trim() {
+        "" => format!("{command} stopped ({status}) and said nothing on stderr"),
+        said => format!("{command} stopped ({status}). The last it said on stderr:\n{said}"),
+    }
+}
+
+/// The process group of a started adapter. Dropping it kills what is left of the group:
+/// `kill_on_drop` alone reaches the adapter and not what the adapter started.
+struct Group(Option<u32>);
+
+impl Group {
+    /// Asks the whole group to end, or kills it.
+    fn signal(&self, kill: bool) {
+        #[cfg(unix)]
+        if let Some(group) = self
+            .0
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(rustix::process::Pid::from_raw)
+        {
+            let signal = if kill {
+                rustix::process::Signal::KILL
+            } else {
+                rustix::process::Signal::TERM
+            };
+            let _ = rustix::process::kill_process_group(group, signal);
+        }
+        #[cfg(not(unix))]
+        let _ = kill;
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        self.signal(true);
     }
 }
 
@@ -170,62 +286,8 @@ impl Launcher for Claude {
     }
 
     fn elsewhere(&self, session_id: &str) -> Option<Elsewhere> {
-        let entries = std::fs::read_dir(&self.registry).ok()?;
-        entries.flatten().find_map(|file| {
-            let path = file.path();
-            if path.extension()? != "json" {
-                return None;
-            }
-            let entry: Value = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
-            if entry.get("sessionId")?.as_str()? != session_id {
-                return None;
-            }
-            let pid = u32::try_from(entry.get("pid")?.as_u64()?).ok()?;
-            // The adapter's own Claude processes are in the registry too. Those are ours.
-            (!started_by_this_process(pid)?).then(|| Elsewhere {
-                pid,
-                status: entry
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-                client: entry
-                    .get("entrypoint")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
-            })
-        })
+        registry::look(&self.registry).get(session_id).cloned()
     }
-}
-
-/// Whether `pid` is this process or one it started, directly or not. `None` when `pid` is not
-/// running, which is how a registry entry left behind by a dead process is told apart.
-fn started_by_this_process(pid: u32) -> Option<bool> {
-    let me = std::process::id();
-    let mut current = pid;
-    for step in 0..32 {
-        if current == me {
-            return Some(true);
-        }
-        let parent = std::process::Command::new("ps")
-            .args(["-o", "ppid=", "-p", &current.to_string()])
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .and_then(|output| {
-                String::from_utf8_lossy(&output.stdout)
-                    .trim()
-                    .parse::<u32>()
-                    .ok()
-            });
-        match parent {
-            Some(parent) if parent > 1 => current = parent,
-            Some(_) => return Some(false),
-            // Not running. For the pid we were asked about that means "gone".
-            None if step == 0 => return None,
-            None => return Some(false),
-        }
-    }
-    Some(false)
 }
 
 /// What the daemon sends as `initialize` params to an adapter.
@@ -238,59 +300,68 @@ pub fn initialize_params() -> Value {
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_session_open_in_a_process_we_did_not_start_is_seen_and_our_own_is_not() {
-        let registry =
-            std::env::temp_dir().join(format!("archipel-registry-{}", std::process::id()));
-        std::fs::create_dir_all(&registry).unwrap();
-        let write = |pid: u32, session: &str| {
-            let entry =
-                json!({"pid": pid, "sessionId": session, "status": "busy", "entrypoint": "cli"});
-            std::fs::write(registry.join(format!("{pid}.json")), entry.to_string()).unwrap();
-        };
-        // A child of this test process, kept alive for the check, stands in for the adapter's own.
-        let mut child = std::process::Command::new("sleep")
-            .arg("30")
-            .spawn()
+    fn shell(script: &str) -> Process {
+        Process {
+            command: "sh".to_owned(),
+            args: vec!["-c".to_owned(), script.to_owned()],
+            ..Process::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn an_adapter_that_stops_by_itself_leaves_its_reason() {
+        let (reasons, mut reason) = tokio::sync::mpsc::unbounded_channel();
+        let report: Report = Arc::new(move |line| {
+            let _ = reasons.send(line);
+        });
+        let _running = shell("echo starting >&2; echo no such model >&2; exit 3")
+            .start(report)
             .unwrap();
-        write(std::process::id(), "mine");
-        write(child.id(), "my-child");
-        write(1, "someone-else"); // pid 1 always runs and is nobody's child
-        write(4_000_000, "left-behind"); // no such process
-        std::fs::write(registry.join("notes.txt"), "not a registry entry").unwrap();
-        let claude = Claude {
-            process: Process::default(),
-            registry: registry.clone(),
-        };
+        let reason = tokio::time::timeout(Duration::from_secs(10), reason.recv())
+            .await
+            .expect("a reason within 10 seconds")
+            .unwrap();
+        assert!(reason.contains("exit status: 3"), "{reason}");
+        assert!(reason.ends_with("starting\nno such model"), "{reason}");
+    }
 
-        assert_eq!(
-            claude.elsewhere("someone-else"),
-            Some(Elsewhere {
-                pid: 1,
-                status: Some("busy".into()),
-                client: Some("cli".into())
-            })
-        );
-        assert_eq!(claude.elsewhere("mine"), None);
-        assert_eq!(claude.elsewhere("my-child"), None);
-        assert_eq!(claude.elsewhere("left-behind"), None, "its process is gone");
-        assert_eq!(claude.elsewhere("unknown"), None);
-        let missing = Claude {
-            process: Process::default(),
-            registry: registry.join("nope"),
+    #[tokio::test]
+    async fn stopping_an_adapter_stops_what_it_started_even_if_it_will_not_end() {
+        let (reasons, mut reason) = tokio::sync::mpsc::unbounded_channel();
+        let report: Report = Arc::new(move |line| {
+            let _ = reasons.send(line);
+        });
+        // The adapter and the program it starts both ignore being asked to end.
+        let mut running = shell(r#"trap '' TERM; sleep 300 & echo "{\"started\": $!}"; wait"#)
+            .start(report)
+            .unwrap();
+        let said = tokio::time::timeout(Duration::from_secs(10), running.link.rx.recv())
+            .await
+            .expect("the adapter speaks within 10 seconds")
+            .unwrap();
+        let started = said["started"].as_u64().unwrap().to_string();
+        let runs = || {
+            std::process::Command::new("ps")
+                .args(["-o", "pid=", "-p", &started])
+                .output()
+                .is_ok_and(|output| output.status.success())
         };
-        assert_eq!(
-            missing.elsewhere("someone-else"),
-            None,
-            "no registry means nobody else"
-        );
+        assert!(runs());
 
-        child.kill().unwrap();
-        child.wait().unwrap();
-        std::fs::remove_dir_all(&registry).unwrap();
+        drop(running.guard);
+        let asked = std::time::Instant::now();
+        while runs() {
+            assert!(asked.elapsed() < Duration::from_secs(10), "it still runs");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(asked.elapsed() >= GRACE / 2, "it was given time to end");
+        assert!(
+            reason.try_recv().is_err(),
+            "a stop that was asked for is no fault"
+        );
     }
 }
