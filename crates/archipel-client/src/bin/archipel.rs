@@ -1,6 +1,6 @@
 //! `archipel`: a command-line client for the daemon.
 
-use archipel_client::{Connection, Endpoint, Error, option, switch};
+use archipel_client::{Connection, Endpoint, Error, args::value, switch};
 use archipel_core::{
     mirror::{Mirror, seq_of},
     render,
@@ -8,7 +8,7 @@ use archipel_core::{
 use archipel_schema::{ext, rules::RuleSet};
 use base64::Engine as _;
 use serde_json::{Value, json};
-use std::{io::Write as _, process::ExitCode, time::Duration};
+use std::{io::Write as _, path::Path, time::Duration};
 
 const USAGE: &str = "\
 archipel: talk to the archipel daemon
@@ -24,8 +24,12 @@ archipel: talk to the archipel daemon
                                          create a session and print its id
   archipel prompt SESSION TEXT... [--watch]
                                          send a message to the agent; with --watch, print what
-                                         happens until the turn ends or the agent asks something
-  archipel watch SESSION [--until-idle]    print the session as it happens; reconnects by itself
+                                         happens until the turn ends or the agent asks something.
+                                         Everything after SESSION is the message, whatever it
+                                         looks like: options go before SESSION, and --watch may
+                                         also come last. After `--` even that is text
+  archipel watch SESSION [--until-idle]    print the session as it happens; reconnects by itself,
+                                         and ends when the session is deleted
   archipel show SESSION                    print the session as it stands and exit
   archipel answer SESSION OPTION           answer the oldest open approval with one of its options
   archipel answer SESSION --json JSON      answer the oldest open request with a raw result
@@ -37,7 +41,8 @@ archipel: talk to the archipel daemon
   archipel call METHOD [JSON]              send any request and print the result, for example
                                          an extension's `_x/<namespace>/…` method
 
-SESSION may be the first characters of a session id.
+SESSION may be the first characters of a session id. A session in the daemon's log is found
+without starting any agent.
 
   archipel pair WS_URL CODE [--name NAME] [--save FILE]
                                          exchange a code from `archipeld pair` for a token of
@@ -51,22 +56,81 @@ Where the daemon is:
   --ws URL         a WebSocket address instead, with --token TOKEN or --token-file PATH
   --via COMMAND    a command that reaches a daemon elsewhere, for example
                    --via 'ssh myhost archipel connect --stdio'
+  --timeout SECS   give up when the daemon takes longer than this to connect or to answer a
+                   request (default: wait). Starting an agent can take a while
 ";
 
 type Failure = Box<dyn std::error::Error>;
 
+/// The name this program gives the daemon. Other apps see it next to what it answered.
+const NAME: &str = "archipel-cli";
+
+/// The options that take a value, wherever they stand on the command line.
+const VALUE_OPTIONS: [&str; 7] = [
+    "--home",
+    "--socket",
+    "--ws",
+    "--token",
+    "--token-file",
+    "--via",
+    "--timeout",
+];
+
 #[tokio::main(flavor = "current_thread")]
-async fn main() -> ExitCode {
-    match run(std::env::args().skip(1).collect()).await {
-        Ok(()) => ExitCode::SUCCESS,
+async fn main() {
+    let code = match run(std::env::args().skip(1).collect()).await {
+        Ok(()) => 0,
         Err(error) => {
             eprintln!("archipel: {error}");
-            ExitCode::FAILURE
+            1
+        }
+    };
+    // Not by returning: a read of stdin that is still waiting (`connect --stdio`) would keep
+    // the program from ending until its other side closes.
+    let _ = std::io::stdout().flush();
+    std::process::exit(code)
+}
+
+/// Where the first word that is not an option or an option's value stands, from `from` on.
+fn positional(args: &[String], from: usize) -> Option<usize> {
+    let mut at = from;
+    while at < args.len() {
+        if VALUE_OPTIONS.contains(&args[at].as_str()) {
+            at += 2;
+        } else if args[at].starts_with('-') {
+            at += 1;
+        } else {
+            return Some(at);
         }
     }
+    None
+}
+
+/// Takes the words of a prompt off the arguments: all that follows `prompt SESSION`. They are
+/// the user's text, so no option is looked for in them, except `--watch` at either end, where
+/// it has always been accepted. After `--` nothing is.
+fn prompt_text(args: &mut Vec<String>) -> Option<Vec<String>> {
+    let command = positional(args, 0)?;
+    if args[command] != "prompt" {
+        return None;
+    }
+    let session = positional(args, command + 1)?;
+    let mut text = args.split_off(session + 1);
+    if text.first().map(String::as_str) == Some("--") {
+        text.remove(0);
+    } else if matches!(text.as_slice(), [only] if only == "--help" || only == "-h") {
+        // Asking for help, not asking the agent what `--help` means.
+        args.append(&mut text);
+    } else if text.last().map(String::as_str) == Some("--watch") {
+        args.extend(text.pop());
+    } else if text.first().map(String::as_str) == Some("--watch") {
+        args.push(text.remove(0));
+    }
+    Some(text)
 }
 
 async fn run(mut args: Vec<String>) -> Result<(), Failure> {
+    let prompt = prompt_text(&mut args);
     if args.is_empty() || switch(&mut args, "--help") || switch(&mut args, "-h") {
         print!("{USAGE}");
         return Ok(());
@@ -75,6 +139,17 @@ async fn run(mut args: Vec<String>) -> Result<(), Failure> {
         println!("archipel {}", archipel_client::VERSION);
         return Ok(());
     }
+    let timeout = match value(&mut args, "--timeout")? {
+        Some(seconds) => Some(
+            seconds
+                .parse()
+                .ok()
+                .and_then(|seconds| Duration::try_from_secs_f64(seconds).ok())
+                .filter(|limit| !limit.is_zero())
+                .ok_or_else(|| format!("--timeout {seconds}: not a number of seconds"))?,
+        ),
+        None => None,
+    };
     if args.first().map(String::as_str) == Some("pair") {
         return pair(args.split_off(1)).await;
     }
@@ -85,12 +160,12 @@ async fn run(mut args: Vec<String>) -> Result<(), Failure> {
     }
     let command = args.remove(0);
     if command == "connect" {
-        return carry(&endpoint).await;
+        return carry(&endpoint, &args).await;
     }
     if command == "watch" {
-        return watch(&endpoint, args).await;
+        return watch(&endpoint, args, timeout).await;
     }
-    let (mut daemon, _) = Connection::open(&endpoint, "archipel-cli").await?;
+    let (mut daemon, _) = Connection::open_within(&endpoint, NAME, timeout).await?;
     match command.as_str() {
         "agents" => {
             // The daemon starts an agent when it is first needed, and only then knows
@@ -142,17 +217,24 @@ async fn run(mut args: Vec<String>) -> Result<(), Failure> {
             }
         }
         "new" => {
-            let cwd = match option(&mut args, "--cwd") {
+            let cwd = match value(&mut args, "--cwd")? {
                 Some(cwd) => std::fs::canonicalize(cwd)?,
                 None => std::env::current_dir()?,
             };
+            // The protocol carries the directory as text.
+            let cwd = cwd.to_str().ok_or_else(|| {
+                format!(
+                    "the directory {} has a name that is not UTF-8, which the agent cannot be told",
+                    cwd.display()
+                )
+            })?;
             let mut params = json!({"cwd": cwd, "mcpServers": []});
-            if let Some(agent) = option(&mut args, "--agent") {
+            if let Some(agent) = value(&mut args, "--agent")? {
                 params["_meta"] = json!({ext::META_KEY: {"agentId": agent}});
             }
             let created = daemon.call("session/new", params).await?;
             let session = text(&created, "sessionId").to_owned();
-            if let Some(mode) = option(&mut args, "--mode") {
+            if let Some(mode) = value(&mut args, "--mode")? {
                 set(&mut daemon, &session, "mode", &mode).await?;
             }
             println!("{session}");
@@ -160,11 +242,15 @@ async fn run(mut args: Vec<String>) -> Result<(), Failure> {
         "prompt" => {
             let follow = switch(&mut args, "--watch");
             let session = session(&mut daemon, &mut args).await?;
+            let words = prompt.unwrap_or_default().join(" ");
+            if words.trim().is_empty() {
+                return Err("what should the message say? archipel prompt SESSION TEXT...".into());
+            }
             let mut mirror = Mirror::default();
             if follow {
                 attach(&mut daemon, &session, &mut mirror, |_, _| {}).await?;
             }
-            let prompt = json!([{"type": "text", "text": args.join(" ")}]);
+            let prompt = json!([{"type": "text", "text": words}]);
             let params = json!({"sessionId": session, "prompt": prompt});
             let sent = daemon.call("session/prompt", params).await?;
             if !follow {
@@ -177,15 +263,22 @@ async fn run(mut args: Vec<String>) -> Result<(), Failure> {
             // A session that had to be woken first reports `idle` before the turn starts, so
             // only an `idle` that follows another state ends the watch.
             let mut started = false;
-            while let Some(message) = daemon.next().await {
+            loop {
+                // A connection lost in the middle of the turn is not a turn that ended.
+                let message = daemon.next().await.ok_or(Error::Closed)?;
                 mirror.received(&rules, &message)?;
                 printer.print(&message);
-                let update = &message["params"]["update"];
+                let params = &message["params"];
+                let update = &params["update"];
                 if message.get("id").is_some() && message.get("method").is_some() {
                     printer.note("waiting for an answer");
                     break;
                 }
-                if update["sessionUpdate"] == json!("state_update") {
+                // A subagent has states of its own, under its own session id. Its `idle` is
+                // the end of its work, and the turn goes on.
+                if update["sessionUpdate"] == json!("state_update")
+                    && text(params, "sessionId") == session
+                {
                     if update["state"] != json!("idle") {
                         started = true;
                     } else if started {
@@ -202,33 +295,80 @@ async fn run(mut args: Vec<String>) -> Result<(), Failure> {
             print!("{}", render::conversation(&mirror.conversation));
         }
         "answer" => {
+            let raw = value(&mut args, "--json")?;
             let session = session(&mut daemon, &mut args).await?;
             let mut mirror = Mirror::default();
-            attach(&mut daemon, &session, &mut mirror, |_, _| {}).await?;
-            let open = mirror
-                .conversation
-                .sessions
-                .values()
-                .flat_map(|session| session.pending_requests())
-                .next()
-                .map(|(id, _)| id.clone())
+            // The requests in the order they were asked, as the replay gives them.
+            let mut asked: Vec<Value> = Vec::new();
+            attach(&mut daemon, &session, &mut mirror, |message, _| {
+                if let (Some(id), Some(_)) = (message.get("id"), message.get("method"))
+                    && !asked.contains(id)
+                {
+                    asked.push(id.clone());
+                }
+            })
+            .await?;
+            let open = |id: &Value| {
+                mirror.conversation.sessions.values().find_map(|session| {
+                    session
+                        .pending_requests()
+                        .find(|(pending, _)| **pending == id_text(id))
+                        .map(|(_, request)| request)
+                })
+            };
+            let (id, request) = asked
+                .iter()
+                .find_map(|id| Some((id, open(id)?)))
                 .ok_or("nothing is waiting for an answer")?;
-            let result = match option(&mut args, "--json") {
+            let result = match raw {
                 Some(raw) => serde_json::from_str(&raw)?,
                 None => {
                     let choice = args.first().ok_or("which option?")?;
+                    let options: Vec<&str> = request.params["options"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|option| text(option, "optionId"))
+                        .collect();
+                    if options.is_empty() {
+                        return Err(format!(
+                            "the open request (`{}`) has no options to choose from; \
+                             answer it with --json",
+                            request.method
+                        )
+                        .into());
+                    }
+                    if !options.contains(&choice.as_str()) {
+                        return Err(format!(
+                            "`{choice}` is not one of the options: {}",
+                            options.join(", ")
+                        )
+                        .into());
+                    }
                     json!({"outcome": {"outcome": "selected", "optionId": choice}})
                 }
             };
-            daemon.answer(&json!(open), result).await?;
-            // The daemon confirms once the answer is recorded.
+            daemon.answer(id, result.clone()).await?;
+            // The daemon confirms once an answer is recorded: this one, or another app's
+            // that came first.
             while let Some(message) = daemon.next().await {
-                if message["method"] == ext::NOTIFICATION_REQUEST_RESOLVED
-                    && message["params"]["requestId"] == json!(open)
+                let params = &message["params"];
+                if message["method"] != ext::NOTIFICATION_REQUEST_RESOLVED
+                    || id_text(&params["requestId"]) != id_text(id)
                 {
-                    println!("answered {}", message["params"]["outcome"]);
+                    continue;
+                }
+                if params["outcome"] == result {
+                    println!("answered {}", params["outcome"]);
                     return Ok(());
                 }
+                let by = text(params, "resolvedBy");
+                return Err(format!(
+                    "the request was answered {}{}{by}, not with what was given here",
+                    params["outcome"],
+                    if by.is_empty() { "" } else { " by " },
+                )
+                .into());
             }
             return Err(Error::Closed.into());
         }
@@ -237,8 +377,9 @@ async fn run(mut args: Vec<String>) -> Result<(), Failure> {
             daemon
                 .notify("session/cancel", json!({"sessionId": session}))
                 .await?;
-            // Make sure the notification was read before the connection goes away.
-            daemon.call(ext::METHOD_SESSIONS_LIST, json!({})).await?;
+            // Make sure the notification was read before the connection goes away. Asking
+            // what agents there are starts none.
+            daemon.call(ext::METHOD_AGENTS_LIST, json!({})).await?;
         }
         "set" => {
             let session = session(&mut daemon, &mut args).await?;
@@ -270,32 +411,42 @@ async fn run(mut args: Vec<String>) -> Result<(), Failure> {
     Ok(())
 }
 
+/// A request id as the mirror keys it: the text of a string, or a number as written.
+fn id_text(id: &Value) -> String {
+    id.as_str().map_or_else(|| id.to_string(), str::to_owned)
+}
+
 /// `archipel pair`: exchanges a one-time code for a token.
 async fn pair(mut args: Vec<String>) -> Result<(), Failure> {
-    let name = option(&mut args, "--name");
-    let save = option(&mut args, "--save");
+    let name = value(&mut args, "--name")?;
+    let save = value(&mut args, "--save")?;
     let [url, code] = args.as_slice() else {
         return Err("usage: archipel pair WS_URL CODE [--name NAME] [--save FILE]".into());
     };
     let mut link = archipel_transport::ws::connect(url, &format!("pair:{code}"))
         .await
-        .map_err(|_| "the daemon refused the code (wrong, used, or expired)")?;
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::PermissionDenied => {
+                "the daemon refused the code (wrong, used, or expired)".to_owned()
+            }
+            // Not the code's fault: the address is wrong, or no daemon listens there.
+            _ => format!("cannot reach a daemon at {url}: {error}"),
+        })?;
     let request =
         json!({"jsonrpc": "2.0", "id": 1, "method": "_archipel/pair", "params": {"name": name}});
     link.tx.send(request).await?;
-    let answer = link
-        .rx
-        .recv()
+    let answer = tokio::time::timeout(Duration::from_secs(30), link.rx.recv())
         .await
+        .map_err(|_| "the daemon did not answer")?
         .ok_or("the daemon closed the connection")?;
     let token = answer["result"]["token"]
         .as_str()
-        .ok_or_else(|| format!("pairing failed: {}", answer["error"]["message"]))?;
+        .ok_or_else(|| format!("pairing failed: {}", text(&answer["error"], "message")))?;
     match save {
         Some(path) => {
-            std::fs::write(&path, token)?;
-            #[cfg(unix)]
-            std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+            // Owner-only from the moment it exists.
+            archipel_transport::private::write(Path::new(&path), token.as_bytes())
+                .map_err(|error| format!("{path}: {error}"))?;
             println!(
                 "paired as `{}` ({}); token saved to {path}",
                 text(&answer["result"], "name"),
@@ -309,24 +460,46 @@ async fn pair(mut args: Vec<String>) -> Result<(), Failure> {
 
 /// `archipel connect --stdio`: carries one connection to the daemon on stdin and stdout.
 /// Run on the daemon's machine by a client elsewhere, typically through SSH.
-async fn carry(endpoint: &Endpoint) -> Result<(), Failure> {
+async fn carry(endpoint: &Endpoint, args: &[String]) -> Result<(), Failure> {
+    if args != ["--stdio"] {
+        return Err("usage: archipel connect --stdio".into());
+    }
     let Endpoint::Local(path) = endpoint else {
         return Err("connect --stdio carries the local socket".into());
     };
-    let mut daemon = archipel_transport::local::connect(path).await?;
-    let mut remote = archipel_transport::lines(tokio::io::stdin(), tokio::io::stdout());
+    let (mut daemon, to_daemon) = archipel_transport::local::connect_watched(path).await?;
+    let (mut remote, to_remote) =
+        archipel_transport::watched_lines(tokio::io::stdin(), tokio::io::stdout());
     loop {
         tokio::select! {
             message = remote.rx.recv() => match message {
-                Some(message) => daemon.tx.send(message).await?,
-                None => return Ok(()),
+                Some(message) => {
+                    if daemon.tx.send(message).await.is_err() {
+                        break;
+                    }
+                }
+                None => break,
             },
             message = daemon.rx.recv() => match message {
-                Some(message) => remote.tx.send(message).await?,
-                None => return Ok(()),
+                Some(message) => {
+                    if remote.tx.send(message).await.is_err() {
+                        break;
+                    }
+                }
+                None => break,
             },
         }
     }
+    // One side is done. What it said last is still on its way to the other: let both
+    // directions finish writing before the program ends, but do not wait on a side that
+    // has stopped reading.
+    drop((daemon, remote));
+    let written = async {
+        let _ = to_daemon.writing.await;
+        let _ = to_remote.writing.await;
+    };
+    let _ = tokio::time::timeout(Duration::from_secs(5), written).await;
+    Ok(())
 }
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -347,24 +520,33 @@ async fn set(
 }
 
 /// Takes the session argument and completes it to a full id.
+///
+/// The daemon's log is asked first, which starts no agent. Only for a session that is not in
+/// it are the harnesses asked for theirs, which starts every agent.
 async fn session(daemon: &mut Connection, args: &mut Vec<String>) -> Result<String, Failure> {
     if args.is_empty() {
         return Err("which session? see `archipel sessions`".into());
     }
     let prefix = args.remove(0);
-    let listed = daemon.call(ext::METHOD_SESSIONS_LIST, json!({})).await?;
-    let matches: Vec<&str> = listed["sessions"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|session| text(session, "sessionId"))
-        .filter(|id| id.starts_with(&prefix))
-        .collect();
-    match matches.as_slice() {
-        [one] => Ok((*one).to_owned()),
-        [] => Err(format!("no session starts with `{prefix}`").into()),
-        _ => Err(format!("several sessions start with `{prefix}`").into()),
+    for logged_only in [true, false] {
+        let params = json!({"loggedOnly": logged_only});
+        let listed = daemon.call(ext::METHOD_SESSIONS_LIST, params).await?;
+        let matches: Vec<&str> = listed["sessions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|session| text(session, "sessionId"))
+            .filter(|id| id.starts_with(&prefix))
+            .collect();
+        match matches.as_slice() {
+            [] => {}
+            [one] => return Ok((*one).to_owned()),
+            // A whole id is that session, whatever longer ids start with it.
+            several if several.contains(&prefix.as_str()) => return Ok(prefix),
+            _ => return Err(format!("several sessions start with `{prefix}`").into()),
+        }
     }
+    Err(format!("no session starts with `{prefix}`").into())
 }
 
 /// Attaches to a session from the mirror's position and reads until the mirror is up to date.
@@ -395,62 +577,106 @@ async fn attach(
     Ok(attached)
 }
 
+/// How long `watch` waits before it connects again: longer each time it fails, up to a limit.
+const RETRY_FIRST: Duration = Duration::from_millis(500);
+const RETRY_LONGEST: Duration = Duration::from_secs(10);
+
+/// Whether trying again can help: the connection could not be opened, or was lost, or the
+/// daemon cannot write its log just now. Anything else the daemon will say again next time,
+/// such as a session that was deleted.
+fn passing(error: &Failure) -> bool {
+    match error.downcast_ref::<Error>() {
+        Some(Error::Connect(_) | Error::Closed | Error::TimedOut(_)) => true,
+        Some(Error::Refused { code, .. }) => *code == ext::ERROR_STORAGE,
+        _ => false,
+    }
+}
+
 /// Prints a session as it happens. When the connection drops, connects again and continues
 /// from the last sequence number seen.
-async fn watch(endpoint: &Endpoint, mut args: Vec<String>) -> Result<(), Failure> {
+async fn watch(
+    endpoint: &Endpoint,
+    mut args: Vec<String>,
+    timeout: Option<Duration>,
+) -> Result<(), Failure> {
     let until_idle = switch(&mut args, "--until-idle");
     let rules = RuleSet::pinned();
     let mut mirror = Mirror::default();
     let mut printer = Printer::default();
     let mut session_id: Option<String> = None;
-    let mut first = true;
+    let mut pause = RETRY_FIRST;
+    // Whether the session was followed at all. Until then, whatever is wrong is for the user
+    // to know at once.
+    let mut followed = false;
     loop {
-        let Ok((mut daemon, _)) = Connection::open(endpoint, "archipel-cli").await else {
-            if first {
-                Connection::open(endpoint, "archipel-cli").await?;
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            continue;
-        };
-        let session_id = match &session_id {
-            Some(known) => known.clone(),
-            None => session_id
-                .insert(session(&mut daemon, &mut args).await?)
-                .clone(),
-        };
-        let before = mirror.seq;
-        let attached = match attach(&mut daemon, &session_id, &mut mirror, |message, _| {
-            printer.print(message);
-        })
-        .await
-        {
-            Ok(attached) => attached,
-            Err(error) if first => return Err(error),
-            Err(_) => continue,
-        };
-        if !first {
-            printer.note(&format!(
-                "reconnected: {} from {before} to {}",
-                text(&attached, "catchUp"),
-                mirror.seq
-            ));
-        }
-        first = false;
-        loop {
-            if until_idle && is_idle(&mirror) {
-                printer.note("idle");
-                return Ok(());
-            }
-            let Some(message) = daemon.next().await else {
-                printer.note(&format!("connection lost at {}; retrying", mirror.seq));
-                break;
+        // One connection, followed until it is lost.
+        let lost: Result<(), Failure> = async {
+            let (mut daemon, _) = Connection::open_within(endpoint, NAME, timeout).await?;
+            let session_id = match &session_id {
+                Some(known) => known.clone(),
+                None => session_id
+                    .insert(session(&mut daemon, &mut args).await?)
+                    .clone(),
             };
-            mirror.received(&rules, &message)?;
-            printer.print(&message);
+            let before = mirror.seq;
+            let attached = attach(&mut daemon, &session_id, &mut mirror, |message, _| {
+                printer.print(message);
+            })
+            .await?;
+            if followed {
+                printer.note(&format!(
+                    "reconnected: {} from {before} to {}",
+                    text(&attached, "catchUp"),
+                    mirror.seq
+                ));
+            }
+            followed = true;
+            pause = RETRY_FIRST;
+            loop {
+                if until_idle && is_idle(&mirror) {
+                    printer.note("idle");
+                    return Err(Done.into());
+                }
+                let Some(message) = daemon.next().await else {
+                    return Ok(());
+                };
+                if message["method"] == ext::NOTIFICATION_SESSIONS_REMOVED
+                    && text(&message["params"], "sessionId") == session_id
+                {
+                    return Err("the session was deleted".into());
+                }
+                mirror.received(&rules, &message)?;
+                printer.print(&message);
+            }
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        .await;
+        match lost {
+            Ok(()) => {}
+            Err(error) if error.is::<Done>() => return Ok(()),
+            Err(error) if !followed || !passing(&error) => return Err(error),
+            Err(_) => {}
+        }
+        printer.note(&format!(
+            "connection lost at {}; trying again in {} s",
+            mirror.seq,
+            pause.as_secs_f32()
+        ));
+        tokio::time::sleep(pause).await;
+        pause = (pause * 2).min(RETRY_LONGEST);
     }
 }
+
+/// Not a failure: what `watch --until-idle` waited for has happened.
+#[derive(Debug)]
+struct Done;
+
+impl std::fmt::Display for Done {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "done")
+    }
+}
+
+impl std::error::Error for Done {}
 
 /// The user's session has finished its turn and nothing waits for an answer.
 fn is_idle(mirror: &Mirror) -> bool {
