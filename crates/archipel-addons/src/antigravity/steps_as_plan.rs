@@ -6,9 +6,9 @@
 //! as a checklist. This addon says the plan and drops the tool call.
 
 use super::{call_of, is_antigravity};
+use crate::by_session::BySession;
 use archipel_addon_api::{Addon, Agent, Cx, Info, Keep, Kind, Update};
 use serde_json::{Value, json};
-use std::collections::HashMap;
 
 /// The id of the one plan a session has: each `update_steps` replaces the whole list.
 const PLAN: &str = "steps";
@@ -17,7 +17,16 @@ const PLAN: &str = "steps";
 pub struct StepsAsPlan {
     /// The entries last said for each session. The adapter says every call twice, started
     /// and completed, with the same steps.
-    said: HashMap<String, Value>,
+    said: BySession<Value>,
+}
+
+impl StepsAsPlan {
+    /// Drops what is kept for `session`. Nothing calls it yet: an addon is not told that
+    /// a session was deleted.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn forget(&mut self, session: &str) {
+        self.said.remove(session);
+    }
 }
 
 impl Addon for StepsAsPlan {
@@ -46,7 +55,7 @@ impl Addon for StepsAsPlan {
         let entries: Value = steps.iter().map(entry).collect();
         if self.said.get(update.session_id) != Some(&entries) {
             self.said
-                .insert(update.session_id.to_owned(), entries.clone());
+                .insert(&update.agent, update.session_id, entries.clone());
             cx.append(
                 update.session_id,
                 json!({"sessionUpdate": "plan_update",
@@ -54,6 +63,12 @@ impl Addon for StepsAsPlan {
             );
         }
         Keep::No
+    }
+
+    /// The steps are kept only to say a plan once. After a stop the same steps are said
+    /// again as the same plan, which changes nothing an app shows.
+    fn stopped(&mut self, _cx: &mut Cx<'_>, agent: &Agent<'_>, _why: &str) {
+        self.said.stopped(agent);
     }
 }
 
@@ -69,8 +84,9 @@ fn entry(step: &Value) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{agy, other_agy, update};
     use super::*;
-    use crate::testing::{NoLog, agent, recorded, update};
+    use crate::testing::{NoLog, agent, recorded, update_of};
     use archipel_addon_api::Effect;
 
     fn steps(status: &str, call: &str) -> Value {
@@ -120,8 +136,28 @@ mod tests {
             assert_eq!(other, before);
         }
         assert!(cx.effects().is_empty());
-        assert!(addon.applies(&agent(Some("antigravity"), None)));
-        assert!(!addon.applies(&agent(Some("pi"), None)));
+        assert!(addon.applies(&agent("a", Some("antigravity"), None)));
+        assert!(!addon.applies(&agent("a", Some("pi"), None)));
+    }
+
+    #[test]
+    fn the_steps_of_a_stopped_adapter_or_a_forgotten_session_are_no_longer_kept() {
+        let mut addon = StepsAsPlan::default();
+        let mut cx = Cx::new(&NoLog, 1);
+        addon.update(&mut cx, &mut update(1, &mut steps("completed", "c1")));
+        let other = other_agy();
+        let mut theirs = steps("completed", "c1");
+        addon.update(&mut cx, &mut update_of(other, 2, "t", &mut theirs));
+        assert_eq!(cx.effects().len(), 2);
+
+        addon.stopped(&mut cx, &agy(), "exited");
+        assert!(addon.said.get("s").is_none());
+        // The other agent's steps are still known, so they are not said twice.
+        addon.update(&mut cx, &mut update_of(other, 3, "t", &mut theirs));
+        assert_eq!(cx.effects().len(), 2);
+        addon.forget("t");
+        addon.update(&mut cx, &mut update_of(other, 4, "t", &mut theirs));
+        assert_eq!(cx.effects().len(), 3);
     }
 
     #[test]

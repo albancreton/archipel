@@ -7,20 +7,25 @@
 //!
 //! The adapter says nothing of what the subagent does, nor when it is done or what it
 //! answered: the parent agent just goes on. So the item holds the role, the kind and the
-//! task, and counts as running until the turn that started it ends.
+//! task, and counts as running until the turn that started it ends, or the adapter stops.
 
 use super::{call_of, idle, is_antigravity};
+use crate::by_session::BySession;
 use archipel_addon_api::{Addon, Agent, Cx, Info, Keep, Kind, Update};
 use serde_json::json;
-use std::collections::HashMap;
 
 #[derive(Default)]
 pub struct SubagentItem {
     /// The subagents that count as running, by the session that started them.
-    running: HashMap<String, Vec<String>>,
+    running: BySession<Vec<String>>,
 }
 
 impl SubagentItem {
+    /// Drops what is kept for `session`, and gives the subagents it had running.
+    fn forget(&mut self, session: &str) -> Vec<String> {
+        self.running.remove(session).unwrap_or_default()
+    }
+
     /// Says that `child` of `parent` is done, to both sessions.
     fn end(cx: &mut Cx<'_>, parent: &str, child: &str, stop: &str) {
         let state = json!({"state": "idle", "stopReason": stop, "background": []});
@@ -58,7 +63,7 @@ impl Addon for SubagentItem {
         if let Some(stop) = idle(update.update) {
             // The turn is over, so whatever it started has answered or been given up.
             let stop = if stop.is_empty() { "end_turn" } else { stop };
-            for child in self.running.remove(parent).unwrap_or_default() {
+            for child in self.forget(parent) {
                 Self::end(cx, parent, &child, stop);
             }
             return Keep::Yes;
@@ -72,7 +77,7 @@ impl Addon for SubagentItem {
         // A session id has to be the daemon's only one of that name, and the adapter gives
         // the subagent none.
         let child = format!("{parent}.{call}");
-        let running = self.running.entry(parent.to_owned()).or_default();
+        let running = self.running.entry(&update.agent, parent);
         let known = running.contains(&child);
         if update.update["status"] == "failed" {
             if known {
@@ -110,12 +115,23 @@ impl Addon for SubagentItem {
         }
         Keep::No
     }
+
+    /// The daemon ends the turn of a stopped adapter itself, and no hook sees that end. So
+    /// the subagents of the adapter's sessions are closed here.
+    fn stopped(&mut self, cx: &mut Cx<'_>, agent: &Agent<'_>, _why: &str) {
+        for (parent, children) in self.running.stopped(agent) {
+            for child in children {
+                Self::end(cx, &parent, &child, "cancelled");
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{agy, other_agy, update};
     use super::*;
-    use crate::testing::{NoLog, recorded, update};
+    use crate::testing::{NoLog, recorded, update_of};
     use archipel_addon_api::Effect;
     use serde_json::Value;
 
@@ -210,7 +226,57 @@ mod tests {
         let ended = appended(&cx);
         assert_eq!(ended.len(), 2);
         assert_eq!(ended[0].1["state"]["stopReason"], "cancelled");
-        assert!(addon.running["s"].is_empty());
+        assert!(addon.running.get("s").unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_subagents_of_an_adapter_that_stopped_are_closed_and_another_agents_run_on() {
+        let mut addon = SubagentItem::default();
+        let mut cx = Cx::new(&NoLog, 1);
+        addon.update(&mut cx, &mut update(1, &mut invoke("in_progress")));
+        let other = other_agy();
+        let mut theirs = invoke("in_progress");
+        addon.update(&mut cx, &mut update_of(other, 2, "t", &mut theirs));
+
+        let mut cx = Cx::new(&NoLog, 1);
+        addon.stopped(&mut cx, &agy(), "exited");
+        let idle = json!({"state": "idle", "stopReason": "cancelled", "background": []});
+        assert_eq!(
+            appended(&cx),
+            [
+                (
+                    "s".to_owned(),
+                    json!({"sessionUpdate": "subagent_update", "sessionId": "s.c1", "state": idle})
+                ),
+                (
+                    "s.c1".to_owned(),
+                    json!({"sessionUpdate": "state_update", "state": "idle", "stopReason": "cancelled", "background": []})
+                ),
+            ]
+        );
+        // Once: the next turn of that session has nothing left to close.
+        let mut cx = Cx::new(&NoLog, 1);
+        let mut over = json!({"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn", "background": []});
+        addon.update(&mut cx, &mut update(3, &mut over));
+        assert!(cx.effects().is_empty());
+        // The other agent's subagent runs until its own turn ends.
+        addon.update(&mut cx, &mut update_of(other, 4, "t", &mut over));
+        let ended = appended(&cx);
+        assert_eq!(ended.len(), 2);
+        assert_eq!(ended[0].1["sessionId"], "t.c1");
+        assert_eq!(ended[0].1["state"]["stopReason"], "end_turn");
+    }
+
+    #[test]
+    fn a_forgotten_session_has_no_subagent_left_to_close() {
+        let mut addon = SubagentItem::default();
+        let mut cx = Cx::new(&NoLog, 1);
+        addon.update(&mut cx, &mut update(1, &mut invoke("in_progress")));
+        assert_eq!(addon.forget("s"), ["s.c1"]);
+        let mut cx = Cx::new(&NoLog, 1);
+        let mut over = json!({"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn", "background": []});
+        addon.update(&mut cx, &mut update(2, &mut over));
+        assert!(cx.effects().is_empty());
     }
 
     #[test]

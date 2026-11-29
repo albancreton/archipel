@@ -11,9 +11,15 @@ impl Sessions for NoLog {
     }
 }
 
-pub fn agent(harness: Option<&'static str>, adapter: Option<&'static str>) -> Agent<'static> {
+/// An agent with the id `id`: of `harness`, or a plain ACP adapter that gave the name
+/// `adapter` when it started.
+pub fn agent(
+    id: &'static str,
+    harness: Option<&'static str>,
+    adapter: Option<&'static str>,
+) -> Agent<'static> {
     Agent {
-        id: "agy",
+        id,
         harness,
         adapter,
         version: None,
@@ -22,13 +28,18 @@ pub fn agent(harness: Option<&'static str>, adapter: Option<&'static str>) -> Ag
     }
 }
 
-/// An update of the session `s` from an adapter.
-pub fn update(id: u64, body: &mut Value) -> Update<'_> {
+/// An update of `session` from the adapter of `agent`.
+pub fn update_of<'a>(
+    agent: Agent<'static>,
+    id: u64,
+    session: &'a str,
+    body: &'a mut Value,
+) -> Update<'a> {
     Update {
         id,
-        agent: agent(None, Some("Antigravity ACP Server")),
+        agent,
         from: Origin::Adapter,
-        session_id: "s",
+        session_id: session,
         update: body,
     }
 }

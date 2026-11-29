@@ -9,13 +9,18 @@
 //! there to keep running.
 
 use super::{is_codex, state_of};
-use archipel_addon_api::{Addon, Agent, Cx, Info, Keep, Kind, Notification, Update};
+use crate::by_session::BySession;
+use archipel_addon_api::{
+    Addon, Agent, Cx, Flow, Info, Keep, Kind, Notification, Outcome, Request, Response, Update,
+    Verdict,
+};
 use serde_json::{Value, json};
-use std::collections::HashMap;
 
 /// What the adapter last said of a session.
 #[derive(Default)]
 struct Known {
+    /// The adapter has said the turn's state. Until then the turn is a message on its way.
+    said: bool,
     /// The terminals in the background.
     background: Vec<String>,
     /// The turn is being stopped: the terminals that were in the background before.
@@ -24,8 +29,15 @@ struct Known {
 
 #[derive(Default)]
 pub struct StopEndsCommands {
-    /// By session, while its turn runs.
-    turns: HashMap<String, Known>,
+    /// By session, from the message that starts a turn until the turn ends.
+    turns: BySession<Known>,
+}
+
+impl StopEndsCommands {
+    /// Drops what is kept for `session`.
+    fn forget(&mut self, session: &str) -> Option<Known> {
+        self.turns.remove(session)
+    }
 }
 
 /// The terminals among a state's background work.
@@ -58,6 +70,28 @@ impl Addon for StopEndsCommands {
         is_codex(agent)
     }
 
+    /// A message starts a turn before the adapter says so, and a stop can come in between.
+    fn request(&mut self, _cx: &mut Cx<'_>, request: &mut Request<'_>) -> Verdict {
+        if request.method == "session/prompt"
+            && let Some(session) = request.params["sessionId"].as_str()
+        {
+            self.turns.entry(&request.agent, session);
+        }
+        Verdict::Pass
+    }
+
+    /// A message that was refused started no turn.
+    fn response(&mut self, _cx: &mut Cx<'_>, response: &mut Response<'_>) -> Flow {
+        if response.method == "session/prompt"
+            && matches!(response.outcome, Outcome::Error { .. })
+            && let Some(session) = response.params["sessionId"].as_str()
+            && self.turns.get(session).is_some_and(|known| !known.said)
+        {
+            self.forget(session);
+        }
+        Flow::Pass
+    }
+
     fn notification(&mut self, _cx: &mut Cx<'_>, notification: &mut Notification<'_>) -> Keep {
         if notification.method == "session/cancel"
             && let Some(session) = notification.params["sessionId"].as_str()
@@ -76,14 +110,16 @@ impl Addon for StopEndsCommands {
         };
         let now = terminals(background);
         if state != "idle" {
-            self.turns.entry(session.to_owned()).or_default().background = now;
+            let known = self.turns.entry(&update.agent, session);
+            known.said = true;
+            known.background = now;
             return Keep::Yes;
         }
         // The turn is over. Only one that ended because it was stopped loses its commands.
         if let Some(Known {
             stopping: Some(before),
             ..
-        }) = self.turns.remove(session)
+        }) = self.forget(session)
             && update.update["stopReason"] == "cancelled"
         {
             for terminal in now.iter().filter(|terminal| !before.contains(terminal)) {
@@ -96,16 +132,16 @@ impl Addon for StopEndsCommands {
         Keep::Yes
     }
 
-    fn stopped(&mut self, _cx: &mut Cx<'_>, _agent: &Agent<'_>, _why: &str) {
-        self.turns.clear();
+    fn stopped(&mut self, _cx: &mut Cx<'_>, agent: &Agent<'_>, _why: &str) {
+        self.turns.stopped(agent);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{codex, update};
+    use super::super::tests::{codex, other_codex, update};
     use super::*;
-    use crate::testing::{NoLog, frames};
+    use crate::testing::{NoLog, frames, update_of};
     use archipel_addon_api::{Effect, Origin};
 
     fn state(state: &str, stop: Option<&str>, background: &[&str]) -> Value {
@@ -168,7 +204,7 @@ mod tests {
         // Once: the state the adapter says when the command has ended asks for nothing.
         addon.update(&mut cx, &mut update(4, "s", &mut state("idle", None, &[])));
         assert_eq!(cx.effects().len(), 1);
-        assert!(addon.turns.is_empty());
+        assert!(addon.turns.get("s").is_none());
     }
 
     #[test]
@@ -245,8 +281,98 @@ mod tests {
         assert!(cx.effects().is_empty());
     }
 
+    /// A message for the session `s` on its way to the adapter, then the adapter's answer
+    /// to it if `outcome` is one.
+    fn prompt(addon: &mut StopEndsCommands, cx: &mut Cx<'_>, outcome: Option<Outcome>) {
+        let mut params = json!({"sessionId": "s", "prompt": [{"type": "text", "text": "go"}]});
+        let mut request = Request {
+            id: 7,
+            agent: codex(),
+            from: Origin::App { name: None },
+            method: "session/prompt",
+            params: &mut params,
+        };
+        assert_eq!(addon.request(cx, &mut request), Verdict::Pass);
+        if let Some(mut outcome) = outcome {
+            let mut response = Response {
+                id: 7,
+                agent: codex(),
+                from: Origin::App { name: None },
+                method: "session/prompt",
+                params: &params,
+                outcome: &mut outcome,
+            };
+            assert_eq!(addon.response(cx, &mut response), Flow::Pass);
+        }
+    }
+
     #[test]
-    fn an_adapter_that_stopped_leaves_nothing_to_cancel() {
+    fn a_stop_that_comes_before_the_adapter_says_the_turn_runs_counts() {
+        let mut addon = StopEndsCommands::default();
+        let mut cx = Cx::new(&NoLog, 1);
+        prompt(&mut addon, &mut cx, None);
+        stop(&mut addon, &mut cx, "s");
+        addon.update(
+            &mut cx,
+            &mut update(1, "s", &mut state("running", None, &["t1"])),
+        );
+        // The adapter takes the message. That does not undo the stop.
+        prompt(
+            &mut addon,
+            &mut cx,
+            Some(Outcome::Result(json!({"messageId": "m"}))),
+        );
+        addon.update(
+            &mut cx,
+            &mut update(2, "s", &mut state("idle", Some("cancelled"), &["t1"])),
+        );
+        assert_eq!(cx.effects(), [cancelled(1, "t1")]);
+    }
+
+    #[test]
+    fn a_message_the_adapter_refuses_starts_no_turn_to_stop() {
+        let refused = || Outcome::Error {
+            code: -32000,
+            message: "no".to_owned(),
+            data: None,
+        };
+        let mut addon = StopEndsCommands::default();
+        let mut cx = Cx::new(&NoLog, 1);
+        prompt(&mut addon, &mut cx, Some(refused()));
+        assert!(addon.turns.get("s").is_none());
+        // So a stop after it is one with no turn running.
+        stop(&mut addon, &mut cx, "s");
+        addon.update(
+            &mut cx,
+            &mut update(1, "s", &mut state("running", None, &[])),
+        );
+        addon.update(
+            &mut cx,
+            &mut update(2, "s", &mut state("idle", Some("cancelled"), &["t1"])),
+        );
+        // A message refused during a turn leaves the turn as it is.
+        addon.update(
+            &mut cx,
+            &mut update(3, "s", &mut state("running", None, &[])),
+        );
+        prompt(&mut addon, &mut cx, Some(refused()));
+        assert!(addon.turns.get("s").is_some());
+        // Another method's answer, and one without a session, are not looked at.
+        let mut outcome = refused();
+        let mut other = Response {
+            id: 8,
+            agent: codex(),
+            from: Origin::Daemon,
+            method: "session/prompt",
+            params: &json!({}),
+            outcome: &mut outcome,
+        };
+        assert_eq!(addon.response(&mut cx, &mut other), Flow::Pass);
+        assert!(cx.effects().is_empty());
+    }
+
+    #[test]
+    fn an_adapter_that_stopped_leaves_nothing_to_cancel_and_another_agents_turn_goes_on() {
         let mut addon = StopEndsCommands::default();
         let mut cx = Cx::new(&NoLog, 1);
         addon.update(
@@ -254,7 +380,36 @@ mod tests {
             &mut update(1, "s", &mut state("running", None, &[])),
         );
         stop(&mut addon, &mut cx, "s");
+        // A second Codex agent, whose turn is being stopped too.
+        let other = other_codex();
+        let mut theirs = state("running", None, &[]);
+        addon.update(&mut cx, &mut update_of(other, 2, "t", &mut theirs));
+        stop(&mut addon, &mut cx, "t");
+
         addon.stopped(&mut cx, &codex(), "exited");
+        addon.update(
+            &mut cx,
+            &mut update(3, "s", &mut state("idle", Some("cancelled"), &["t1"])),
+        );
+        assert!(cx.effects().is_empty());
+        let mut over = state("idle", Some("cancelled"), &["t2"]);
+        addon.update(&mut cx, &mut update_of(other, 4, "t", &mut over));
+        let [Effect::Call { params, .. }] = cx.effects() else {
+            panic!("{:?}", cx.effects());
+        };
+        assert_eq!(*params, json!({"sessionId": "t", "terminalId": "t2"}));
+    }
+
+    #[test]
+    fn a_forgotten_session_has_no_turn_being_stopped() {
+        let mut addon = StopEndsCommands::default();
+        let mut cx = Cx::new(&NoLog, 1);
+        addon.update(
+            &mut cx,
+            &mut update(1, "s", &mut state("running", None, &[])),
+        );
+        stop(&mut addon, &mut cx, "s");
+        assert!(addon.forget("s").is_some());
         addon.update(
             &mut cx,
             &mut update(2, "s", &mut state("idle", Some("cancelled"), &["t1"])),
