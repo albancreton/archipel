@@ -87,7 +87,7 @@ ACP reserves `_`-prefixed methods and `_meta` for this.
 | `_archipel/session/detach` | Unsubscribe without closing the session |
 | `_meta.archipel.seq` on every logged message | Position in the session log, for catching up |
 | `_meta.archipel.rootSessionId` | On a subagent's messages: the session whose log (and sequence numbers) they belong to |
-| `_archipel/request/resolved` (notification) | A pending approval or question was answered, and by whom. In a replay it also carries the question |
+| `_archipel/request/resolved` (notification) | A pending approval or question was answered, and by whom. In a replay, and for a request an app missed, it also carries the question |
 | `_meta.archipel.agentId` on `session/new` | Which agent to create the session with |
 | `_meta.archipel.origin = "daemon"` in an update | The daemon wrote this update itself (section 4) |
 
@@ -102,9 +102,9 @@ Tested: 17 scenarios recorded on v2 through the Claude adapter, including subage
 Every canonical (v2) update, every request from the agent and every answer gets a sequence number and is appended to the log before it is sent to anyone. Numbers count per conversation: a subagent's entries are in its parent's log.
 
 - **Three kinds of entry:** update, request, answer. Requests have to be there because the state rules let a permission request create its tool call; a replay without them could show different items.
-- **Attach with `afterSeq`:** the daemon sends the entries after it, then live ones.
+- **Attach with `afterSeq`:** the daemon sends the entries after it, then live ones. Nothing marks the end of those entries: the last one has the `headSeq` of the attach response, and an app has caught up when it holds that number.
 - **Attach without it, or with a position beyond the log's end:** the daemon replays the session from its log in v2's own replay form, ending with `replay_complete`. There is no separate snapshot format: a snapshot is a condensed replay.
-- **Requests in a replay:** one that can still be answered is sent as a real request. One that was answered cannot be asked again; it is sent as a single `_archipel/request/resolved` with the question and the answer, at the request's place.
+- **Requests in a replay:** one that can still be answered is sent as a real request. One that was answered cannot be asked again; it is sent as a single `_archipel/request/resolved` with the question, the answer and who gave it, at the request's place. After a position (`afterSeq`) the answer's own entry follows as well, at its number: without it the entries would end below the head when the log ends with an answer, and giving the request the answer's number would let an app that lost its connection in between skip what lies between the two. Applying the answer twice changes nothing.
 - **Setup values:** `configOptions` and `availableCommands` arrive in the response to `session/new`, not as updates. The daemon writes them into the log as updates marked `origin = "daemon"`, so the log alone rebuilds a session.
 - **Condensing:** chunk runs for the same id are merged when replaying, so a replay grows with content, not with token count. Stored entries are not merged yet (to do with retention).
 - **Storage:** one SQLite file, one row per entry, keyed by session and sequence. Write-ahead log with `synchronous = NORMAL`.

@@ -51,7 +51,7 @@ use crate::wire;
 use archipel_addon_api as addon;
 use archipel_agents::{AgentSpec, initialize_params};
 use archipel_core::{
-    log::{LogEntry, Record, condense},
+    log::{LogEntry, Record, condense, condense_delta},
     state::SessionState,
     store::{SessionRecord, Store, StoreError, rfc3339},
 };
@@ -1804,6 +1804,9 @@ impl Daemon {
     /// session ending in `replay_complete`. Pending requests are always sent (again), because
     /// an app can only answer a request it received on its current connection.
     ///
+    /// The entries after a position end with the number of the log's last entry, which is
+    /// the head the app is told and waits for: nothing else marks their end.
+    ///
     /// # Errors
     /// When the log cannot be read. Nothing is sent then.
     fn replay(&self, root: &str, after: Option<u64>) -> Result<Vec<Value>, StoreError> {
@@ -1817,8 +1820,12 @@ impl Daemon {
         let Some(session) = self.sessions.get(root) else {
             return Vec::new();
         };
+        let condensed = match after {
+            Some(_) => condense_delta(&self.rules, entries),
+            None => condense(&self.rules, entries),
+        };
         let mut messages = Vec::new();
-        for mut entry in condense(&self.rules, entries) {
+        for mut entry in condensed {
             if let Record::Request {
                 request_id,
                 method,
@@ -3694,6 +3701,7 @@ impl Daemon {
             method: ask.method.clone(),
             params: ask.params.clone(),
             outcome: None,
+            resolved_by: None,
         };
         self.log(&root, &session_id, record)
     }

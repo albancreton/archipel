@@ -25,6 +25,9 @@ pub enum Record {
         /// Never stored. [`condense`] sets it when the answer is later in the same run.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outcome: Option<Value>,
+        /// Never stored. Set with `outcome`: who answered, as the answer's entry says.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resolved_by: Option<String>,
     },
     /// The answer to an earlier request.
     Resolved {
@@ -59,19 +62,42 @@ impl LogEntry {
     }
 }
 
-/// Shortens a run of entries for replay.
+/// Shortens a whole log for a replay from its start.
 ///
 /// - Neighbouring chunks of the same item become one update.
-/// - A request whose answer is in the run carries the answer, and the answer entry is dropped.
+/// - A request whose answer is in the run carries the answer and who gave it, and the
+///   answer's entry is dropped.
 ///
 /// Applying the result gives the same state as applying the input. A merged update keeps the
 /// sequence number of its last part. A request that carries its answer keeps its own number,
-/// so the number of the answer is not in the result.
+/// so the number of a dropped answer is not in the result: when the log ends with an answer,
+/// the result ends below the log's head. A replay therefore ends with a marker that carries
+/// the head (`replay_complete`). For the entries after a position a client already has, where
+/// nothing marks the end, use [`condense_delta`].
 ///
 /// The work grows with the size of the input, not with its square: a chunk is added to the
 /// end of the merged update, which is never copied or decoded again.
 #[must_use]
 pub fn condense(rules: &RuleSet, entries: &[LogEntry]) -> Vec<LogEntry> {
+    condensed(rules, entries, false)
+}
+
+/// Shortens the entries after a position for a client that has everything up to it.
+///
+/// Like [`condense`], except that an answer's entry stays: the result ends with the number of
+/// the input's last entry, which is what a client waits for and attaches from the next time.
+/// The request still carries the answer, so that no client takes it for one it can answer;
+/// applying the answer a second time changes nothing.
+///
+/// Giving the request the answer's number instead would be wrong: a client that got the
+/// request and then lost its connection would attach again from after the answer, and never
+/// get what the log has between the two.
+#[must_use]
+pub fn condense_delta(rules: &RuleSet, entries: &[LogEntry]) -> Vec<LogEntry> {
+    condensed(rules, entries, true)
+}
+
+fn condensed(rules: &RuleSet, entries: &[LogEntry], keep_answers: bool) -> Vec<LogEntry> {
     let mut condensed: Vec<LogEntry> = Vec::with_capacity(entries.len());
     let mut requests: HashMap<&str, usize> = HashMap::new();
     // Whether the last entry already holds merged chunks.
@@ -93,13 +119,21 @@ pub fn condense(rules: &RuleSet, entries: &[LogEntry]) -> Vec<LogEntry> {
             Record::Resolved {
                 request_id,
                 outcome: answer,
+                resolved_by: by,
                 ..
             } => {
                 if let Some(&position) = requests.get(request_id.as_str())
-                    && let Record::Request { outcome, .. } = &mut condensed[position].record
+                    && let Record::Request {
+                        outcome,
+                        resolved_by,
+                        ..
+                    } = &mut condensed[position].record
                 {
                     *outcome = Some(answer.clone());
-                    continue;
+                    resolved_by.clone_from(by);
+                    if !keep_answers {
+                        continue;
+                    }
                 }
             }
         }
@@ -240,6 +274,7 @@ mod tests {
                 method: "session/request_permission".into(),
                 params: json!({"sessionId": "s"}),
                 outcome: None,
+                resolved_by: None,
             },
         };
         let entries = vec![
@@ -252,7 +287,7 @@ mod tests {
                     request_id: "a".into(),
                     method: "session/request_permission".into(),
                     outcome: json!({"outcome": {"outcome": "cancelled"}}),
-                    resolved_by: None,
+                    resolved_by: Some("phone".into()),
                 },
             },
         ];
@@ -263,10 +298,11 @@ mod tests {
                 &condensed[0].record,
                 Record::Request {
                     outcome: Some(_),
+                    resolved_by: Some(by),
                     ..
-                }
+                } if by == "phone"
             ),
-            "answered request carries its answer"
+            "answered request carries its answer and who gave it"
         );
         assert!(
             matches!(&condensed[1].record, Record::Request { outcome: None, .. }),
@@ -274,6 +310,56 @@ mod tests {
         );
         // An answer whose request is not in the run is kept.
         assert_eq!(condense(&RuleSet::pinned(), &entries[2..]).len(), 1);
+    }
+
+    /// A client waits for the head it was told, and attaches from the last number it got.
+    #[test]
+    fn a_condensed_delta_ends_with_the_number_of_its_last_entry() {
+        let rules = RuleSet::pinned();
+        let entries = vec![
+            chunk(1, "s", "m1", "Hel"),
+            LogEntry {
+                seq: 2,
+                session_id: "s".into(),
+                record: Record::Request {
+                    request_id: "a".into(),
+                    method: "session/request_permission".into(),
+                    params: json!({"sessionId": "s"}),
+                    outcome: None,
+                    resolved_by: None,
+                },
+            },
+            chunk(3, "s", "m1", "lo"),
+            LogEntry {
+                seq: 4,
+                session_id: "s".into(),
+                record: Record::Resolved {
+                    request_id: "a".into(),
+                    method: "session/request_permission".into(),
+                    outcome: json!({"outcome": {"outcome": "cancelled"}}),
+                    resolved_by: None,
+                },
+            },
+        ];
+        for from in 0..entries.len() {
+            let delta = condense_delta(&rules, &entries[from..]);
+            assert_eq!(delta.last().map(|entry| entry.seq), Some(4), "from {from}");
+            assert!(delta.windows(2).all(|pair| pair[0].seq < pair[1].seq));
+        }
+        let delta = condense_delta(&rules, &entries);
+        assert!(
+            matches!(
+                &delta[1].record,
+                Record::Request {
+                    outcome: Some(_),
+                    ..
+                }
+            ),
+            "the request is not one a client could answer"
+        );
+        // A replay drops the answer's entry, and with it the log's last number.
+        let replay = condense(&rules, &entries);
+        assert_eq!(replay.last().map(|entry| entry.seq), Some(3));
     }
 
     fn update(seq: u64, update: Value) -> LogEntry {

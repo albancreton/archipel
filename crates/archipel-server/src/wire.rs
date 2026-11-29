@@ -82,6 +82,7 @@ pub(crate) fn entry(root: &str, entry: &LogEntry) -> Value {
             method,
             params,
             outcome: None,
+            ..
         } => request(
             request_id.as_str(),
             method,
@@ -92,7 +93,16 @@ pub(crate) fn entry(root: &str, entry: &LogEntry) -> Value {
             method,
             params,
             outcome: Some(outcome),
-        } => resolved(root, entry, request_id, method, Some(params), outcome, None),
+            resolved_by,
+        } => resolved(
+            root,
+            entry,
+            request_id,
+            method,
+            Some(params),
+            outcome,
+            resolved_by.as_deref(),
+        ),
         Record::Resolved {
             request_id,
             method,

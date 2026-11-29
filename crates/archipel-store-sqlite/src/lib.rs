@@ -610,6 +610,7 @@ mod tests {
             method: "session/request_permission".into(),
             params: json!({"sessionUpdate": "state_update"}),
             outcome: None,
+            resolved_by: None,
         };
         store.append("a", "a", &request, 8).unwrap();
         assert_eq!(
