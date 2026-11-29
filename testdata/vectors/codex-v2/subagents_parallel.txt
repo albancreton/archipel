@@ -1,0 +1,20 @@
+# codex-v2/subagents_parallel
+# prompt: Spawn two subagents in parallel: one reads package.json and replies with its name field, the other reads tsconfig.json and replies whether strict is true. Wait for both, then reply with one line per subagent.
+
+[user] Spawn two subagents in parallel: one reads package.json and replies with its name field, the other reads tsconfig.json and replies whether strict is true. Wait for both, then reply with one line per s… (+8 chars)
+[assistant] I’ll have both files checked in parallel and report each result.
+[subagent idle] Package
+    [tool read completed] Read file '/work/probe/package.json'
+        = {"name":"acp-probe","version":"1.0.0"}⏎
+    [assistant] package.json name: `acp-probe`
+    -- state: idle end_turn background=0
+[subagent idle] Tsconfig
+    [tool read completed] Read file '/work/probe/tsconfig.json'
+        = {"compilerOptions":{"strict":true}}⏎
+    [assistant] `strict` is true.
+    -- state: idle end_turn background=0
+[tool other completed] wait
+[tool other completed] wait
+[assistant] Package: `acp-probe`  ⏎TypeScript: `strict` is `true`
+-- state: idle end_turn background=0
+-- title: Parallel package and TypeScript checks

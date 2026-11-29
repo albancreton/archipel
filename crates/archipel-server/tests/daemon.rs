@@ -43,11 +43,11 @@ fn transcript(name: &str) -> Transcript {
     Transcript::parse(&fs::read_to_string(path).expect("readable")).expect("parses")
 }
 
-/// Every recording: Claude's, Pi's as the Pi profile translates them, and Antigravity's as
-/// any v1 adapter is translated.
+/// Every recording: Claude's and Codex's, Pi's as the Pi profile translates them, and
+/// Antigravity's as any v1 adapter is translated.
 fn all_transcripts() -> Vec<(String, Transcript)> {
     let mut names = Vec::new();
-    for set in ["claude-v2", "pi-v2", "antigravity-v2"] {
+    for set in ["claude-v2", "codex-v2", "pi-v2", "antigravity-v2"] {
         for file in fs::read_dir(testdata().join("transcripts").join(set))
             .expect("transcripts exist")
             .flatten()

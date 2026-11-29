@@ -1,0 +1,9 @@
+# codex-v2/approval_denied
+# prompt: Run this exact shell command: printf 'denied fixture' > probe-denied.txt  Then reply with exactly one word saying whether it ran: yes or no.
+
+[user] Run this exact shell command: printf 'denied fixture' > probe-denied.txt  Then reply with exactly one word saying whether it ran: yes or no.
+[assistant] I’ll run the command and report whether it succeeded.
+[tool execute failed] printf 'denied fixture' > probe-denied.txt
+    $ printf 'denied fixture' > probe-denied.txt   (ended)
+[approval] Run command? -> reject_once (No, and tell Codex what to do differently)
+-- state: idle cancelled background=0

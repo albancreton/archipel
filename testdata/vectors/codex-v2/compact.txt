@@ -1,0 +1,13 @@
+# codex-v2/compact
+# prompt: Remember the codeword PAPAYA. Reply OK.
+# prompt: /compact
+# prompt: What was the codeword? One word.
+
+[user] Remember the codeword PAPAYA. Reply OK.
+[assistant] OK.
+[user] /compact
+[compaction completed] 
+[user] What was the codeword? One word.
+[assistant] PAPAYA
+-- state: idle end_turn background=0
+-- title: Codeword PAPAYA

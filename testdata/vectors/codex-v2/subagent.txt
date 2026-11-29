@@ -1,0 +1,13 @@
+# codex-v2/subagent
+# prompt: Spawn one subagent whose only task is to read package.json and reply with its name field. Do not run it in the background: wait for its result, then reply with exactly what it said.
+
+[user] Spawn one subagent whose only task is to read package.json and reply with its name field. Do not run it in the background: wait for its result, then reply with exactly what it said.
+[subagent idle] Package name
+    [tool read completed] Read file '/work/probe/package.json'
+        = {"name":"acp-probe","version":"1.0.0"}⏎
+    [assistant] acp-probe
+    -- state: idle end_turn background=0
+[tool other completed] wait
+[assistant] acp-probe
+-- state: idle end_turn background=0
+-- title: Spawn one subagent whose only task is to read package.json and reply with its name field. Do not run it in the background: wait for its result, then reply with exactly what it said.

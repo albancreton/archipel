@@ -1,0 +1,10 @@
+# codex-v2/question
+# prompt: Use the AskUserQuestion tool to ask me one question: which colour I prefer, with options Red and Blue. Then reply with exactly the option I chose.
+
+[user] Use the AskUserQuestion tool to ask me one question: which colour I prefer, with options Red and Blue. Then reply with exactly the option I chose.
+[assistant] Which colour do you prefer?⏎- Red⏎- Blue
+[question] Codex keeps working while you answer. Your answer continues the conversation. -> accept {"question_0":"Red"}
+[thought] ⏎⏎**Waiting for response**
+[assistant] Red
+-- state: idle end_turn background=0
+-- title: Ask colour preference

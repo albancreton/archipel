@@ -1,0 +1,33 @@
+# codex-v2/plan
+# prompt: Plan how to add a NOTES.md with a one-line description to this directory. Keep the plan to three bullet points and present it for approval.
+
+[user] Plan how to add a NOTES.md with a one-line description to this directory. Keep the plan to three bullet points and present it for approval.
+[assistant] I’ll check the directory’s purpose so the description fits its contents.
+[tool execute completed] pwd && rg --files -g 'README*' -g 'AGENTS.md' -g 'Cargo.toml' -g 'package.json' -g 'NOTES.md' | head -80
+    $ pwd && rg --files -g 'README*' -g 'AGENTS.md' -g 'Cargo.toml' -g 'package.json' -g 'NOTES.md' | head -80   (exit 0)
+    | /work/probe
+    | package.json
+[tool execute completed] ls -la && cat package.json && rg --files | head -60
+    $ ls -la && cat package.json && rg --files | head -60   (exit 0)
+    | total 40
+    | drwxr-xr-x@ 7 dev  staff  224 Nov 28 22:02 .
+    | drwxr-xr-x@ 9 dev  staff  288 Nov 28 21:55 ..
+    | -rw-r--r--@ 1 dev  staff   39 Nov 28 22:02 package.json
+    | -rw-r--r--@ 1 dev  staff    6 Nov 22 18:03 perm-wait.txt
+    | -rw-r--r--@ 1 dev  staff   16 Nov 28 21:56 probe-write.txt
+    | -rw-r--r--@ 1 dev  staff   36 Nov 28 22:02 tsconfig.json
+    | -rw-r--r--@ 1 dev  staff    2 Nov 22 18:03 v2-probe.txt
+    | {"name":"acp-probe","version":"1.0.0"}
+    | probe-write.txt
+    | tsconfig.json
+    | package.json
+[plan markdown] ### Add directory notes⏎⏎- Create `NOTES.md` in this directory.⏎- Add one line: “Workspace for ACP probe experiments.”⏎- Verify the file contains exactly that line.⏎
+[tool switch_mode completed] 
+[approval] Implement this plan? -> allow_once (Yes, implement this plan)
+[assistant] I’ll add the one-line note and verify its contents.
+[tool execute completed] printf '%s\n' 'Workspace for ACP probe experiments.' > NOTES.md⏎cat NOTES.md
+    $ printf '%s\n' 'Workspace for ACP probe experiments.' > NOTES.md⏎cat NOTES.md   (exit 0)
+    | Workspace for ACP probe experiments.
+[assistant] Created [NOTES.md](/work/probe/NOTES.md) with the approved one-line description and verified its contents.
+-- state: idle end_turn background=0
+-- title: Plan NOTES.md addition

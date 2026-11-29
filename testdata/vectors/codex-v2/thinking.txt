@@ -1,0 +1,7 @@
+# codex-v2/thinking
+# prompt: Think carefully step by step about whether 391 is prime, then answer in one short sentence.
+
+[user] Think carefully step by step about whether 391 is prime, then answer in one short sentence.
+[assistant] 391 is not prime: 391 = 17 × 23.
+-- state: idle end_turn background=0
+-- title: Determine whether 391 is prime

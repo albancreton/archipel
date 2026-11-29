@@ -101,17 +101,70 @@ def walk(value, key=None):
         return out
     return value
 
+def chunk_of(frame):
+    """The update of a frame that carries a piece of a message's text, or None."""
+    message = frame.get("m") if isinstance(frame, dict) else None
+    params = message.get("params") if isinstance(message, dict) else None
+    update = params.get("update") if isinstance(params, dict) else None
+    if not isinstance(update, dict) or not str(update.get("sessionUpdate", "")).endswith("_chunk"):
+        return None
+    content = update.get("content")
+    return update if isinstance(content, dict) and isinstance(content.get("text"), str) else None
+
+def across_chunks(frames):
+    """Scrubs what a message says in several pieces: a path cut in two is in neither piece.
+
+    The pieces of one message are joined and scrubbed. What changed is written into the piece
+    where the change starts; the pieces it covered lose that text, and an emptied piece is
+    left out. Every other piece stays as recorded.
+    """
+    messages = {}
+    for index, frame in enumerate(frames):
+        update = chunk_of(frame)
+        if update is not None:
+            key = (frame["m"]["params"].get("sessionId"), update["sessionUpdate"], update.get("messageId"))
+            messages.setdefault(key, []).append(index)
+    emptied = set()
+    for indexes in messages.values():
+        pieces = [chunk_of(frames[index])["content"]["text"] for index in indexes]
+        joined = "".join(pieces)
+        cleaned = text(joined)
+        if cleaned == joined:
+            continue
+        start = 0
+        while start < min(len(joined), len(cleaned)) and joined[start] == cleaned[start]:
+            start += 1
+        tail = 0
+        while tail < min(len(joined), len(cleaned)) - start and joined[-1 - tail] == cleaned[-1 - tail]:
+            tail += 1
+        end = len(joined) - tail  # joined[start:end] becomes cleaned[start:len(cleaned) - tail]
+        offset, placed = 0, False
+        for index, piece in zip(indexes, pieces):
+            kept = piece[: max(0, min(len(piece), start - offset))]
+            if not placed and offset + len(piece) > start:
+                kept += cleaned[start : len(cleaned) - tail]
+                placed = True
+            kept += piece[max(0, min(len(piece), end - offset)) :]
+            offset += len(piece)
+            chunk_of(frames[index])["content"]["text"] = kept
+            if not kept and piece:
+                emptied.add(index)
+    return [frame for index, frame in enumerate(frames) if index not in emptied]
+
 def scrub(path):
     with open(path, encoding="utf8") as file:
         before = file.read()
     if path.endswith(".ndjson"):
-        lines = []
+        frames = []
         for line in before.split("\n"):
             try:
-                lines.append(json.dumps(walk(json.loads(line)), ensure_ascii=False, separators=(",", ":")) if line.strip() else line)
+                frames.append(walk(json.loads(line)) if line.strip() else line)
             except ValueError:
-                lines.append(text(line))
-        after = "\n".join(lines)
+                frames.append(text(line))
+        after = "\n".join(
+            frame if isinstance(frame, str) else json.dumps(frame, ensure_ascii=False, separators=(",", ":"))
+            for frame in across_chunks(frames)
+        )
     elif path.endswith(".json"):
         try:
             data = json.loads(before)

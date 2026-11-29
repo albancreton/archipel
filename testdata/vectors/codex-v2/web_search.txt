@@ -1,0 +1,9 @@
+# codex-v2/web_search
+# prompt: Search the web for the current stable Node.js LTS version, then answer in one short sentence.
+
+[user] Search the web for the current stable Node.js LTS version, then answer in one short sentence.
+[assistant] I’ll check the official Node.js release page.
+[tool search completed] Web search: site:nodejs.org Node.js latest LTS version download
+[assistant] The current stable Node.js LTS version is [v26.13.1](https://nodejs.org/en/download/).
+-- state: idle end_turn background=0
+-- title: Search current Node.js LTS version

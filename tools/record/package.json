@@ -12,6 +12,7 @@
   "type": "commonjs",
   "dependencies": {
     "@agentclientprotocol/claude-agent-acp": "^0.109.1",
+    "@agentclientprotocol/codex-acp": "^2.12.1",
     "pi-acp": "^0.0.35"
   }
 }

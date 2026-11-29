@@ -1,6 +1,7 @@
-//! The daemon program with recorded sessions of Antigravity and Pi and the addons it ships
-//! for them: what an app is sent when Antigravity keeps steps, starts a subagent, runs a
-//! command and asks a question, and that what Pi says about itself does not reach it.
+//! The daemon program with recorded sessions of Antigravity, Codex and Pi and the addons it
+//! ships for them: what an app is sent when Antigravity keeps steps, starts a subagent, runs
+//! a command and asks a question, that a turn of Codex waits while its question is open,
+//! and that what Pi says about itself does not reach an app.
 
 use archipel_transport::{Link, local};
 use serde_json::{Value, json};
@@ -311,6 +312,32 @@ async fn a_declined_question_ends_the_turn() {
     );
     let calls = seen.of_kind("tool_call_update");
     assert_eq!(calls.last().unwrap().1["status"], "cancelled");
+}
+
+#[tokio::test]
+async fn a_turn_of_codex_waits_for_the_user_while_its_question_is_open() {
+    let seen = play("codex-v2/question", accept()).await;
+    let asked = |message: &Value| message["method"] == "elicitation/create";
+    let form = seen.messages.iter().position(asked).expect("the question");
+    assert_eq!(
+        seen.messages[form]["params"]["_meta"]["codex"]["delivery"], "async",
+        "the form is the adapter's own"
+    );
+    // The adapter says `running` and `idle`; the wait in between is the addon's.
+    assert_eq!(
+        seen.states(),
+        ["running", "requires_action", "running", "idle"]
+    );
+    let waits = seen
+        .messages
+        .iter()
+        .position(|message| message["params"]["update"]["state"] == "requires_action")
+        .unwrap();
+    assert!(waits < form, "the turn waits before the form is shown");
+    assert_eq!(
+        seen.messages[waits]["params"]["update"]["_meta"]["archipel"],
+        json!({"origin": "addon", "addon": "codex.question-needs-you"})
+    );
 }
 
 #[tokio::test]

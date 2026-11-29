@@ -68,6 +68,23 @@
       "probe": "pi"
     },
     {
+      "id": "codex-adapter",
+      "registry": "npm",
+      "package": "@agentclientprotocol/codex-acp",
+      "current": "2.12.1",
+      "why": "Everything Codex says passes through it, with no profile and no addon of ours. The recordings in testdata/transcripts/codex-v2 and the conformance baseline were made with this version.",
+      "files": ["dist/index.js", "README.md", "package.json"],
+      "probe": "codex"
+    },
+    {
+      "id": "codex",
+      "registry": "npm",
+      "package": "@openai/codex",
+      "current": "0.172.0",
+      "why": "The Codex harness. The Codex adapter depends on it and starts its app server; a new release changes the models, the modes and what a turn does before the adapter changes.",
+      "files": ["package.json"]
+    },
+    {
       "id": "antigravity",
       "registry": "installed",
       "package": "agy",

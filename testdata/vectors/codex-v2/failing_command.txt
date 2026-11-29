@@ -1,0 +1,10 @@
+# codex-v2/failing_command
+# prompt: Run this exact shell command: ls /definitely-not-a-real-path-xyz  Then reply with one short sentence saying what happened.
+
+[user] Run this exact shell command: ls /definitely-not-a-real-path-xyz  Then reply with one short sentence saying what happened.
+[assistant] I’ll run the command exactly as given.
+[tool read failed] List files in 'definitely-not-a-real-path-xyz'
+    = ls: /definitely-not-a-real-path-xyz: No such file or directory⏎
+[assistant] The command failed because the directory does not exist.
+-- state: idle end_turn background=0
+-- title: Run this exact shell command: ls /definitely-not-a-real-path-xyz Then reply with one short sentence saying what happened.

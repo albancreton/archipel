@@ -1,7 +1,7 @@
 //! The addons the library ships.
 //!
 //! One file per addon, in a folder named after what it is about: `acp` for any adapter,
-//! `claude`, `pi`, `antigravity` and so on for one harness. To remove an addon, delete its file and its line
+//! `claude`, `pi`, `antigravity`, `codex` and so on for one harness. To remove an addon, delete its file and its line
 //! in [`all`].
 //!
 //! Each addon's [`Info`](archipel_addon_api::Info) says what it stands in for and what has to
@@ -9,6 +9,7 @@
 
 pub mod acp;
 pub mod antigravity;
+pub mod codex;
 pub mod pi;
 #[cfg(test)]
 mod testing;
@@ -28,6 +29,8 @@ pub fn all() -> Vec<Box<dyn Addon>> {
         Box::new(antigravity::subagent_item::SubagentItem::default()),
         Box::new(antigravity::command_terminal::CommandTerminal),
         Box::new(antigravity::question_form::QuestionForm::default()),
+        Box::new(codex::stop_ends_commands::StopEndsCommands::default()),
+        Box::new(codex::question_needs_you::QuestionNeedsYou::default()),
     ]
 }
 
@@ -80,7 +83,7 @@ mod tests {
         let agent = |harness: Option<&'static str>| testing::agent(harness, None);
         for addon in all() {
             let scope = addon.info().id.split_once('.').unwrap().0;
-            for harness in ["claude", "pi", "antigravity"] {
+            for harness in ["claude", "pi", "antigravity", "codex"] {
                 let applies = addon.applies(&agent(Some(harness)));
                 if scope != "acp" {
                     assert_eq!(

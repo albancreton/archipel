@@ -14,6 +14,7 @@ One file per recorded session: every JSON-RPC message between a client and an AC
 | Set | Recorded from | With |
 |---|---|---|
 | `claude-v2/` | Claude Code 2.1.330 through `@agentclientprotocol/claude-agent-acp` 0.109.1, ACP v2, Haiku | `tools/record/v2rec.mjs` |
+| `codex-v2/` | Codex 0.172.0 through `@agentclientprotocol/codex-acp` 2.12.1, ACP v2, GPT-6.1 Terra. The same seventeen scenarios as Claude's | `AGENT=codex node tools/record/v2rec.mjs` |
 | `pi-v2/` | The Pi recordings in `adapters/pi-v1`, as the Pi profile translates them to ACP v2. Pi's banner, queue notices and queue data are still in them: the `pi.*` addons take those out, in the daemon | the test `recorded_pi_sessions_come_out_as_acp_v2` |
 | `antigravity-v2/` | The Antigravity recordings in `adapters/antigravity-v1`, as any ACP v1 adapter is translated to ACP v2. Steps, subagents and questions are still tool calls in them: the `antigravity.*` addons change that, in the daemon | the test `a_v1_adapter_is_translated_without_being_told_so` |
 

@@ -1,0 +1,11 @@
+# codex-v2/background
+# prompt: Start this command as a background task (run_in_background): node -e "setTimeout(() => console.log('background-done'), 6000)"  As soon as it is launched, reply exactly: launched  and end your turn without waiting.
+
+[user] Start this command as a background task (run_in_background): node -e "setTimeout(() => console.log('background-done'), 6000)"  As soon as it is launched, reply exactly: launched  and end your turn wit… (+13 chars)
+[assistant] I’ll launch it now.
+[tool execute completed] node -e "setTimeout(() => console.log('background-done'), 6000)"
+    $ node -e "setTimeout(() => console.log('background-done'), 6000)"   (exit 0)
+    | background-done
+[assistant] launched
+-- state: idle  background=0
+-- title: Launch background Node task

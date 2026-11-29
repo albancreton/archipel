@@ -1,0 +1,12 @@
+# codex-v2/steer
+# prompt: Run this exact command: node -e "setTimeout(() => console.log('A'), 9000)"  then reply DONE_A.
+
+[user] Run this exact command: node -e "setTimeout(() => console.log('A'), 9000)"  then reply DONE_A.
+[assistant] I’ll run the command as written.
+[tool execute completed] node -e "setTimeout(() => console.log('A'), 9000)"
+    $ node -e "setTimeout(() => console.log('A'), 9000)"   (exit 0)
+    | A
+[user] Also mention the word STEERED in your final reply.
+[assistant] DONE_A STEERED
+-- state: idle end_turn background=0
+-- title: Run delayed Node command

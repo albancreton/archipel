@@ -1,0 +1,9 @@
+# codex-v2/interrupt
+# prompt: Run this exact local command and wait for it: node -e "setTimeout(() => console.log('late'), 30000)"  Do not answer until it completes.
+
+[user] Run this exact local command and wait for it: node -e "setTimeout(() => console.log('late'), 30000)"  Do not answer until it completes.
+[assistant] I’ll run the command and wait for it to finish.
+[tool execute completed] node -e "setTimeout(() => console.log('late'), 30000)"
+    $ node -e "setTimeout(() => console.log('late'), 30000)"   (exit 0)
+    | late
+-- state: idle  background=0

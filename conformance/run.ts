@@ -75,7 +75,7 @@ await daemon.stop();
 // Leave nothing behind in the harness's own history, where the adapter can delete.
 let removed = 0;
 let left = made.size;
-if (agent.daemon.profile === "claude") {
+if (agent.daemon.profile === "claude" || agentId === "codex") {
   const adapter = await Adapter.start(agent);
   const listed = ((await adapter.call("session/list", { cwd: work })) as { sessions?: { sessionId: string }[] }).sessions ?? [];
   for (const sessionId of new Set([...made, ...listed.map((session) => session.sessionId)])) {

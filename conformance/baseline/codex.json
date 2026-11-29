@@ -1,0 +1,435 @@
+{
+  "settings.listed": {
+    "settings": [
+      {
+        "id": "model",
+        "category": "model",
+        "type": "select"
+      },
+      {
+        "id": "reasoning_effort",
+        "category": "thought_level",
+        "type": "select"
+      },
+      {
+        "id": "fast-mode",
+        "category": "speed",
+        "type": "boolean"
+      },
+      {
+        "id": "mode",
+        "category": "mode",
+        "type": "select"
+      },
+      {
+        "id": "collaboration_mode",
+        "category": "collaboration_mode",
+        "type": "select"
+      }
+    ],
+    "effortValues": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+      "ultra"
+    ],
+    "modeValues": [
+      "read-only",
+      "workspace-write",
+      "agent",
+      "agent-full-access"
+    ]
+  },
+  "settings.switch": {
+    "effortChangeShows": true,
+    "effortValuesByModel": {
+      "gpt-6.1-terra": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ],
+      "gpt-6-sol": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max",
+        "ultra"
+      ]
+    }
+  },
+  "settings.rejects_unknown": {
+    "unknownEffort": "error -32602",
+    "modeDontAsk": "error -32602",
+    "modeAfterwards": "unchanged",
+    "unknownSetting": "error -32602",
+    "unknownEffortUnaided": "error -32602"
+  },
+  "reopen.keeps_settings": {
+    "untouched": {
+      "chosen": {},
+      "shownBefore": {
+        "model": "gpt-6.1-terra",
+        "reasoning_effort": "low",
+        "mode": "agent",
+        "collaboration_mode": "default"
+      },
+      "shownAfterRestart": {
+        "model": "gpt-6.1-terra",
+        "reasoning_effort": "low",
+        "mode": "agent",
+        "collaboration_mode": "default"
+      },
+      "shownAfterWake": {
+        "model": "gpt-6.1-terra",
+        "reasoning_effort": "low",
+        "mode": "agent",
+        "collaboration_mode": "default"
+      },
+      "kept": {},
+      "modelUsedBefore": null,
+      "modelUsedAfter": null
+    },
+    "model": {
+      "chosen": {
+        "model": "gpt-6-sol"
+      },
+      "shownBefore": {
+        "model": "gpt-6-sol",
+        "reasoning_effort": "low",
+        "mode": "agent",
+        "collaboration_mode": "default"
+      },
+      "shownAfterRestart": {
+        "model": "gpt-6-sol",
+        "reasoning_effort": "low",
+        "mode": "agent",
+        "collaboration_mode": "default"
+      },
+      "shownAfterWake": {
+        "model": "gpt-6-sol",
+        "reasoning_effort": "low",
+        "mode": "agent",
+        "collaboration_mode": "default"
+      },
+      "kept": {
+        "model": true
+      },
+      "modelUsedBefore": null,
+      "modelUsedAfter": null
+    },
+    "effortAndMode": {
+      "chosen": {
+        "reasoning_effort": "medium"
+      },
+      "shownBefore": {
+        "model": "gpt-6.1-terra",
+        "reasoning_effort": "medium",
+        "mode": "agent",
+        "collaboration_mode": "default"
+      },
+      "shownAfterRestart": {
+        "model": "gpt-6.1-terra",
+        "reasoning_effort": "medium",
+        "mode": "agent",
+        "collaboration_mode": "default"
+      },
+      "shownAfterWake": {
+        "model": "gpt-6.1-terra",
+        "reasoning_effort": "medium",
+        "mode": "agent",
+        "collaboration_mode": "default"
+      },
+      "kept": {
+        "reasoning_effort": true
+      },
+      "modelUsedBefore": null,
+      "modelUsedAfter": null
+    }
+  },
+  "reopen.keeps_settings.unaided": {
+    "untouched": {
+      "chosen": {},
+      "shownBefore": {
+        "model": "gpt-6.1-terra",
+        "reasoning_effort": "low",
+        "mode": "agent",
+        "collaboration_mode": "default"
+      },
+      "shownAfterRestart": {
+        "model": "gpt-6.1-terra",
+        "reasoning_effort": "low",
+        "mode": "agent",
+        "collaboration_mode": "default"
+      },
+      "shownAfterWake": {
+        "model": "gpt-6.2-sol",
+        "reasoning_effort": "low",
+        "mode": "agent",
+        "collaboration_mode": "default"
+      },
+      "kept": {},
+      "modelUsedBefore": null,
+      "modelUsedAfter": null
+    },
+    "model": {
+      "chosen": {
+        "model": "gpt-6-sol"
+      },
+      "shownBefore": {
+        "model": "gpt-6-sol",
+        "reasoning_effort": "low",
+        "mode": "agent",
+        "collaboration_mode": "default"
+      },
+      "shownAfterRestart": {
+        "model": "gpt-6-sol",
+        "reasoning_effort": "low",
+        "mode": "agent",
+        "collaboration_mode": "default"
+      },
+      "shownAfterWake": {
+        "model": "gpt-6.2-sol",
+        "reasoning_effort": "low",
+        "mode": "agent",
+        "collaboration_mode": "default"
+      },
+      "kept": {
+        "model": false
+      },
+      "modelUsedBefore": null,
+      "modelUsedAfter": null
+    },
+    "effortAndMode": {
+      "chosen": {
+        "reasoning_effort": "medium"
+      },
+      "shownBefore": {
+        "model": "gpt-6.1-terra",
+        "reasoning_effort": "medium",
+        "mode": "agent",
+        "collaboration_mode": "default"
+      },
+      "shownAfterRestart": {
+        "model": "gpt-6.1-terra",
+        "reasoning_effort": "medium",
+        "mode": "agent",
+        "collaboration_mode": "default"
+      },
+      "shownAfterWake": {
+        "model": "gpt-6.2-sol",
+        "reasoning_effort": "low",
+        "mode": "agent",
+        "collaboration_mode": "default"
+      },
+      "kept": {
+        "reasoning_effort": false
+      },
+      "modelUsedBefore": null,
+      "modelUsedAfter": null
+    }
+  },
+  "session.empty": {
+    "listedByTheHarness": false
+  },
+  "session.options": {
+    "advertised": true,
+    "withoutSession": [
+      "model",
+      "reasoning_effort",
+      "fast-mode",
+      "mode",
+      "collaboration_mode"
+    ],
+    "withoutSessionHasCommands": true,
+    "forAnExistingSession": {
+      "reasoning_effort": "other: low"
+    },
+    "throughTheDaemon": "ok",
+    "throughTheDaemonForAnExistingSession": "ok"
+  },
+  "session.initial_settings": {
+    "settingsBeforeASession": "ok",
+    "startsWithTheChosenEffort": true
+  },
+  "session.rename_delete": {
+    "rename": "ok",
+    "renameShowsInTheList": false,
+    "delete": "ok",
+    "goneFromTheList": true,
+    "renameThroughTheDaemon": "ok",
+    "deleteThroughTheDaemon": "ok",
+    "stillInTheDaemonsListAfterDelete": false
+  },
+  "session.rename_used": {
+    "advertised": true,
+    "theDaemonSaysTheSame": true,
+    "rename": "ok, title as sent",
+    "theSessionSaysSo": true,
+    "theDaemonsListSaysSo": true,
+    "theHarnessListSaysSo": true,
+    "keptAfterAnotherTurn": true,
+    "renameWhileAsleep": "ok",
+    "theDaemonsListSaysSoAsleep": true,
+    "theHarnessListSaysSoAsleep": true,
+    "theReopenedSessionSaysSo": true
+  },
+  "prompt.attachments": {
+    "advertised": [
+      "embeddedContext",
+      "image"
+    ],
+    "pictureSeen": true,
+    "linkedFileRead": true,
+    "embeddedFileRead": true,
+    "userMessagesKeep": [
+      [
+        "text",
+        "image with its bytes"
+      ],
+      [
+        "text",
+        "resource_link"
+      ],
+      [
+        "text",
+        "resource"
+      ]
+    ]
+  },
+  "todos.listed": {
+    "plans": [],
+    "toolCallKinds": []
+  },
+  "subagent.shown": {
+    "subagents": 1,
+    "statesAfterTheTurn": [
+      "idle"
+    ],
+    "taskShown": false
+  },
+  "question.asked": {
+    "formAsked": true,
+    "choices": [
+      "Red",
+      "Blue",
+      "None of the above"
+    ],
+    "stateWhileItWaits": "requires_action",
+    "agentGotTheAnswer": true,
+    "userMessages": 1,
+    "questionCallStatus": "",
+    "formAskedUnaided": true,
+    "choicesUnaided": [
+      "Red",
+      "Blue",
+      "None of the above"
+    ],
+    "stateWhileItWaitsUnaided": "running",
+    "agentGotTheAnswerUnaided": true,
+    "userMessagesUnaided": 1,
+    "questionCallStatusUnaided": ""
+  },
+  "approval.answered": {
+    "optionKinds": [
+      "allow_always",
+      "allow_once",
+      "reject_once"
+    ],
+    "refused": {
+      "commandRan": false,
+      "toolStatus": [
+        "failed"
+      ],
+      "stopReason": "cancelled",
+      "answerShown": "selected"
+    },
+    "allowed": {
+      "commandRan": true,
+      "lastToolStatus": "completed",
+      "stopReason": "end_turn"
+    }
+  },
+  "approval.two_apps": {
+    "firstAnswerWon": true
+  },
+  "sessions.concurrent": {
+    "turns": [
+      "ok",
+      "ok",
+      "ok"
+    ],
+    "eachGotItsOwnAnswer": true,
+    "answersCrossed": false,
+    "userMessagesPerSession": [
+      1,
+      1,
+      1
+    ]
+  },
+  "session.mcp_server": {
+    "created": "ok",
+    "toolCalled": true,
+    "answerHasTheToolsText": true,
+    "approvalAsked": false
+  },
+  "session.fork": {
+    "fork": "ok",
+    "copyShowsTheHistoryBeforeAnyTurn": true,
+    "copyKnowsTheHistory": true,
+    "originalItemsUnchanged": true,
+    "bothListed": true
+  },
+  "background.listed": {
+    "listedAfterTheTurn": false,
+    "kinds": [],
+    "clearedWhenTheCommandEnded": null
+  },
+  "attach.late": {
+    "attachedDuringTheTurn": true,
+    "attachedAfterTheTurn": true
+  },
+  "compact.command": {
+    "compactTurn": "end_turn",
+    "compactionItems": true,
+    "knowsWhatWasSaidBefore": true
+  },
+  "turn.interrupt": {
+    "stopReason": "cancelled",
+    "nextTurnStopReason": "end_turn"
+  },
+  "turn.interrupt_command": {
+    "stopReason": "cancelled",
+    "leftInTheBackground": true,
+    "commandWentOn": false,
+    "stopReasonUnaided": "cancelled",
+    "leftInTheBackgroundUnaided": true,
+    "commandWentOnUnaided": true
+  },
+  "turn.message_while_busy": {
+    "secondMessageAccepted": "ok",
+    "secondMessageAnswered": true,
+    "userMessagesShown": 2,
+    "queueNoticesAsTheAgentsWords": false,
+    "queueDataOnTheTitle": false
+  },
+  "shell.output_streams": {
+    "approvalAsked": false,
+    "outputBeforeTheCommandEnded": true,
+    "allOutputAtTheEnd": true,
+    "onlyTheCommandsOutput": true,
+    "terminalItems": 1,
+    "everyToolCallHasAName": true
+  },
+  "reasoning.arrives": {
+    "reasoningItems": false
+  },
+  "memory.project_file": {
+    "knowsTheMarker": true
+  }
+}

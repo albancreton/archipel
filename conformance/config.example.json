@@ -21,6 +21,14 @@
       "daemon": { "id": "antigravity", "command": "agy", "args": ["acp"] },
       "cheapModel": "gemini-3.8-flash",
       "otherCheapModel": "gpt-oss-120b-medium"
+    },
+    "codex": {
+      "daemon": {
+        "id": "codex", "command": "node",
+        "args": ["/ABSOLUTE/PATH/TO/node_modules/@agentclientprotocol/codex-acp/dist/index.js"]
+      },
+      "cheapModel": "gpt-6.1-terra",
+      "otherCheapModel": "gpt-6-sol"
     }
   }
 }

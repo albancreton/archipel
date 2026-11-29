@@ -1,6 +1,6 @@
 # watch: what changed upstream
 
-The library stands on things that move: the ACP v2 schema, the Claude adapter, the Claude Agent SDK, Claude Code, Pi and its adapter, Antigravity. This script looks for new versions of each, puts what changed next to what we use, and can hand that to an agent that writes the report an update starts from.
+The library stands on things that move: the ACP v2 schema, the Claude adapter, the Claude Agent SDK, Claude Code, Pi and its adapter, Codex and its adapter, Antigravity. This script looks for new versions of each, puts what changed next to what we use, and can hand that to an agent that writes the report an update starts from.
 
 It never changes the repository's own files. An update stays a decision.
 

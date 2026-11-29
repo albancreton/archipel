@@ -1,0 +1,11 @@
+# codex-v2/approval_command
+# prompt: Run this exact shell command: printf 'approval fixture' > probe-write.txt  Then reply with exactly: done.
+
+[user] Run this exact shell command: printf 'approval fixture' > probe-write.txt  Then reply with exactly: done.
+[assistant] I’ll run the requested command.
+[tool execute completed] printf 'approval fixture' > probe-write.txt
+    $ printf 'approval fixture' > probe-write.txt   (exit 0)
+[approval] Run command? -> allow_once (Yes, proceed)
+[assistant] done.
+-- state: idle end_turn background=0
+-- title: Run this exact shell command: printf 'approval fixture' > probe-write.txt Then reply with exactly: done.

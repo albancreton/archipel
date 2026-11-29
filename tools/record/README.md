@@ -1,12 +1,13 @@
 # record: sessions of the real adapters, for the tests
 
-`v2rec.mjs` drives the Claude adapter over ACP v2 through fixed scenarios and writes every message to `testdata/transcripts/claude-v2/<scenario>.ndjson`. Those recordings are what the Rust core, both client SDKs and both kits are tested with.
+`v2rec.mjs` drives an ACP v2 adapter through fixed scenarios and writes every message to `testdata/transcripts/<agent>-v2/<scenario>.ndjson`: Claude's by default, Codex's with `AGENT=codex`. Those recordings are what the Rust core, both client SDKs and both kits are tested with.
 
 ```
 cd tools/record
-npm install                        # the Claude adapter and pi-acp, at the versions the recordings were made with
+npm install                        # the Claude and Codex adapters and pi-acp, at the versions the recordings were made with
 mkdir -p work                      # the scratch project the sessions run in; add a small package.json and tsconfig.json
 node v2rec.mjs <scenario|all>      # a live, paid call per scenario (Haiku)
+AGENT=codex node v2rec.mjs <scenario|all>   # the same with Codex, signed in already (GPT-6.1 Terra)
 cd ../.. && scripts/scrub-recordings.py testdata/transcripts && just vectors
 ```
 
