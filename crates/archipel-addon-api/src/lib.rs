@@ -69,8 +69,16 @@
 //! towards the app last to first. An addon that answers a request itself is the adapter as
 //! far as the layers nearer the app can tell: they see the response, the layers nearer the
 //! adapter see nothing. What an addon sends itself starts at its own layer and passes only
-//! the layers beyond it, in the direction it travels. An addon is never shown its own
-//! messages.
+//! the layers beyond it, in the direction it travels. So on the adapter side an addon is
+//! never shown its own messages.
+//!
+//! Two things do come back to the addon that caused them. On the app side, everything on
+//! its way to an app passes `to_app` of every addon, also what the addon added or sent
+//! itself ([`Cx::append`], [`Cx::announce`], [`Cx::ask`], [`Cx::tell`]). And what the daemon
+//! sends an adapter to carry out a [`Cx::app_call`] is the daemon's request, not the
+//! addon's: it passes every addon's [`Addon::request`], the caller's too, marked as from
+//! that addon ([`Origin::Addon`] with its own id). An addon that must not react to its own
+//! work checks for that.
 //!
 //! # Rules
 //!
@@ -80,7 +88,10 @@
 //! be woken ([`Cx::wake`]).
 //!
 //! What an addon asks for through [`Cx`] happens when its hook returns, before the message
-//! it was looking at moves on.
+//! it was looking at moves on. Carrying it out can run other hooks, which may ask for more.
+//! That may nest 16 levels deep; what is asked for beyond that is dropped, and the daemon
+//! says so on its error output. It keeps addons that answer each other without end from
+//! taking the daemon down, and nothing else comes near it.
 //!
 //! See `docs/design/addons.md`.
 
@@ -120,10 +131,12 @@ pub struct Agent<'a> {
     /// Which harness it is, such as `claude` or `pi`. `None` for a plain ACP adapter.
     pub harness: Option<&'a str>,
     /// The adapter's name and version, as it reported them in `initialize`. `None` until it
-    /// has answered, so also while `initialize` itself passes the hooks.
+    /// has answered, so also while `initialize` itself passes the hooks, and for an agent
+    /// whose adapter does not run. In [`Addon::stopped`] they are those of the adapter that
+    /// stopped.
     pub adapter: Option<&'a str>,
     pub version: Option<&'a str>,
-    /// The capabilities the adapter advertised in `initialize`.
+    /// The capabilities the adapter advertised in `initialize`. `None` when `adapter` is.
     pub capabilities: Option<&'a Value>,
     /// The operating system the daemon runs on: `macos`, `linux`, `windows`.
     pub os: &'static str,
@@ -155,10 +168,11 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    /// Reads a JSON-RPC response (or any object with `result` or `error`).
+    /// Reads a JSON-RPC response (or any object with `result` or `error`). An `error` that
+    /// is `null` is no error: some JSON-RPC libraries write both members.
     #[must_use]
     pub fn of(response: &Value) -> Self {
-        match response.get("error") {
+        match response.get("error").filter(|error| !error.is_null()) {
             Some(error) => Self::Error {
                 code: error.get("code").and_then(Value::as_i64).unwrap_or(-32603),
                 message: error
@@ -218,8 +232,17 @@ pub struct Request<'a> {
 pub enum Verdict {
     /// Let it go on, with whatever the addon changed.
     Pass,
-    /// Do not send it. Whoever asked gets this JSON-RPC error, marked with the addon's id.
+    /// Do not send it. Whoever asked gets this JSON-RPC error, marked with the addon's id:
+    /// its `data` is `{"addon": <id>}`.
     Refuse { code: i64, message: String },
+    /// [`Verdict::Refuse`] with `data` of the addon's own, such as the values a setting
+    /// does offer. The addon's id is added to it as `addon`; data that is not an object is
+    /// put under `data` next to that.
+    RefuseWith {
+        code: i64,
+        message: String,
+        data: Value,
+    },
     /// Do not send it. Whoever asked gets this result, as if the other side had answered.
     Answer(Value),
     /// Keep it here until the addon releases it by its id, from any later hook
@@ -408,6 +431,31 @@ pub struct ToApp<'a> {
     pub params: &'a mut Value,
 }
 
+/// Why the daemon no longer has a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Removal {
+    /// An app deleted it with `session/delete`, and the harness agreed.
+    Deleted,
+    /// Nobody touched it for longer than the daemon keeps sessions. The harness still has
+    /// it, and it comes back with an empty log when an app opens it.
+    Pruned,
+    /// The daemon was loading it from the harness (adopting or forking it) and that failed,
+    /// so the daemon dropped the part it had.
+    Forgotten,
+}
+
+/// A session the daemon has dropped from its memory and from its log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemovedSession<'a> {
+    /// The session. Never a subagent's: those go with the session they belong to.
+    pub session_id: &'a str,
+    /// The sessions of its subagents, which were in its log and went with it.
+    pub subagents: &'a [String],
+    /// The agent that ran it.
+    pub agent: Agent<'a>,
+    pub why: Removal,
+}
+
 /// A session, as the daemon's log knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionInfo {
@@ -540,6 +588,14 @@ impl<'a> Cx<'a> {
     /// Sends a request of the addon's own to the adapter. The answer arrives in
     /// [`Addon::reply`] with the id returned here. If the adapter stops first, the reply is
     /// an error.
+    ///
+    /// The adapter is the one of the message at hand. Where the message belongs to none (an
+    /// app-side hook, [`Addon::method`], a notification under `_x/`), it is the adapter of
+    /// the session the params name, and the first agent's if they name no session the
+    /// daemon knows. In [`Addon::reply`] and [`Addon::timer`] it is the one of the hook that
+    /// asked. An adapter that does not run is not started for this: the reply is an error
+    /// at once. [`Cx::app_call`] is the way to have the daemon start and wake what a
+    /// request needs.
     pub fn call(&mut self, method: &str, params: Value) -> u64 {
         let id = self.next();
         self.effects.push(Effect::Call {
@@ -641,7 +697,8 @@ impl<'a> Cx<'a> {
     ///   of a held response or answer, which then goes on.
     ///
     /// For a held notification, update or message to an app, anything but `Pass` discards
-    /// it.
+    /// it. `Hold` is not a way to end a hold: it changes nothing, and the message stays
+    /// held.
     pub fn release(&mut self, id: u64, verdict: Verdict) {
         self.effects.push(Effect::Release { id, verdict });
     }
@@ -775,6 +832,18 @@ pub trait Addon: Send + 'static {
     /// request that waited on it has failed, including this addon's own. The next request
     /// for the agent starts a new adapter, beginning with `initialize`.
     fn stopped(&mut self, _cx: &mut Cx<'_>, _agent: &Agent<'_>, _why: &str) {}
+
+    /// The daemon no longer has a session: it was deleted, pruned, or dropped after a load
+    /// that failed ([`Removal`]). This is where an addon forgets what it kept about the
+    /// session and its subagents.
+    ///
+    /// Called for every addon, first layer first, whatever [`Addon::applies`] says. By then
+    /// the session is gone from the log, so [`Cx::session`] no longer knows it and what is
+    /// sent for it is dropped. Its open questions have been answered as cancelled, this
+    /// addon's own in [`Addon::reply`], and what addons held for it has ended as when an
+    /// adapter stops. Not called for a session that only stops being live: it is still
+    /// there.
+    fn session_removed(&mut self, _cx: &mut Cx<'_>, _session: &RemovedSession<'_>) {}
 }
 
 #[cfg(test)]
@@ -821,6 +890,11 @@ mod tests {
 
         // Whatever is missing has a defined reading.
         assert_eq!(Outcome::of(&json!({})), Outcome::Result(Value::Null));
+        assert_eq!(
+            Outcome::of(&json!({"result": 7, "error": null})),
+            Outcome::Result(json!(7)),
+            "an empty error next to a result is no error"
+        );
         assert_eq!(
             Outcome::of(&json!({"error": {}})),
             Outcome::Error {
@@ -1037,6 +1111,13 @@ mod tests {
         bare.reply(&mut cx, 1, &Outcome::Result(json!({})));
         bare.timer(&mut cx, 1);
         bare.stopped(&mut cx, &agent, "why");
+        let removed = RemovedSession {
+            session_id: "s",
+            subagents: &[],
+            agent,
+            why: Removal::Deleted,
+        };
+        bare.session_removed(&mut cx, &removed);
         assert_eq!(cx.effects(), [], "and asks for nothing");
         assert_eq!(value, json!({}), "and changes nothing");
     }

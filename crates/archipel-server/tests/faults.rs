@@ -435,6 +435,15 @@ async fn a_store_that_fails_is_reported_to_the_apps_and_the_daemon_carries_on() 
             .contains("the disk is full")
     );
 
+    // A request the agent makes of the user cannot be logged either, so no app would see
+    // it. The agent is told why, and not that its session is unknown.
+    let approval = json!({"jsonrpc": "2.0", "id": 88, "method": "session/request_permission",
+        "params": {"sessionId": "s1", "title": "rm", "options": []}});
+    adapter.tx.send(approval).await.unwrap();
+    let refused = next(&mut adapter).await;
+    assert_eq!(refused["id"], 88);
+    assert_eq!(refused["error"]["code"], ext::ERROR_STORAGE, "{refused}");
+
     // A message of the user's is refused with the same code and never reaches the agent:
     // the turn it would start could not be kept.
     let prompt = json!({"sessionId": "s1", "prompt": []});
@@ -476,5 +485,195 @@ async fn a_store_that_fails_is_reported_to_the_apps_and_the_daemon_carries_on() 
         }
     };
     assert!(after > seen);
+    server.shutdown().await;
+}
+
+/// A launcher whose adapter has room for only `ROOM` messages from the daemon.
+struct Narrow(mpsc::UnboundedSender<Link>);
+
+const ROOM: usize = 2;
+
+impl Launcher for Narrow {
+    fn launch(&self) -> std::io::Result<Running> {
+        let (to_adapter, from_daemon) = mpsc::channel(ROOM);
+        let (to_daemon, from_adapter) = mpsc::channel(archipel_transport::QUEUE);
+        let theirs = Link {
+            tx: to_daemon,
+            rx: from_daemon,
+        };
+        self.0.send(theirs).map_err(std::io::Error::other)?;
+        Ok(Running {
+            link: Link {
+                tx: to_adapter,
+                rx: from_adapter,
+            },
+            guard: None,
+        })
+    }
+}
+
+/// A session `s1` whose adapter has asked for an approval and then stopped reading, with
+/// its queue full of the app's requests 10 and 11. Returns the approval's id for the app.
+async fn stuck_on_an_approval(
+    server: &archipel_server::Handle,
+    adapters: &mut mpsc::UnboundedReceiver<Link>,
+) -> (Link, Link, Value) {
+    let (mut app, theirs) = Link::pair();
+    server.connect(theirs);
+    ask(&app, 0, "initialize", json!({"info": {"name": "phone"}})).await;
+    let adapter = session(&mut app, adapters).await;
+    let approval = json!({"jsonrpc": "2.0", "id": 7, "method": "session/request_permission",
+        "params": {"sessionId": "s1", "title": "rm", "options": []}});
+    adapter.tx.send(approval).await.unwrap();
+    let asked = loop {
+        let message = next(&mut app).await;
+        if message["method"] == "session/request_permission" {
+            break message["id"].clone();
+        }
+    };
+    for id in [10, 11] {
+        let title = json!({"sessionId": "s1", "title": "t"});
+        ask(&app, id, "session/set_title", title).await;
+    }
+    (app, adapter, asked)
+}
+
+/// Reads until the app has been told how the approval ended and that both of its requests
+/// failed. Returns the approval's resolution.
+async fn given_up(app: &mut Link) -> Value {
+    let (mut resolved, mut refused) = (None, 0);
+    while resolved.is_none() || refused < 2 {
+        let message = next(app).await;
+        if message["method"] == ext::NOTIFICATION_REQUEST_RESOLVED {
+            resolved = Some(message);
+        } else if message["id"] == 10 || message["id"] == 11 {
+            let why = message["error"]["message"].as_str().unwrap_or_default();
+            assert!(why.contains("stopped responding"), "{message}");
+            refused += 1;
+        }
+    }
+    resolved.unwrap()
+}
+
+#[tokio::test]
+async fn an_answer_the_adapter_cannot_take_is_not_recorded_as_given() {
+    let (launched, mut adapters) = mpsc::unbounded_channel();
+    let spec = AgentSpec {
+        id: "claude".into(),
+        name: "claude".into(),
+        harness: None,
+        launcher: Arc::new(Narrow(launched)),
+    };
+    let server = Server::builder().agent(spec).start();
+    let (mut app, mut adapter, asked) = stuck_on_an_approval(&server, &mut adapters).await;
+
+    // The app allows it, but the adapter has no room for the answer. The log must not say
+    // the user allowed something the agent never heard of: the daemon gives up on the
+    // adapter, as it does when a request does not fit, and the approval ends as cancelled.
+    let allow = json!({"outcome": {"outcome": "selected", "optionId": "allow"}});
+    let message = json!({"jsonrpc": "2.0", "id": asked, "result": allow});
+    app.tx.send(message).await.unwrap();
+    let resolved = given_up(&mut app).await;
+    assert_eq!(
+        resolved["params"]["outcome"],
+        json!({"outcome": {"outcome": "cancelled"}}),
+        "{resolved}"
+    );
+    assert_eq!(resolved["params"]["resolvedBy"], "daemon");
+    // The adapter was sent the two requests and nothing else.
+    for _ in 0..ROOM {
+        assert_eq!(next(&mut adapter).await["method"], "session/set_title");
+    }
+    assert!(common::closed(&mut adapter).await, "and was then let go of");
+
+    // A replay says the same.
+    let (mut other, theirs) = Link::pair();
+    server.connect(theirs);
+    let attach = json!({"sessionId": "s1"});
+    ask(&other, 1, ext::METHOD_SESSION_ATTACH, attach).await;
+    let replayed = loop {
+        let message = next(&mut other).await;
+        if message["method"] == ext::NOTIFICATION_REQUEST_RESOLVED {
+            break message;
+        }
+    };
+    assert_eq!(
+        replayed["params"]["outcome"],
+        json!({"outcome": {"outcome": "cancelled"}})
+    );
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_cancel_the_adapter_cannot_take_ends_the_turn_instead_of_being_lost() {
+    let (launched, mut adapters) = mpsc::unbounded_channel();
+    let spec = AgentSpec {
+        id: "claude".into(),
+        name: "claude".into(),
+        harness: None,
+        launcher: Arc::new(Narrow(launched)),
+    };
+    let server = Server::builder().agent(spec).start();
+    let (mut app, _adapter, _) = stuck_on_an_approval(&server, &mut adapters).await;
+
+    let cancel =
+        json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "s1"}});
+    app.tx.send(cancel).await.unwrap();
+    let resolved = given_up(&mut app).await;
+    assert_eq!(resolved["params"]["resolvedBy"], "daemon");
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_session_whose_copy_cannot_be_removed_is_not_reported_as_deleted() {
+    let (launched, mut adapters) = mpsc::unbounded_channel();
+    let broken = Arc::new(AtomicBool::new(false));
+    let store = Unreliable {
+        inner: MemoryStore::default(),
+        broken: broken.clone(),
+    };
+    let server = Server::builder()
+        .agent(agent("claude", None, launched))
+        .store(store)
+        .start();
+    let (mut app, theirs) = Link::pair();
+    server.connect(theirs);
+    let mut adapter = session(&mut app, &mut adapters).await;
+    let logged = json!({"loggedOnly": true});
+
+    // The harness deletes the session, and the daemon then cannot remove its own copy.
+    broken.store(true, Ordering::SeqCst);
+    ask(&app, 2, "session/delete", json!({"sessionId": "s1"})).await;
+    let asked = next(&mut adapter).await;
+    assert_eq!(asked["method"], "session/delete");
+    answer(&adapter, &asked, json!({})).await;
+    let (failed, before) = response(&mut app, 2).await;
+    assert_eq!(failed["error"]["code"], ext::ERROR_STORAGE, "{failed}");
+    assert!(
+        before
+            .iter()
+            .all(|message| message["method"] != ext::NOTIFICATION_SESSIONS_REMOVED),
+        "no app is told it is gone: {before:?}"
+    );
+    // The session is still listed, which is what the app was told.
+    ask(&app, 3, ext::METHOD_SESSIONS_LIST, logged.clone()).await;
+    let (listed, _) = response(&mut app, 3).await;
+    assert_eq!(listed["result"]["sessions"][0]["sessionId"], "s1");
+
+    // Deleting it again removes the copy. The harness, which no longer has the session and
+    // would refuse, is not asked.
+    broken.store(false, Ordering::SeqCst);
+    ask(&app, 4, "session/delete", json!({"sessionId": "s1"})).await;
+    let (deleted, before) = response(&mut app, 4).await;
+    assert_eq!(deleted["result"], json!({}), "{deleted}");
+    assert!(
+        before
+            .iter()
+            .any(|message| message["method"] == ext::NOTIFICATION_SESSIONS_REMOVED)
+    );
+    assert!(adapter.rx.try_recv().is_err(), "the harness was not asked");
+    ask(&app, 5, ext::METHOD_SESSIONS_LIST, logged).await;
+    let (listed, _) = response(&mut app, 5).await;
+    assert_eq!(listed["result"]["sessions"], json!([]));
     server.shutdown().await;
 }

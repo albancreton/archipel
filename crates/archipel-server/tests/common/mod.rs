@@ -56,9 +56,24 @@ pub async fn update(adapter: &Link, session: &str, update: Value) {
     adapter.tx.send(message).await.unwrap();
 }
 
+/// The next adapter the daemon starts, which must come within 10 seconds: a test that waits
+/// for one that never comes should fail, not hang.
+pub async fn launched(adapters: &mut mpsc::UnboundedReceiver<Link>) -> Link {
+    tokio::time::timeout(Duration::from_secs(10), adapters.recv())
+        .await
+        .expect("an adapter is started within 10 seconds")
+        .expect("the launcher is there")
+}
+
+/// Whether the connection ends within 10 seconds, with nothing more said on it.
+pub async fn closed(link: &mut Link) -> bool {
+    let ended = tokio::time::timeout(Duration::from_secs(10), link.rx.recv()).await;
+    matches!(ended, Ok(None))
+}
+
 /// Answers the daemon's `initialize` as the adapter `demo-acp` 1.2.3.
 pub async fn started(adapters: &mut mpsc::UnboundedReceiver<Link>) -> Link {
-    let mut adapter = adapters.recv().await.unwrap();
+    let mut adapter = launched(adapters).await;
     let asked = next(&mut adapter).await;
     assert_eq!(asked["method"], "initialize");
     let result = json!({"protocolVersion": 2, "capabilities": {}, "info": {"name": "demo-acp", "version": "1.2.3"}});

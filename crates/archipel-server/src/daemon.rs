@@ -53,7 +53,7 @@ use archipel_agents::{AgentSpec, initialize_params};
 use archipel_core::{
     log::{LogEntry, Record, condense},
     state::SessionState,
-    store::{SessionRecord, Store, rfc3339},
+    store::{SessionRecord, Store, StoreError, rfc3339},
 };
 use archipel_schema::{
     ext::{self, Scope},
@@ -64,14 +64,36 @@ use indexmap::IndexMap;
 use serde_json::{Value, json};
 use std::{
     any::Any,
-    collections::{BTreeSet, HashMap},
-    time::{SystemTime, UNIX_EPOCH},
+    cmp::Reverse,
+    collections::{BTreeSet, HashMap, HashSet},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 
 /// How many updates for a session the daemon does not know yet are kept while `session/new` is
 /// still being answered.
 const MAX_EARLY_UPDATES: usize = 1000;
+
+/// Set in a session's stored setup while its history is being loaded from the harness. A
+/// session that still has it when a daemon starts was left half loaded by the one before.
+const LOADING: &str = "archipelLoading";
+
+/// How deep what addons ask for may nest: an addon's hook asks for something, carrying that
+/// out runs a hook that asks for something, and so on. The addons the library ships stay
+/// under a handful. Each level is a few calls deep on the stack: measured in a debug build,
+/// 64 levels of the simplest chain fit a thread's 2 MiB and 128 do not.
+const MAX_NESTED_EFFECTS: usize = 16;
+
+/// How many app requests may wait for one adapter to answer `initialize`.
+const MAX_WAITING: usize = 1024;
+
+/// How long an app may take to make room for the next message of a replay before the daemon
+/// gives up on it.
+const REPLAY_STALL: Duration = Duration::from_secs(60);
 
 pub(crate) enum Event {
     ClientOpened {
@@ -95,6 +117,11 @@ pub(crate) enum Event {
         agent: String,
         generation: u64,
     },
+    /// An adapter has had its time to answer `initialize`.
+    StartOverdue {
+        agent: String,
+        generation: u64,
+    },
     /// Time for housekeeping.
     Tick,
     /// The time an addon asked to be woken after has passed.
@@ -103,11 +130,13 @@ pub(crate) enum Event {
         agent: String,
         id: u64,
     },
-    Shutdown(oneshot::Sender<()>),
+    Shutdown,
 }
 
 pub(crate) struct Daemon {
     rules: RuleSet,
+    /// The kinds of update that can change a session's title or turn state, by the rules.
+    summary_kinds: HashSet<String>,
     store: Box<dyn Store>,
     /// For the tasks that read from adapters.
     events: mpsc::Sender<Event>,
@@ -130,6 +159,8 @@ pub(crate) struct Daemon {
     retention: Option<u64>,
     /// Act on sessions that another process of the harness has open, instead of refusing.
     share: bool,
+    /// How long an adapter may take to answer `initialize`.
+    start_timeout: Duration,
     /// Registered extensions: namespace to the connection that serves it.
     extensions: HashMap<String, u64>,
     /// Requests passed to an extension: our id to the extension, the asking app and its id.
@@ -149,6 +180,91 @@ pub(crate) struct Daemon {
     /// Requests addons made of the daemon as an app would, by the connection number that
     /// stands for the addon and the id it was given: the agent the addon was looking at.
     app_calls: HashMap<(u64, u64), String>,
+    /// The app a replay is being sent to right now, and what its session said meanwhile.
+    replaying: Option<Replaying>,
+    /// How deep the daemon is in what addons asked for. See [`Daemon::effect`].
+    nesting: usize,
+    /// Sessions the harness has deleted while the daemon's copy could not be removed. A
+    /// second `session/delete` only has the copy left to remove.
+    undeleted: BTreeSet<String>,
+}
+
+/// A replay on its way to an app. What the session says while it is being sent goes to
+/// that app after it, so the app gets everything in the log's order.
+struct Replaying {
+    client: u64,
+    later: Vec<Value>,
+}
+
+/// Carries a replay to one app at the pace the app reads. A replay can be longer than the
+/// app's queue, so it cannot be pushed there in one go: a task of its own waits for room.
+/// Until that task has caught up, everything else for the app goes through it too, which
+/// keeps the order.
+struct Feed {
+    tx: mpsc::UnboundedSender<Value>,
+    /// How many messages the task has put in the app's queue.
+    delivered: Arc<AtomicU64>,
+    /// How many it was given.
+    given: u64,
+    /// `given` when the last message of a replay was added. What came after is live.
+    replay_end: u64,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Feed {
+    fn start(client: u64, tx: mpsc::Sender<Value>, events: mpsc::Sender<Event>) -> Self {
+        let (feed, mut waiting) = mpsc::unbounded_channel::<Value>();
+        let delivered = Arc::new(AtomicU64::new(0));
+        let count = delivered.clone();
+        let task = tokio::spawn(async move {
+            while let Some(message) = waiting.recv().await {
+                match tokio::time::timeout(REPLAY_STALL, tx.send(message)).await {
+                    Ok(Ok(())) => {
+                        count.fetch_add(1, Ordering::Release);
+                    }
+                    // The app is gone, or reads nothing: the daemon lets go of it.
+                    _ => {
+                        let _ = events.send(Event::ClientClosed { client }).await;
+                        return;
+                    }
+                }
+            }
+        });
+        Self {
+            tx: feed,
+            delivered,
+            given: 0,
+            replay_end: 0,
+            task,
+        }
+    }
+
+    /// Everything given so far is in the app's queue.
+    fn caught_up(&self) -> bool {
+        self.delivered.load(Ordering::Acquire) == self.given
+    }
+
+    /// Adds a message. A replay is taken whole. Live messages are refused once as many wait
+    /// behind the replay as an app's queue holds: the app does not keep up.
+    fn give(&mut self, message: Value, replay: bool) -> bool {
+        let delivered = self.delivered.load(Ordering::Acquire);
+        let behind = self.given - delivered.max(self.replay_end);
+        if (!replay && behind >= archipel_transport::QUEUE as u64) || self.tx.send(message).is_err()
+        {
+            return false;
+        }
+        self.given += 1;
+        if replay {
+            self.replay_end = self.given;
+        }
+        true
+    }
+}
+
+impl Drop for Feed {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 /// Connection numbers from here on stand for addons that act as an app
@@ -369,6 +485,10 @@ struct ListJob {
     client: u64,
     id: Value,
     sessions: Vec<ext::SessionSummary>,
+    /// The sessions in the daemon's log when the list was asked for, whatever the filter.
+    logged: HashSet<String>,
+    /// The sessions the harnesses reported so far.
+    reported: HashSet<String>,
     /// Adapters that have not finished answering.
     waiting: usize,
     cwd: Option<String>,
@@ -382,6 +502,8 @@ struct Client {
     tx: mpsc::Sender<Value>,
     /// From the client's `initialize`, used to say who answered a request.
     name: Option<String>,
+    /// Set while a replay is on its way to the app. See [`Feed`].
+    feed: Option<Feed>,
 }
 
 struct Agent {
@@ -390,6 +512,9 @@ struct Agent {
     last_error: Option<String>,
     /// The last start failed because the program was not found.
     missing: bool,
+    /// While its adapter is being stopped: that adapter's `initialize` result, so that the
+    /// addons which know an agent by its adapter are still told of the stop.
+    stopping: Option<Value>,
 }
 
 /// A started adapter process and the daemon's open business with it.
@@ -404,7 +529,10 @@ struct Adapter {
     calls: HashMap<u64, Sent>,
     /// App requests held back until the adapter has answered `initialize`.
     waiting: Vec<(u64, Value)>,
-    /// Updates for a session id not known yet. See [`MAX_EARLY_UPDATES`].
+    /// Session lists that will ask the adapter once it has answered `initialize`.
+    listing: Vec<u64>,
+    /// Updates for a session id not known yet, kept while the adapter is making a session.
+    /// See [`MAX_EARLY_UPDATES`].
     early: Vec<Value>,
     /// The login state the adapter last reported, such as `authenticated`.
     auth: Option<String>,
@@ -465,6 +593,8 @@ struct Session {
     /// The session's history is being loaded from the harness. Until that is done its log is
     /// incomplete, so apps that want it wait.
     adopting: bool,
+    /// The session is a copy the daemon asked the harness to make (`session/fork`).
+    forked: bool,
     /// App requests held back until the session is live again.
     queued: Vec<(u64, Value)>,
     /// Attached apps.
@@ -487,10 +617,31 @@ enum Ready {
     No(String),
 }
 
+/// How far an agent's adapter is.
+enum Started {
+    /// It has answered `initialize`.
+    Ready,
+    /// It runs and has not answered yet.
+    Starting,
+    No(String),
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as u64)
+}
+
+/// A message's params, taken out for a hook to change.
+fn take_params(message: &mut Value) -> Value {
+    message.get_mut("params").map_or(Value::Null, Value::take)
+}
+
+/// Puts a message's params back. One that had none still has none, unless the hook made some.
+fn put_params(message: &mut Value, params: Value) {
+    if !params.is_null() || message.get("params").is_some() {
+        message["params"] = params;
+    }
 }
 
 fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
@@ -504,10 +655,24 @@ impl Daemon {
         events: mpsc::Sender<Event>,
         retention: Option<u64>,
         share: bool,
+        start_timeout: Duration,
         addons: Vec<Box<dyn addon::Addon>>,
     ) -> Self {
+        let rules = RuleSet::pinned();
+        let summary_kinds = rules
+            .updates
+            .iter()
+            .filter(|(_, rules)| {
+                let targets = |rule: &archipel_schema::rules::StateRule| {
+                    rule.target == "sessionInfo" || rule.target == "state"
+                };
+                rules.session.iter().any(targets)
+            })
+            .map(|(kind, _)| kind.clone())
+            .collect();
         Self {
-            rules: RuleSet::pinned(),
+            rules,
+            summary_kinds,
             store,
             events,
             agents: agents
@@ -518,6 +683,7 @@ impl Daemon {
                         running: None,
                         last_error: None,
                         missing: false,
+                        stopping: None,
                     };
                     (agent.spec.id.clone(), agent)
                 })
@@ -532,6 +698,7 @@ impl Daemon {
             next_list: 0,
             retention,
             share,
+            start_timeout,
             extensions: HashMap::new(),
             extension_calls: HashMap::new(),
             next_extension_call: 0,
@@ -540,6 +707,9 @@ impl Daemon {
             held: HashMap::new(),
             asked: HashMap::new(),
             app_calls: HashMap::new(),
+            replaying: None,
+            nesting: 0,
+            undeleted: BTreeSet::new(),
         }
     }
 
@@ -552,10 +722,22 @@ impl Daemon {
                         scope,
                         tx,
                         name: None,
+                        feed: None,
                     };
                     self.clients.insert(client, entry);
                 }
                 Event::Tick => self.prune(),
+                Event::StartOverdue { agent, generation } => {
+                    let starting = self
+                        .agents
+                        .get(&agent)
+                        .and_then(|agent| agent.running.as_ref())
+                        .is_some_and(|adapter| adapter.initialized.is_none());
+                    if starting {
+                        let why = "the agent did not answer `initialize` in time";
+                        self.agent_stopped(&agent, generation, why);
+                    }
+                }
                 Event::Timer { addon, agent, id } => {
                     self.hook(addon, &agent, false, |addon, cx, _| addon.timer(cx, id));
                 }
@@ -569,11 +751,8 @@ impl Daemon {
                 Event::AgentClosed { agent, generation } => {
                     self.agent_stopped(&agent, generation, "the agent process stopped");
                 }
-                Event::Shutdown(done) => {
-                    self.agents.clear();
-                    let _ = done.send(());
-                    return;
-                }
+                // Whoever asked waits for this task to end, which is when the store is closed.
+                Event::Shutdown => return,
             }
         }
     }
@@ -611,12 +790,62 @@ impl Daemon {
 
     /// Queues a message for an app. An app whose queue is full is disconnected: it can attach
     /// again and catch up from the log, which is cheaper than holding everything for it.
+    ///
+    /// A replay is the exception, since it can be longer than the queue: it goes through a
+    /// [`Feed`], and so does what follows it until the app has read that far.
     fn queue(&mut self, client: u64, message: Value) {
-        if let Some(entry) = self.clients.get(&client)
-            && entry.tx.try_send(message).is_err()
-        {
+        let Some(entry) = self.clients.get_mut(&client) else {
+            return;
+        };
+        let replay = self
+            .replaying
+            .as_ref()
+            .is_some_and(|replaying| replaying.client == client);
+        if replay && entry.feed.is_none() {
+            entry.feed = Some(Feed::start(client, entry.tx.clone(), self.events.clone()));
+        } else if !replay && entry.feed.as_ref().is_some_and(Feed::caught_up) {
+            entry.feed = None;
+        }
+        let queued = match &mut entry.feed {
+            Some(feed) => feed.give(message, replay),
+            None => entry.tx.try_send(message).is_ok(),
+        };
+        if !queued {
             self.drop_client(client);
         }
+    }
+
+    /// Sends an app the answer to its request to open a session and the replay it asked for,
+    /// in the order given, then what the session said while those were on their way.
+    fn send_replay(&mut self, client: u64, answer_first: bool, answer: Value, replay: Vec<Value>) {
+        let outer = self.replaying.replace(Replaying {
+            client,
+            later: Vec::new(),
+        });
+        if answer_first {
+            self.send(client, answer.clone());
+        }
+        for message in replay {
+            self.send(client, message);
+        }
+        if !answer_first {
+            self.send(client, answer);
+        }
+        // Sending these can make the session say more, which belongs after them.
+        loop {
+            let later = self
+                .replaying
+                .as_mut()
+                .map(|replaying| std::mem::take(&mut replaying.later))
+                .unwrap_or_default();
+            if later.is_empty() {
+                break;
+            }
+            for message in later {
+                self.send(client, message);
+            }
+        }
+        self.replaying = outer;
     }
 
     /// The answer to a request an addon made of the daemon as an app would. Whatever else
@@ -700,7 +929,7 @@ impl Daemon {
                 let message = &mut edge.message;
                 match &edge.kind {
                     EdgeKind::Request => {
-                        let mut params = message["params"].take();
+                        let mut params = take_params(message);
                         let shown = &mut addon::AppRequest {
                             id,
                             app,
@@ -709,7 +938,7 @@ impl Daemon {
                             params: &mut params,
                         };
                         let verdict = addon.app_request(cx, shown);
-                        message["params"] = params;
+                        put_params(message, params);
                         verdict
                     }
                     EdgeKind::Response(method, params) => {
@@ -727,7 +956,7 @@ impl Daemon {
                         step_of_flow(flow)
                     }
                     EdgeKind::Notification => {
-                        let mut params = message["params"].take();
+                        let mut params = take_params(message);
                         let shown = &mut addon::AppNotification {
                             id,
                             app,
@@ -736,7 +965,7 @@ impl Daemon {
                             params: &mut params,
                         };
                         let keep = addon.app_notification(cx, shown);
-                        message["params"] = params;
+                        put_params(message, params);
                         step_of_keep(keep)
                     }
                     EdgeKind::Answer => {
@@ -754,7 +983,7 @@ impl Daemon {
                     }
                     EdgeKind::Push => {
                         let request = message.get("id").cloned();
-                        let mut params = message["params"].take();
+                        let mut params = take_params(message);
                         let shown = &mut addon::ToApp {
                             id,
                             app,
@@ -764,7 +993,7 @@ impl Daemon {
                             params: &mut params,
                         };
                         let keep = addon.to_app(cx, shown);
-                        message["params"] = params;
+                        put_params(message, params);
                         step_of_keep(keep)
                     }
                 }
@@ -775,11 +1004,14 @@ impl Daemon {
                     return self.hold(index, &agent_id, id, HeldWhat::Edge(edge.into()));
                 }
                 Some(addon::Verdict::Answer(result)) => addon::Outcome::Result(result),
-                Some(addon::Verdict::Refuse { code, message }) => addon::Outcome::Error {
+                Some(addon::Verdict::Refuse { code, message }) => {
+                    self.refusal(index, code, message, None)
+                }
+                Some(addon::Verdict::RefuseWith {
                     code,
                     message,
-                    data: Some(json!({"addon": self.addon_id(index)})),
-                },
+                    data,
+                }) => self.refusal(index, code, message, Some(data)),
             };
             // Only a request is answered. Anything else an addon stops is dropped.
             if matches!(edge.kind, EdgeKind::Request) {
@@ -824,12 +1056,7 @@ impl Daemon {
     }
 
     /// Refuses a request because the session log could not be read or written.
-    fn refuse_unstored(
-        &mut self,
-        client: u64,
-        id: &Value,
-        error: &archipel_core::store::StoreError,
-    ) {
+    fn refuse_unstored(&mut self, client: u64, id: &Value, error: &StoreError) {
         let message = format!("the session log cannot be used: {error}");
         self.refuse(client, id, ext::ERROR_STORAGE, &message);
     }
@@ -920,9 +1147,15 @@ impl Daemon {
                 {
                     entry.name = Some(name.to_owned());
                 }
-                // The capabilities an app sees are those of the default agent, so it has to be up.
+                // The capabilities an app sees are those of the default agent, so it is
+                // started for an app that may act. An app that only reads starts nothing: it
+                // waits if the agent is on its way up, and else is answered at once.
+                let may_start = self.scope(client) >= Scope::Interact;
                 let ready = match self.agents.keys().next().cloned() {
-                    Some(agent) => self.ensure_ready(&agent, client, &message),
+                    Some(agent) if may_start || self.is_running(&agent) => {
+                        self.ensure_ready(&agent, client, &message)
+                    }
+                    Some(_) => Ready::No("the agent is not started".to_owned()),
                     None => Ready::No("no agent is configured".to_owned()),
                 };
                 if !matches!(ready, Ready::Later) {
@@ -983,6 +1216,9 @@ impl Daemon {
                     ext::NOTIFICATION_REQUEST_RESOLVED,
                     ext::NOTIFICATION_SESSIONS_UPDATED,
                     ext::NOTIFICATION_SESSIONS_REMOVED,
+                    ext::NOTIFICATION_SESSION_ERROR,
+                    ext::METHOD_EXTENSION_REGISTER,
+                    ext::METHOD_SESSION_APPEND,
                 ],
                 "scope": self.scope(client),
                 "namespaces": self.extensions.keys().collect::<Vec<_>>(),
@@ -1025,16 +1261,20 @@ impl Daemon {
             .collect()
     }
 
-    fn summary(&self, record: &SessionRecord) -> ext::SessionSummary {
+    /// A session of the log as the session list shows it. Whether another process has it
+    /// open costs a look outside the daemon, so a list asks only for the sessions it returns
+    /// ([`Daemon::finish_list`]) and passes `false` here.
+    fn summary(&self, record: &SessionRecord, look_elsewhere: bool) -> ext::SessionSummary {
         ext::SessionSummary {
             live: self
                 .sessions
                 .get(&record.session_id)
                 .is_some_and(|session| session.live),
             logged: true,
-            open_elsewhere: self
-                .elsewhere(&record.agent_id, &record.session_id)
-                .is_some(),
+            open_elsewhere: look_elsewhere
+                && self
+                    .elsewhere(&record.agent_id, &record.session_id)
+                    .is_some(),
             updated_at: Some(rfc3339(record.updated_at)),
             session_id: record.session_id.clone(),
             agent_id: record.agent_id.clone(),
@@ -1050,7 +1290,10 @@ impl Daemon {
         let Some(session) = self.sessions.get(root) else {
             return;
         };
-        let summary = self.summary(&session.record);
+        if self.clients.is_empty() {
+            return;
+        }
+        let summary = self.summary(&session.record, true);
         let message = wire::notification(
             ext::NOTIFICATION_SESSIONS_UPDATED,
             json!({ "session": summary }),
@@ -1096,10 +1339,14 @@ impl Daemon {
         let sessions: Vec<ext::SessionSummary> = records
             .iter()
             .filter(|record| wanted(&record.agent_id, &record.cwd))
-            .map(|record| self.summary(record))
+            .map(|record| self.summary(record, false))
             .collect();
-        // Ask every agent that can be reached. One that cannot start is left out.
-        let mut asked = Vec::new();
+        // Ask every agent that can be reached. One that cannot start is left out, and so is
+        // one that stops before it has answered. They are all started at once, so the list
+        // waits for the slowest of them and not for one after the other. An app that only
+        // reads starts none: it gets the sessions of the agents that run.
+        let may_start = self.scope(client) >= Scope::Interact;
+        let (mut ready, mut starting) = (Vec::new(), Vec::new());
         if !request.logged_only {
             let agents: Vec<String> = self
                 .agents
@@ -1113,10 +1360,13 @@ impl Daemon {
                 .cloned()
                 .collect();
             for agent in agents {
-                match self.ensure_ready(&agent, client, message) {
-                    Ready::Yes => asked.push(agent),
-                    Ready::Later => return, // comes back when that adapter is up
-                    Ready::No(_) => {}
+                if !may_start && !self.is_running(&agent) {
+                    continue;
+                }
+                match self.start(&agent) {
+                    Started::Ready => ready.push(agent),
+                    Started::Starting => starting.push(agent),
+                    Started::No(_) => {}
                 }
             }
         }
@@ -1128,16 +1378,32 @@ impl Daemon {
                 client,
                 id: id.clone(),
                 sessions,
-                waiting: asked.len(),
+                logged: records
+                    .into_iter()
+                    .map(|record| record.session_id)
+                    .collect(),
+                reported: HashSet::new(),
+                waiting: ready.len() + starting.len(),
                 cwd: request.cwd.clone(),
                 limit: request.limit.map(|limit| limit as usize),
                 after,
             },
         );
-        if asked.is_empty() {
+        if ready.is_empty() && starting.is_empty() {
             return self.finish_list(job);
         }
-        for agent in asked {
+        for agent in starting {
+            let adapter = self
+                .agents
+                .get_mut(&agent)
+                .and_then(|agent| agent.running.as_mut());
+            match adapter {
+                Some(adapter) if adapter.initialized.is_none() => adapter.listing.push(job),
+                // Starting another agent ran addon code, which may have changed this one.
+                _ => self.ask_for_sessions(job, &agent, None),
+            }
+        }
+        for agent in ready {
             self.ask_for_sessions(job, &agent, None);
         }
     }
@@ -1175,13 +1441,10 @@ impl Daemon {
                 continue;
             };
             if self.roots.contains_key(session_id)
-                || list
-                    .sessions
-                    .iter()
-                    .any(|known| known.session_id == session_id)
-                || matches!(self.store.session(session_id), Ok(Some(_)))
+                || list.logged.contains(session_id)
+                || !list.reported.insert(session_id.to_owned())
             {
-                continue; // already in the log
+                continue; // already in the log, or already reported
             }
             let title = text(session, "/title").map(str::to_owned);
             self.harness.insert(
@@ -1199,11 +1462,7 @@ impl Daemon {
                 cwd: cwd.to_owned(),
                 live: false,
                 logged: false,
-                open_elsewhere: self
-                    .agents
-                    .get(agent)
-                    .and_then(|known| known.spec.launcher.elsewhere(session_id))
-                    .is_some(),
+                open_elsewhere: false, // looked up for the sessions that are returned
                 state: None,
                 head_seq: 0,
                 updated_at: text(session, "/updatedAt").map(str::to_owned),
@@ -1223,11 +1482,16 @@ impl Daemon {
             return;
         };
         // Newest first, and by id among equals, so that a cursor names one place in the order.
+        // The times are compared as times: a harness may write them with another offset or
+        // precision than the daemon does. One without a time comes last.
+        let place =
+            |at: Option<&str>, session: &str| (Reverse(at.and_then(instant)), session.to_owned());
         list.sessions
-            .sort_by(|a, b| (&b.updated_at, &a.session_id).cmp(&(&a.updated_at, &b.session_id)));
+            .sort_by_cached_key(|s| place(s.updated_at.as_deref(), &s.session_id));
         if let Some((at, session)) = &list.after {
+            let cursor = place(at.as_deref(), session);
             list.sessions
-                .retain(|s| (&s.updated_at, session) < (at, &s.session_id));
+                .retain(|s| place(s.updated_at.as_deref(), &s.session_id) > cursor);
         }
         let mut response = json!({});
         if let Some(limit) = list.limit
@@ -1237,6 +1501,11 @@ impl Daemon {
             let last = &list.sessions[limit - 1];
             let at = last.updated_at.as_deref().unwrap_or_default();
             response["nextCursor"] = format!("{at}|{}", last.session_id).into();
+        }
+        for session in &mut list.sessions {
+            session.open_elsewhere = self
+                .elsewhere(&session.agent_id, &session.session_id)
+                .is_some();
         }
         response["sessions"] = json!(list.sessions);
         self.reply(list.client, &list.id, response);
@@ -1252,7 +1521,14 @@ impl Daemon {
         session_id: &str,
         message: &Value,
     ) -> Option<String> {
-        if let Some(root) = self.load(session_id) {
+        let loaded = match self.load(session_id) {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                self.refuse_unstored(client, id, &error);
+                return None;
+            }
+        };
+        if let Some(root) = loaded {
             if let Some(session) = self.sessions.get_mut(&root)
                 && session.adopting
             {
@@ -1285,7 +1561,7 @@ impl Daemon {
                     cwd: known.cwd,
                     title: known.title,
                     state: None,
-                    setup: json!({}),
+                    setup: json!({ LOADING: true }),
                     head_seq: 0,
                     created_at: at,
                     updated_at: at,
@@ -1305,6 +1581,7 @@ impl Daemon {
                         live: false,
                         resuming: true,
                         adopting: true,
+                        forked: false,
                         queued: vec![(client, message.clone())],
                         subscribers: BTreeSet::new(),
                         pending: IndexMap::new(),
@@ -1320,13 +1597,131 @@ impl Daemon {
         None
     }
 
-    /// Forgets a session entirely: memory and store.
-    fn forget(&mut self, root: &str) {
-        self.sessions.remove(root);
+    /// Forgets a session entirely: store and memory. Whoever waited on it is told, and so
+    /// is every addon.
+    ///
+    /// # Errors
+    /// When the store cannot remove it. Nothing is forgotten then: a session that is still
+    /// in the store would come back in the next list.
+    fn forget(&mut self, root: &str, why: addon::Removal) -> Result<(), StoreError> {
+        let stored = self.store.session(root).ok().flatten();
+        self.store.delete_session(root)?;
+        self.undeleted.remove(root);
+        let session = self.sessions.remove(root);
+        let agent_id = match (&session, stored) {
+            (Some(session), _) => session.record.agent_id.clone(),
+            (None, Some(record)) => record.agent_id,
+            // Neither in memory nor in the store: there was nothing to forget.
+            (None, None) => return Ok(()),
+        };
+        let subagents: Vec<String> = self
+            .roots
+            .iter()
+            .filter(|(id, of)| *of == root && *id != root)
+            .map(|(id, _)| id.clone())
+            .collect();
         self.roots.retain(|_, of| of != root);
         self.requests.retain(|_, of| of != root);
-        if let Err(error) = self.store.delete_session(root) {
+        let gone = "the session was removed";
+        if let Some(session) = session {
+            // An addon that asked the user something is told; an adapter is too.
+            for (_, pending) in session.pending {
+                let outcome = wire::cancelled(&pending.ask.method);
+                self.deliver(&agent_id, &pending.ask.asker, &outcome);
+            }
+            for (client, message) in session.queued {
+                if let Some(id) = message.get("id") {
+                    self.refuse(client, id, wire::INVALID_PARAMS, gone);
+                }
+            }
+        }
+        // What addons held for the session ends with it.
+        let of_session = |params: &Value| {
+            text(params, "/sessionId")
+                .is_some_and(|id| id == root || subagents.iter().any(|sub| sub == id))
+        };
+        let held: Vec<u64> = self
+            .held
+            .iter()
+            .filter(|(_, held)| match &held.what {
+                HeldWhat::Request(sent) | HeldWhat::Response(sent, _) => of_session(&sent.params),
+                HeldWhat::Ask(ask) => of_session(&ask.params),
+                HeldWhat::Answer(answered) => of_session(&answered.ask.params),
+                HeldWhat::OneWay(message) => match &message.what {
+                    What::Update(session_id) => {
+                        session_id == root || subagents.iter().any(|sub| sub == session_id)
+                    }
+                    _ => of_session(&message.body),
+                },
+                HeldWhat::Method(_) | HeldWhat::Edge(_) => false,
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in held {
+            match self.held.remove(&id).map(|held| (held.agent, held.what)) {
+                Some((agent, HeldWhat::Request(sent) | HeldWhat::Response(sent, _))) => {
+                    self.fail(&agent, sent.call, gone);
+                }
+                Some((agent, HeldWhat::Ask(ask))) => {
+                    self.deliver(&agent, &ask.asker, &wire::cancelled(&ask.method));
+                }
+                Some((agent, HeldWhat::Answer(answered))) => {
+                    let outcome = wire::cancelled(&answered.ask.method);
+                    self.deliver(&agent, &answered.ask.asker, &outcome);
+                }
+                _ => {}
+            }
+        }
+        for index in 0..self.addons.len() {
+            self.hook(index, &agent_id, false, |addon, cx, agent| {
+                let removed = addon::RemovedSession {
+                    session_id: root,
+                    subagents: &subagents,
+                    agent,
+                    why,
+                };
+                addon.session_removed(cx, &removed);
+            });
+        }
+        Ok(())
+    }
+
+    /// A session that was being loaded from its harness could not be: the part the daemon
+    /// has is dropped, so that no half-empty log is taken for the session.
+    fn load_failed(&mut self, root: &str) {
+        let Some(session) = self.sessions.get(root) else {
+            return;
+        };
+        let (forked, record) = (session.forked, session.record.clone());
+        if let Err(error) = self.forget(root, addon::Removal::Forgotten) {
             eprintln!("archipel: {error}");
+            return;
+        }
+        if forked {
+            // The app that asked for the copy was given its id. The copy is gone again.
+            self.tell_removed(root);
+        } else {
+            // Still the harness's own, as it was listed: it can be opened again.
+            let known = HarnessSession {
+                agent: record.agent_id,
+                cwd: record.cwd,
+                title: record.title,
+            };
+            self.harness.insert(root.to_owned(), known);
+        }
+    }
+
+    /// Tells every app that a session is gone.
+    fn tell_removed(&mut self, session_id: &str) {
+        let message = wire::notification(
+            ext::NOTIFICATION_SESSIONS_REMOVED,
+            json!(ext::SessionsRemovedNotification {
+                session_id: session_id.to_owned(),
+            }),
+        );
+        let clients: Vec<u64> = self.clients.keys().copied().collect();
+        for client in clients {
+            self.send(client, message.clone());
         }
     }
 
@@ -1345,13 +1740,20 @@ impl Daemon {
             .filter(|record| record.updated_at < limit)
             .map(|record| record.session_id)
             .filter(|id| {
-                self.sessions
-                    .get(id)
-                    .is_none_or(|session| !session.live && session.subscribers.is_empty())
+                // One that is in use stays: live, watched, or being woken for a request.
+                self.sessions.get(id).is_none_or(|session| {
+                    !session.live
+                        && !session.resuming
+                        && session.subscribers.is_empty()
+                        && session.queued.is_empty()
+                        && session.pending.is_empty()
+                })
             })
             .collect();
         for root in old {
-            self.forget(&root);
+            if let Err(error) = self.forget(&root, addon::Removal::Pruned) {
+                eprintln!("archipel: session {root} could not be removed: {error}");
+            }
         }
     }
 
@@ -1376,8 +1778,13 @@ impl Daemon {
         } else {
             ext::CatchUp::Replay
         };
-        self.reply(
-            client,
+        // The history is read before anything is promised: an app told of a head it was not
+        // sent the entries up to would skip them for good.
+        let replay = match self.replay(&root, after) {
+            Ok(replay) => replay,
+            Err(error) => return self.refuse_unstored(client, id, &error),
+        };
+        let answer = wire::result(
             id,
             json!(ext::AttachSessionResponse {
                 catch_up,
@@ -1385,23 +1792,33 @@ impl Daemon {
                 open_elsewhere: self.held_elsewhere(&agent, &root),
             }),
         );
-        self.catch_up(client, &root, after);
+        // Attached from here on: what the session says while the replay is sent, such as an
+        // addon's update, reaches this app too, after the replay.
         if let Some(session) = self.sessions.get_mut(&root) {
             session.subscribers.insert(client);
         }
+        self.send_replay(client, true, answer, replay);
     }
 
-    /// Sends an app what it has not seen: the entries after `after`, or with `None` the whole
-    /// session ending in `replay_complete`. Pending requests are always sent (again), because an
-    /// app can only answer a request it received on its current connection.
-    fn catch_up(&mut self, client: u64, root: &str, after: Option<u64>) {
+    /// What an app has not seen: the entries after `after`, or with `None` the whole
+    /// session ending in `replay_complete`. Pending requests are always sent (again), because
+    /// an app can only answer a request it received on its current connection.
+    ///
+    /// # Errors
+    /// When the log cannot be read. Nothing is sent then.
+    fn replay(&self, root: &str, after: Option<u64>) -> Result<Vec<Value>, StoreError> {
+        let entries = self.store.after(root, after.unwrap_or(0))?;
+        Ok(self.replay_of(root, &entries, after))
+    }
+
+    /// See [`Daemon::replay`]. `entries` are the log's entries after `after`.
+    fn replay_of(&self, root: &str, entries: &[LogEntry], after: Option<u64>) -> Vec<Value> {
         let from = after.unwrap_or(0);
-        let entries = self.store.after(root, from).unwrap_or_default();
         let Some(session) = self.sessions.get(root) else {
-            return;
+            return Vec::new();
         };
         let mut messages = Vec::new();
-        for mut entry in condense(&self.rules, &entries) {
+        for mut entry in condense(&self.rules, entries) {
             if let Record::Request {
                 request_id,
                 method,
@@ -1411,7 +1828,7 @@ impl Daemon {
                 && !session.pending.contains_key(request_id.as_str())
             {
                 // Unanswered, but its adapter is gone: nobody can answer it any more.
-                *outcome = Some(wire::cancelled(method));
+                *outcome = Some(wire::cancelled_as_logged(method));
             }
             messages.push(wire::entry(root, &entry));
         }
@@ -1432,9 +1849,7 @@ impl Daemon {
                 .filter(|pending| pending.entry.seq <= from)
                 .map(|pending| wire::entry(root, &pending.entry)),
         );
-        for message in messages {
-            self.send(client, message);
-        }
+        messages
     }
 
     /// ACP's own way to open an existing session, so a plain ACP v2 client can use the daemon.
@@ -1445,7 +1860,10 @@ impl Daemon {
         let Some(root) = self.open(client, id, &session_id, message) else {
             return;
         };
-        let entries = self.store.after(&root, 0).unwrap_or_default();
+        let entries = match self.store.after(&root, 0) {
+            Ok(entries) => entries,
+            Err(error) => return self.refuse_unstored(client, id, &error),
+        };
         let mut result = json!({});
         let mut state = None;
         for entry in entries.iter().filter(|entry| entry.session_id == root) {
@@ -1463,22 +1881,24 @@ impl Daemon {
                 _ => {}
             }
         }
-        if params.get("replayFrom").is_some() {
-            self.catch_up(client, &root, None);
+        let replay = if params.get("replayFrom").is_some() {
+            self.replay_of(&root, &entries, None)
         } else {
-            if let Some(entry) = state {
-                self.send(client, wire::entry(&root, entry));
-            }
             let head = self
                 .sessions
                 .get(&root)
                 .map(|session| session.record.head_seq);
-            self.catch_up(client, &root, head);
-        }
+            let mut current: Vec<Value> = state
+                .map(|entry| wire::entry(&root, entry))
+                .into_iter()
+                .collect();
+            current.extend(self.replay_of(&root, &[], head));
+            current
+        };
         if let Some(session) = self.sessions.get_mut(&root) {
             session.subscribers.insert(client);
         }
-        self.reply(client, id, result);
+        self.send_replay(client, false, wire::result(id, result), replay);
     }
 
     fn new_session(&mut self, client: u64, id: Value, message: &Value) {
@@ -1559,8 +1979,11 @@ impl Daemon {
 
     /// The root session and the agent of a session, whether it is in the log or only in a
     /// harness's list.
-    fn whose(&mut self, session_id: &str) -> Option<(String, String)> {
-        match self.load(session_id) {
+    ///
+    /// # Errors
+    /// When the store cannot be read.
+    fn whose(&mut self, session_id: &str) -> Result<Option<(String, String)>, StoreError> {
+        Ok(match self.load(session_id)? {
             Some(root) => self
                 .sessions
                 .get(&root)
@@ -1569,7 +1992,58 @@ impl Daemon {
                 .harness
                 .get(session_id)
                 .map(|known| (session_id.to_owned(), known.agent.clone())),
+        })
+    }
+
+    /// [`Daemon::whose`] for an app's request: one about a session nobody knows, or whose
+    /// log cannot be read, is refused here.
+    fn whose_for(&mut self, client: u64, id: &Value, session_id: &str) -> Option<(String, String)> {
+        match self.whose(session_id) {
+            Ok(Some(found)) => Some(found),
+            Ok(None) => {
+                let why = "unknown session; list the sessions first";
+                self.refuse(client, id, wire::INVALID_PARAMS, why);
+                None
+            }
+            Err(error) => {
+                self.refuse_unstored(client, id, &error);
+                None
+            }
         }
+    }
+
+    /// The agent a session id belongs to already, if that is another than `agent`. A harness
+    /// names its sessions itself, and the daemon knows a session by that name alone: two
+    /// agents that give out the same id must not end up writing into one log.
+    fn other_owner(&self, session_id: &str, agent: &str) -> Option<String> {
+        if let Some(root) = self.roots.get(session_id) {
+            let owner = &self.sessions.get(root)?.record.agent_id;
+            // Another session's subagent has the id: that is not this agent's to take either.
+            return (owner != agent || root != session_id).then(|| owner.clone());
+        }
+        let stored = self.store.session(session_id).ok().flatten()?;
+        (stored.agent_id != agent).then_some(stored.agent_id)
+    }
+
+    /// Refuses an app's request for a new session whose id another agent's session has,
+    /// before anything is changed. Says whether it did.
+    fn refused_as_taken(&mut self, client: u64, id: &Value, session_id: &str, agent: &str) -> bool {
+        let Some(owner) = self.other_owner(session_id, agent) else {
+            return false;
+        };
+        let why = format!(
+            "the agent gave the session an id that a session of the agent `{owner}` has ({session_id})"
+        );
+        self.refuse(client, id, wire::INTERNAL_ERROR, &why);
+        true
+    }
+
+    /// Whether a session is this agent's to speak for.
+    fn owns(&self, agent_id: &str, session_id: &str) -> bool {
+        self.roots
+            .get(session_id)
+            .and_then(|root| self.sessions.get(root))
+            .is_some_and(|session| session.record.agent_id == agent_id)
     }
 
     /// Refuses a request about a session that another process of the harness has open, and
@@ -1577,8 +2051,11 @@ impl Daemon {
     /// the harness keeps only one of the two branches for later readers. So the daemon does
     /// not become the second one.
     fn refused_as_held(&mut self, client: u64, id: &Value, session_id: &str) -> bool {
+        // A session that cannot be read is refused for that reason by whoever opens it next.
         let Some(held) = self
             .whose(session_id)
+            .ok()
+            .flatten()
             .and_then(|(root, agent)| self.held_elsewhere(&agent, &root))
         else {
             return false;
@@ -1604,16 +2081,9 @@ impl Daemon {
     /// for it, and one that is open elsewhere can still be asked about.
     fn options(&mut self, client: u64, id: Value, message: &Value) {
         let agent = match text(message, "/params/sessionId").map(str::to_owned) {
-            Some(session) => match self.whose(&session) {
+            Some(session) => match self.whose_for(client, &id, &session) {
                 Some((_, agent)) => agent,
-                None => {
-                    return self.refuse(
-                        client,
-                        &id,
-                        wire::INVALID_PARAMS,
-                        "unknown session; list the sessions first",
-                    );
-                }
+                None => return,
             },
             None => {
                 let named = text(message, "/params/_meta/archipel/agentId")
@@ -1651,16 +2121,18 @@ impl Daemon {
         let session = text(message, "/params/sessionId")
             .unwrap_or_default()
             .to_owned();
+        if self.undeleted.contains(&session) {
+            // The harness has deleted it already. Only the daemon's copy is left.
+            return match self.removed(&session) {
+                Ok(()) => self.reply(client, &id, json!({})),
+                Err(error) => self.refuse_unstored(client, &id, &error),
+            };
+        }
         if self.refused_as_held(client, &id, &session) {
             return;
         }
-        let Some((_, agent)) = self.whose(&session) else {
-            return self.refuse(
-                client,
-                &id,
-                wire::INVALID_PARAMS,
-                "unknown session; list the sessions first",
-            );
+        let Some((_, agent)) = self.whose_for(client, &id, &session) else {
+            return;
         };
         match self.ensure_ready(&agent, client, message) {
             Ready::Later => {}
@@ -1678,7 +2150,11 @@ impl Daemon {
     }
 
     /// A session is gone at its harness: drop it here and tell every app.
-    fn removed(&mut self, session_id: &str) {
+    ///
+    /// # Errors
+    /// When the store cannot remove it. No app is told then, since the session is still
+    /// listed.
+    fn removed(&mut self, session_id: &str) -> Result<(), StoreError> {
         self.harness.remove(session_id);
         // Only a whole session has a log of its own; a subagent's is part of its root's.
         if self
@@ -1686,19 +2162,11 @@ impl Daemon {
             .get(session_id)
             .is_some_and(|root| root != session_id)
         {
-            return;
+            return Ok(());
         }
-        self.forget(session_id);
-        let message = wire::notification(
-            ext::NOTIFICATION_SESSIONS_REMOVED,
-            json!(ext::SessionsRemovedNotification {
-                session_id: session_id.to_owned(),
-            }),
-        );
-        let clients: Vec<u64> = self.clients.keys().copied().collect();
-        for client in clients {
-            self.send(client, message.clone());
-        }
+        self.forget(session_id, addon::Removal::Deleted)?;
+        self.tell_removed(session_id);
+        Ok(())
     }
 
     /// Another process of the harness that has the session open, if the agent can tell.
@@ -1726,12 +2194,20 @@ impl Daemon {
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         let source = text(&params, "/sessionId").unwrap_or_default();
         // The session need not be loaded here: the harness copies it from its own transcript.
-        let known = match self.load(source) {
+        let loaded = match self.load(source) {
+            Ok(loaded) => loaded,
+            Err(error) => return self.refuse_unstored(client, &id, &error),
+        };
+        let known = match loaded {
             Some(root) => self.sessions.get(&root).map(|session| {
+                let mut setup = session.record.setup.clone();
+                if let Some(setup) = setup.as_object_mut() {
+                    setup.remove(LOADING);
+                }
                 (
                     session.record.agent_id.clone(),
                     session.record.cwd.clone(),
-                    session.record.setup.clone(),
+                    setup,
                 )
             }),
             None => self
@@ -1796,21 +2272,42 @@ impl Daemon {
 
     /// A notification from an app. One for a live session, such as `session/cancel`, is
     /// passed to its adapter. One under `_x/` is for the addons and goes no further.
+    ///
+    /// One for a session that is on its way to being live follows the requests that wait
+    /// for that: a `session/cancel` sent right after a prompt would otherwise be lost and the
+    /// turn would run. One for a session nothing waits for has nothing to act on.
     fn client_notification(&mut self, client: u64, message: &Value) {
         let method = text(message, "/method").unwrap_or_default().to_owned();
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         let agent_id = if method.starts_with("_x/") {
             self.agent_for(&params)
         } else {
-            let live = text(&params, "/sessionId")
-                .and_then(|id| self.roots.get(id))
-                .and_then(|root| self.sessions.get(root))
-                .filter(|session| session.live)
-                .map(|session| session.record.agent_id.clone());
-            match live {
-                Some(agent) => agent,
-                None => return,
+            let named = text(&params, "/sessionId");
+            let root = named.and_then(|id| self.roots.get(id)).cloned();
+            let Some(session) = root.and_then(|root| self.sessions.get_mut(&root)) else {
+                return;
+            };
+            let agent = session.record.agent_id.clone();
+            if !session.live {
+                if !session.queued.is_empty() {
+                    // Being woken or adopted: behind the requests that wait for it.
+                    session.queued.push((client, message.clone()));
+                } else if let Some(adapter) = self
+                    .agents
+                    .get_mut(&agent)
+                    .and_then(|agent| agent.running.as_mut())
+                    && adapter.initialized.is_none()
+                    && adapter
+                        .waiting
+                        .iter()
+                        .any(|(_, waiting)| text(waiting, "/params/sessionId") == named)
+                {
+                    // Its adapter is starting: behind the requests that wait for that.
+                    adapter.waiting.push((client, message.clone()));
+                }
+                return;
             }
+            agent
         };
         self.ids += 1;
         let notification = OneWay {
@@ -1822,14 +2319,35 @@ impl Daemon {
         self.pass(&agent_id, 0, notification);
     }
 
-    fn to_adapter(&self, agent_id: &str, message: Value) {
-        if let Some(adapter) = self
-            .agents
+    /// Hands an adapter a message it does not answer: a notification, or the answer to a
+    /// request of its own. Says whether the adapter's queue took it.
+    fn offer(&self, agent_id: &str, message: Value) -> bool {
+        self.agents
             .get(agent_id)
             .and_then(|agent| agent.running.as_ref())
-        {
-            let _ = adapter.tx.try_send(message);
+            .is_some_and(|adapter| adapter.tx.try_send(message).is_ok())
+    }
+
+    /// Gives up on an adapter that does not take what it is sent, as [`Daemon::dispatch`]
+    /// does for a request: whatever waits on it fails, and its turns end as interrupted.
+    fn give_up(&mut self, agent_id: &str) {
+        let running = self
+            .agents
+            .get(agent_id)
+            .and_then(|agent| agent.running.as_ref());
+        if let Some(generation) = running.map(|adapter| adapter.generation) {
+            self.agent_stopped(agent_id, generation, "the agent stopped responding");
         }
+    }
+
+    /// [`Daemon::offer`], giving up on an adapter that does not take the message. A message
+    /// that is dropped without a word would leave a turn waiting for good.
+    fn tell_adapter(&mut self, agent_id: &str, message: Value) -> bool {
+        let taken = self.offer(agent_id, message);
+        if !taken {
+            self.give_up(agent_id);
+        }
+        taken
     }
 
     /// The agent an addon talks to while it looks at a message that belongs to no adapter:
@@ -1892,9 +2410,16 @@ impl Daemon {
                     return self.reply(call.client, &call.id, result);
                 }
                 Some(addon::Verdict::Refuse { code, message }) => {
-                    let data = json!({"addon": self.addon_id(index)});
-                    let refusal = wire::error_with(&call.id, code, &message, data);
-                    return self.send(call.client, refusal);
+                    let refusal = self.refusal(index, code, message, None);
+                    return self.send(call.client, wire::relay(&call.id, &refusal.to_json()));
+                }
+                Some(addon::Verdict::RefuseWith {
+                    code,
+                    message,
+                    data,
+                }) => {
+                    let refusal = self.refusal(index, code, message, Some(data));
+                    return self.send(call.client, wire::relay(&call.id, &refusal.to_json()));
                 }
             }
         }
@@ -2067,13 +2592,20 @@ impl Daemon {
 
     // ---- sessions and the log --------------------------------------------------------------
 
-    /// Finds the root session of `session_id`, reading it from the store if it is not in memory.
-    fn load(&mut self, session_id: &str) -> Option<String> {
+    /// Finds the root session of `session_id`, reading it from the store if it is not in
+    /// memory. `None` when there is no such session.
+    ///
+    /// # Errors
+    /// When the store cannot be read. A session whose log cannot be read is not loaded: its
+    /// open requests and its subagents would be missed.
+    fn load(&mut self, session_id: &str) -> Result<Option<String>, StoreError> {
         if let Some(root) = self.roots.get(session_id) {
-            return Some(root.clone());
+            return Ok(Some(root.clone()));
         }
-        let record = self.store.session(session_id).ok()??;
-        let entries = self.store.after(session_id, 0).unwrap_or_default();
+        let Some(record) = self.store.session(session_id)? else {
+            return Ok(None);
+        };
+        let entries = self.store.after(session_id, 0)?;
         self.roots
             .insert(session_id.to_owned(), session_id.to_owned());
         let mut unanswered: IndexMap<String, LogEntry> = IndexMap::new();
@@ -2099,6 +2631,7 @@ impl Daemon {
                 live: false,
                 resuming: false,
                 adopting: false,
+                forked: false,
                 queued: Vec::new(),
                 subscribers: BTreeSet::new(),
                 pending: IndexMap::new(),
@@ -2108,28 +2641,40 @@ impl Daemon {
         // Whatever was in flight when the previous daemon stopped is over.
         for request in unanswered.values() {
             if let Record::Request { method, .. } = &request.record {
-                let outcome = wire::cancelled(method);
+                let outcome = wire::cancelled_as_logged(method);
                 self.resolve(session_id, request, outcome, Some("daemon".to_owned()));
             }
         }
         self.end_turn(session_id, "the daemon was restarted");
-        Some(session_id.to_owned())
+        Ok(Some(session_id.to_owned()))
     }
 
     /// Closes the turns that were under way when the last daemon stopped, at start rather
     /// than when somebody opens the session: until then the list would show a session as
     /// running, or as waiting for an answer nobody can give any more.
+    ///
+    /// A session whose history was still being loaded from its harness is dropped: its log
+    /// holds only a part, and would be taken for the whole. The harness still has it, so it
+    /// is listed as the harness's and loaded afresh when an app opens it.
     fn close_interrupted(&mut self) {
-        let unfinished: Vec<String> = self
-            .store
-            .sessions()
-            .unwrap_or_default()
+        let records = self.store.sessions().unwrap_or_default();
+        let (half_loaded, records): (Vec<SessionRecord>, Vec<SessionRecord>) = records
+            .into_iter()
+            .partition(|record| record.setup.get(LOADING).is_some());
+        for record in half_loaded {
+            if let Err(error) = self.forget(&record.session_id, addon::Removal::Forgotten) {
+                eprintln!("archipel: {error}");
+            }
+        }
+        let unfinished: Vec<String> = records
             .into_iter()
             .filter(|record| record.state.as_deref().is_some_and(|state| state != "idle"))
             .map(|record| record.session_id)
             .collect();
         for session in unfinished {
-            self.load(&session);
+            if let Err(error) = self.load(&session) {
+                eprintln!("archipel: session {session} could not be read: {error}");
+            }
         }
     }
 
@@ -2175,8 +2720,11 @@ impl Daemon {
         let mut summary_changed = false;
         if session_id == root
             && let Record::Update { update } = &entry.record
+            && text(update, "/sessionUpdate").is_some_and(|kind| self.summary_kinds.contains(kind))
         {
-            // Keep the title and turn state for the session list. The rules say where they are.
+            // Keep the title and turn state for the session list. The rules say where they
+            // are, and which kinds of update carry them: the others, which is nearly all of
+            // a stream, are not looked into.
             let mut scratch = SessionState::default();
             if scratch.apply_update(&self.rules, update).is_ok() {
                 let title = scratch
@@ -2208,7 +2756,13 @@ impl Daemon {
         let message = wire::entry(root, &entry);
         let subscribers: Vec<u64> = session.subscribers.iter().copied().collect();
         for client in subscribers {
-            self.send(client, message.clone());
+            match &mut self.replaying {
+                // This app is in the middle of a replay: the entry comes after it.
+                Some(replaying) if replaying.client == client => {
+                    replaying.later.push(message.clone());
+                }
+                _ => self.send(client, message.clone()),
+            }
         }
         if summary_changed {
             self.announce(root);
@@ -2253,11 +2807,11 @@ impl Daemon {
             } = &pending.entry.record
             {
                 self.requests.remove(request_id);
-                let outcome = wire::cancelled(method);
+                let outcome = wire::cancelled_as_logged(method);
                 self.resolve(root, &pending.entry, outcome, Some("daemon".to_owned()));
             }
             // An addon that asked is told; an adapter that asked is gone.
-            let outcome = cancelled(&pending.ask.method);
+            let outcome = wire::cancelled(&pending.ask.method);
             self.deliver(&agent_id, &pending.ask.asker, &outcome);
         }
         if was_busy {
@@ -2314,23 +2868,49 @@ impl Daemon {
     /// Makes sure an agent's adapter is started and has answered `initialize`. If it has not
     /// yet, the app's request is put aside and handled again once it has.
     fn ensure_ready(&mut self, agent_id: &str, client: u64, message: &Value) -> Ready {
+        match self.start(agent_id) {
+            Started::Ready => Ready::Yes,
+            Started::No(why) => Ready::No(why),
+            Started::Starting => {
+                let waiting = self
+                    .agents
+                    .get_mut(agent_id)
+                    .and_then(|agent| agent.running.as_mut())
+                    .map(|adapter| &mut adapter.waiting);
+                match waiting {
+                    Some(waiting) if waiting.len() < MAX_WAITING => {
+                        waiting.push((client, message.clone()));
+                        Ready::Later
+                    }
+                    _ => Ready::No(
+                        "the agent is still starting, and too many requests wait for it".to_owned(),
+                    ),
+                }
+            }
+        }
+    }
+
+    /// Starts an agent's adapter unless it runs, and says how far it is.
+    fn start(&mut self, agent_id: &str) -> Started {
         if !self.agents.contains_key(agent_id) {
-            return Ready::No(format!("agent `{agent_id}` is not configured"));
+            return Started::No(format!("agent `{agent_id}` is not configured"));
         }
         if self.agents[agent_id].running.is_none()
             && let Err(why) = self.launch(agent_id)
         {
-            return Ready::No(why);
+            return Started::No(why);
         }
-        let Some(adapter) = self.agents[agent_id].running.as_mut() else {
-            return Ready::No("the agent did not start".to_owned());
-        };
-        if adapter.initialized.is_some() {
-            Ready::Yes
-        } else {
-            adapter.waiting.push((client, message.clone()));
-            Ready::Later
+        match &self.agents[agent_id].running {
+            Some(adapter) if adapter.initialized.is_some() => Started::Ready,
+            Some(_) => Started::Starting,
+            None => Started::No("the agent did not start".to_owned()),
         }
+    }
+
+    fn is_running(&self, agent_id: &str) -> bool {
+        self.agents
+            .get(agent_id)
+            .is_some_and(|agent| agent.running.is_some())
     }
 
     fn launch(&mut self, agent_id: &str) -> Result<(), String> {
@@ -2366,6 +2946,17 @@ impl Daemon {
                 })
                 .await;
         });
+        // An adapter that starts and then says nothing would keep everything that needs it
+        // waiting. It gets this long to answer `initialize`.
+        let (events, name, limit) = (self.events.clone(), agent_id.to_owned(), self.start_timeout);
+        tokio::spawn(async move {
+            tokio::time::sleep(limit).await;
+            let overdue = Event::StartOverdue {
+                agent: name,
+                generation,
+            };
+            let _ = events.send(overdue).await;
+        });
         agent.last_error = None;
         agent.missing = false;
         agent.running = Some(Adapter {
@@ -2376,6 +2967,7 @@ impl Daemon {
             next_id: 0,
             calls: HashMap::new(),
             waiting: Vec::new(),
+            listing: Vec::new(),
             early: Vec::new(),
             auth: None,
         });
@@ -2392,9 +2984,10 @@ impl Daemon {
     /// The agent as an addon sees it.
     fn agent_view<'a>(agents: &'a IndexMap<String, Agent>, agent_id: &'a str) -> addon::Agent<'a> {
         let agent = agents.get(agent_id);
-        let info = agent
-            .and_then(|agent| agent.running.as_ref())
-            .and_then(|adapter| adapter.initialized.as_ref());
+        let info = agent.and_then(|agent| match &agent.running {
+            Some(adapter) => adapter.initialized.as_ref(),
+            None => agent.stopping.as_ref(),
+        });
         addon::Agent {
             id: agent_id,
             harness: agent.and_then(|agent| agent.spec.harness.as_deref()),
@@ -2402,6 +2995,28 @@ impl Daemon {
             version: info.and_then(|result| text(result, "/info/version")),
             capabilities: info.and_then(|result| result.get("capabilities")),
             os: std::env::consts::OS,
+        }
+    }
+
+    /// The error an addon refuses with. Its `data` says which addon it was, next to
+    /// whatever the addon put there.
+    fn refusal(
+        &self,
+        index: usize,
+        code: i64,
+        message: String,
+        data: Option<Value>,
+    ) -> addon::Outcome {
+        let mut data = match data {
+            Some(Value::Object(fields)) => Value::Object(fields),
+            Some(other) => json!({ "data": other }),
+            None => json!({}),
+        };
+        data["addon"] = self.addon_id(index).into();
+        addon::Outcome::Error {
+            code,
+            message,
+            data: Some(data),
         }
     }
 
@@ -2479,8 +3094,30 @@ impl Daemon {
     }
 
     /// Carries out one thing the addon `index` asked for while looking at a message of
-    /// `agent_id`. What it sends starts beyond its own layer, in the direction it travels.
+    /// `agent_id`. What it sends an adapter starts beyond its own layer; what it sends the
+    /// apps starts below its own layer on the adapter side, and passes every layer's
+    /// `to_app`, its own too.
+    ///
+    /// This happens before the message the addon was looking at moves on, so it runs inside
+    /// the hook's own call. What it sets off may run hooks that ask for more, and so on:
+    /// addons that answer each other without end would overflow the stack and take the
+    /// daemon down. Past [`MAX_NESTED_EFFECTS`] levels an effect is dropped instead, and
+    /// the daemon says so.
     fn effect(&mut self, index: usize, agent_id: &str, effect: addon::Effect) {
+        if self.nesting >= MAX_NESTED_EFFECTS {
+            eprintln!(
+                "archipel: dropped what addon {} asked for ({}): addons set each other off {MAX_NESTED_EFFECTS} levels deep",
+                self.addon_id(index),
+                effect_name(&effect),
+            );
+            return;
+        }
+        self.nesting += 1;
+        self.carry_out(index, agent_id, effect);
+        self.nesting -= 1;
+    }
+
+    fn carry_out(&mut self, index: usize, agent_id: &str, effect: addon::Effect) {
         self.ids += 1;
         let number = self.ids;
         match effect {
@@ -2571,12 +3208,13 @@ impl Daemon {
                         Release::Outcome(addon::Outcome::Result(result))
                     }
                     addon::Verdict::Refuse { code, message } => {
-                        Release::Outcome(addon::Outcome::Error {
-                            code,
-                            message,
-                            data: Some(json!({"addon": self.addon_id(index)})),
-                        })
+                        Release::Outcome(self.refusal(index, code, message, None))
                     }
+                    addon::Verdict::RefuseWith {
+                        code,
+                        message,
+                        data,
+                    } => Release::Outcome(self.refusal(index, code, message, Some(data))),
                 };
                 self.release(index, id, how);
             }
@@ -2608,7 +3246,7 @@ impl Daemon {
             .get_mut(&root)
             .and_then(|session| session.pending.shift_remove(&request_id));
         if let Some(pending) = pending {
-            let outcome = wire::cancelled(&pending.ask.method);
+            let outcome = wire::cancelled_as_logged(&pending.ask.method);
             let by = format!("addon {}", self.addon_id(index));
             self.resolve(&root, &pending.entry, outcome, Some(by));
         }
@@ -2765,11 +3403,15 @@ impl Daemon {
                     return self.settle(agent_id, index, sent, addon::Outcome::Result(result));
                 }
                 Some(addon::Verdict::Refuse { code, message }) => {
-                    let outcome = addon::Outcome::Error {
-                        code,
-                        message,
-                        data: Some(json!({"addon": self.addon_id(index)})),
-                    };
+                    let outcome = self.refusal(index, code, message, None);
+                    return self.settle(agent_id, index, sent, outcome);
+                }
+                Some(addon::Verdict::RefuseWith {
+                    code,
+                    message,
+                    data,
+                }) => {
+                    let outcome = self.refusal(index, code, message, Some(data));
                     return self.settle(agent_id, index, sent, outcome);
                 }
             }
@@ -2827,7 +3469,11 @@ impl Daemon {
             .get(agent_id)
             .and_then(|agent| agent.running.as_ref())
             .map_or(0, |adapter| adapter.generation);
+        let made = matches!(sent.call, Call::New { .. } | Call::Fork { .. });
         self.agent_answered(agent_id, generation, sent.call, &outcome.to_json());
+        if made {
+            self.drop_early_updates(agent_id);
+        }
     }
 
     /// A request cannot be answered by its adapter: tell whoever waits.
@@ -2845,7 +3491,7 @@ impl Daemon {
                     let adopting = std::mem::take(&mut session.adopting);
                     let queued = std::mem::take(&mut session.queued);
                     if adopting {
-                        self.forget(&root);
+                        self.load_failed(&root);
                     }
                     for (client, message) in queued {
                         if let Some(id) = message.get("id") {
@@ -2926,7 +3572,7 @@ impl Daemon {
             // One under `_x/` was for the addons.
             (What::Notification(method), _) => {
                 if !method.starts_with("_x/") {
-                    self.to_adapter(agent_id, wire::notification(&method, message.body));
+                    self.tell_adapter(agent_id, wire::notification(&method, message.body));
                 }
             }
             (What::Update(session_id), _) => {
@@ -2997,19 +3643,34 @@ impl Daemon {
                     return self.hold(index, agent_id, ask.request, HeldWhat::Ask(ask.into()));
                 }
                 Some(addon::Verdict::Answer(result)) => addon::Outcome::Result(result),
-                Some(addon::Verdict::Refuse { code, message }) => addon::Outcome::Error {
+                Some(addon::Verdict::Refuse { code, message }) => {
+                    self.refusal(index, code, message, None)
+                }
+                Some(addon::Verdict::RefuseWith {
                     code,
                     message,
-                    data: Some(json!({"addon": self.addon_id(index)})),
-                },
+                    data,
+                }) => self.refusal(index, code, message, Some(data)),
             };
             return self.answered_by(agent_id, index, ask, outcome);
         }
         let Some(entry) = self.log_ask(&ask) else {
-            let outcome = addon::Outcome::Error {
-                code: wire::METHOD_NOT_FOUND,
-                message: "the request names no session the daemon knows".to_owned(),
-                data: None,
+            let known =
+                text(&ask.params, "/sessionId").is_some_and(|id| self.roots.contains_key(id));
+            let outcome = if known {
+                // The session is there; its log is not. A request that is not in the log
+                // is shown to nobody, so nobody could answer it.
+                addon::Outcome::Error {
+                    code: ext::ERROR_STORAGE,
+                    message: "the session log cannot be written, so the request cannot be put to the user".to_owned(),
+                    data: None,
+                }
+            } else {
+                addon::Outcome::Error {
+                    code: wire::METHOD_NOT_FOUND,
+                    message: "the request names no session the daemon knows".to_owned(),
+                    data: None,
+                }
             };
             return self.deliver(agent_id, &ask.asker, &outcome);
         };
@@ -3079,18 +3740,24 @@ impl Daemon {
             }
         }
         let answer = answered.outcome.to_json();
-        if let Asker::Adapter(id) = &answered.ask.asker {
-            self.to_adapter(agent_id, wire::relay(id, &answer));
-        }
+        let taken = match &answered.ask.asker {
+            Asker::Adapter(id) => self.offer(agent_id, wire::relay(id, &answer)),
+            Asker::Addon { .. } => true,
+        };
         if let Some(entry) = &answered.entry
             && let Some(root) = self.roots.get(&entry.session_id).cloned()
         {
-            let outcome = answer
-                .get("result")
-                .or_else(|| answer.get("error"))
-                .cloned()
-                .unwrap_or(Value::Null);
-            self.resolve(&root, entry, outcome, answered.by);
+            if taken {
+                let outcome = wire::as_logged(&answered.outcome);
+                self.resolve(&root, entry, outcome, answered.by);
+            } else {
+                // The adapter did not get the answer, so the log does not say it was given.
+                let outcome = wire::cancelled_as_logged(&answered.ask.method);
+                self.resolve(&root, entry, outcome, Some("daemon".to_owned()));
+            }
+        }
+        if !taken {
+            self.give_up(agent_id);
         }
         if let Asker::Addon { .. } = answered.ask.asker {
             self.deliver(agent_id, &answered.ask.asker, &answered.outcome);
@@ -3101,7 +3768,7 @@ impl Daemon {
     fn deliver(&mut self, agent_id: &str, asker: &Asker, outcome: &addon::Outcome) {
         match *asker {
             Asker::Adapter(ref id) => {
-                self.to_adapter(agent_id, wire::relay(id, &outcome.to_json()));
+                self.tell_adapter(agent_id, wire::relay(id, &outcome.to_json()));
             }
             Asker::Addon { addon, id } => {
                 self.hook(addon, agent_id, false, |addon, cx, _| {
@@ -3130,6 +3797,15 @@ impl Daemon {
             }
             (Some("session/update"), None) => self.agent_update(agent_id, params),
             (Some(method), Some(id)) => {
+                let session = text(&params, "/sessionId");
+                if session.is_some_and(|session| {
+                    self.roots.contains_key(session) && !self.owns(agent_id, session)
+                }) {
+                    let why = "the request names a session of another agent";
+                    let refusal = wire::error(id, wire::INVALID_PARAMS, why);
+                    self.tell_adapter(agent_id, refusal);
+                    return;
+                }
                 self.ids += 1;
                 let ask = Ask {
                     asker: Asker::Adapter(id.clone()),
@@ -3169,7 +3845,12 @@ impl Daemon {
                     return;
                 };
                 adapter.initialized = Some(result.clone());
-                for (client, message) in std::mem::take(&mut adapter.waiting) {
+                let listing = std::mem::take(&mut adapter.listing);
+                let waiting = std::mem::take(&mut adapter.waiting);
+                for job in listing {
+                    self.ask_for_sessions(job, agent_id, None);
+                }
+                for (client, message) in waiting {
                     self.handle(client, message);
                 }
             }
@@ -3185,6 +3866,11 @@ impl Daemon {
                 else {
                     return self.send(client, wire::relay(&id, response));
                 };
+                if self.refused_as_taken(client, &id, &session_id, &agent) {
+                    return;
+                }
+                let mut setup = setup;
+                setup[LOADING] = true.into();
                 let at = now();
                 let record = SessionRecord {
                     session_id: session_id.clone(),
@@ -3211,6 +3897,7 @@ impl Daemon {
                         live: false,
                         resuming: true,
                         adopting: true,
+                        forked: true,
                         queued: Vec::new(),
                         subscribers: BTreeSet::from([client]),
                         pending: IndexMap::new(),
@@ -3218,6 +3905,7 @@ impl Daemon {
                     },
                 );
                 self.send(client, wire::relay(&id, response));
+                self.early_updates(agent_id, &session_id);
                 let call = Call::Resume { root: session_id };
                 self.call(&agent, call, "session/resume", params);
             }
@@ -3232,6 +3920,9 @@ impl Daemon {
                 let Some(session_id) = session_id else {
                     return self.send(client, wire::relay(&id, response));
                 };
+                if self.refused_as_taken(client, &id, &session_id, &agent) {
+                    return;
+                }
                 let at = now();
                 let record = SessionRecord {
                     session_id: session_id.clone(),
@@ -3256,6 +3947,7 @@ impl Daemon {
                         live: true,
                         resuming: false,
                         adopting: false,
+                        forked: false,
                         queued: Vec::new(),
                         subscribers: BTreeSet::from([client]),
                         pending: IndexMap::new(),
@@ -3265,14 +3957,7 @@ impl Daemon {
                 self.send(client, wire::relay(&id, response));
                 self.announce(&session_id);
                 self.log_setup(&session_id, &response["result"]);
-                let early = self.agents[agent_id]
-                    .running
-                    .as_mut()
-                    .map(|adapter| std::mem::take(&mut adapter.early))
-                    .unwrap_or_default();
-                for params in early {
-                    self.agent_update(agent_id, params);
-                }
+                self.early_updates(agent_id, &session_id);
             }
             Call::Resume { root } => {
                 let Some(session) = self.sessions.get_mut(&root) else {
@@ -3283,6 +3968,13 @@ impl Daemon {
                 let queued = std::mem::take(&mut session.queued);
                 if let Some(result) = response.get("result") {
                     session.live = true;
+                    if adopting && let Some(setup) = session.record.setup.as_object_mut() {
+                        // The history is all there: the log can be taken for the session.
+                        setup.remove(LOADING);
+                        if let Err(error) = self.store.put_session(&session.record) {
+                            eprintln!("archipel: {error}");
+                        }
+                    }
                     self.log_setup(&root, result);
                     self.announce(&root);
                     for (client, message) in queued {
@@ -3291,7 +3983,7 @@ impl Daemon {
                 } else {
                     if adopting {
                         // Nothing usable was loaded: do not keep a half-empty log.
-                        self.forget(&root);
+                        self.load_failed(&root);
                     }
                     for (client, message) in queued {
                         if let Some(id) = message.get("id") {
@@ -3305,8 +3997,20 @@ impl Daemon {
                 id,
                 session,
             } => {
-                if response.get("error").is_none() {
-                    self.removed(&session);
+                if response.get("error").is_none()
+                    && let Err(error) = self.removed(&session)
+                {
+                    // The harness has deleted it and the daemon's copy is still there. Saying
+                    // "deleted" would be untrue: the session is in the next list. The app is
+                    // told, and deleting it again removes the copy.
+                    self.undeleted.insert(session.clone());
+                    if let Some(kept) = self.sessions.get_mut(&session) {
+                        kept.live = false;
+                    }
+                    let why = format!(
+                        "the agent deleted the session, but the daemon's copy of it could not be removed; delete it again to remove the copy: {error}"
+                    );
+                    return self.refuse(client, &id, ext::ERROR_STORAGE, &why);
                 }
                 self.send(client, wire::relay(&id, response));
             }
@@ -3320,22 +4024,76 @@ impl Daemon {
         }
     }
 
+    /// Whether the adapter has been asked for a new session and the daemon does not know
+    /// its id yet. Until it does, the adapter's updates for it are kept.
+    fn makes_a_session(&self, agent_id: &str) -> bool {
+        let makes = |call: &Call| matches!(call, Call::New { .. } | Call::Fork { .. });
+        let asked = self
+            .agents
+            .get(agent_id)
+            .and_then(|agent| agent.running.as_ref())
+            .is_some_and(|adapter| adapter.calls.values().any(|sent| makes(&sent.call)));
+        // Or it has answered, and an addon holds the answer.
+        asked
+            || self.held.values().any(|held| {
+                held.agent == agent_id
+                    && matches!(&held.what, HeldWhat::Response(sent, _) if makes(&sent.call))
+            })
+    }
+
+    /// Takes in the updates that arrived for a session before the daemon knew of it.
+    fn early_updates(&mut self, agent_id: &str, session_id: &str) {
+        let Some(adapter) = self
+            .agents
+            .get_mut(agent_id)
+            .and_then(|agent| agent.running.as_mut())
+        else {
+            return;
+        };
+        let (early, rest): (Vec<Value>, Vec<Value>) = std::mem::take(&mut adapter.early)
+            .into_iter()
+            .partition(|params| text(params, "/sessionId") == Some(session_id));
+        adapter.early = rest;
+        for params in early {
+            self.agent_update(agent_id, params);
+        }
+    }
+
+    /// Drops the early updates nobody will claim: no session is being made any more.
+    fn drop_early_updates(&mut self, agent_id: &str) {
+        if !self.makes_a_session(agent_id)
+            && let Some(adapter) = self
+                .agents
+                .get_mut(agent_id)
+                .and_then(|agent| agent.running.as_mut())
+        {
+            adapter.early.clear();
+        }
+    }
+
     fn agent_update(&mut self, agent_id: &str, params: Value) {
         let (Some(session_id), Some(update)) = (text(&params, "/sessionId"), params.get("update"))
         else {
             return;
         };
         let Some(root) = self.roots.get(session_id).cloned() else {
-            // The session's `session/new` has not been answered yet.
-            if let Some(adapter) = self.agents[agent_id].running.as_mut()
+            // The session's `session/new` or `session/fork` has not been answered yet. An
+            // update for an unknown session while no session is being made is not kept: it
+            // would end up, much later, in whatever session came to have that id.
+            if self.makes_a_session(agent_id)
+                && let Some(adapter) = self.agents[agent_id].running.as_mut()
                 && adapter.early.len() < MAX_EARLY_UPDATES
             {
                 adapter.early.push(params);
             }
             return;
         };
+        if !self.owns(agent_id, session_id) {
+            return; // Another agent's session: not this adapter's to add to.
+        }
         if let Some(child) = subagent_session(update) {
-            self.roots.insert(child.to_owned(), root.clone());
+            // A child that is a session of its own, or another session's, stays that.
+            self.roots.entry(child.to_owned()).or_insert(root.clone());
         }
         if text(update, "/sessionUpdate") == Some("replay_complete") {
             return; // The end of the harness's own replay, while adopting. Not content.
@@ -3365,6 +4123,7 @@ impl Daemon {
         };
         agent.last_error = Some(why.to_owned());
         agent.missing = false;
+        agent.stopping.clone_from(&adapter.initialized);
         // What addons held for this adapter ends with it. A call of an addon's own method
         // belongs to no adapter and stays.
         let held: Vec<u64> = self
@@ -3383,7 +4142,7 @@ impl Daemon {
                     unanswered.push(*sent);
                 }
                 Some(HeldWhat::Ask(ask)) => {
-                    self.deliver(agent_id, &ask.asker, &cancelled(&ask.method));
+                    self.deliver(agent_id, &ask.asker, &wire::cancelled(&ask.method));
                 }
                 Some(HeldWhat::Answer(answered)) => {
                     let method = &answered.ask.method;
@@ -3391,15 +4150,19 @@ impl Daemon {
                         && let Some(root) = self.roots.get(&entry.session_id).cloned()
                     {
                         let by = Some("daemon".to_owned());
-                        self.resolve(&root, entry, wire::cancelled(method), by);
+                        self.resolve(&root, entry, wire::cancelled_as_logged(method), by);
                     }
-                    self.deliver(agent_id, &answered.ask.asker, &cancelled(method));
+                    self.deliver(agent_id, &answered.ask.asker, &wire::cancelled(method));
                 }
                 _ => {}
             }
         }
         for sent in unanswered {
             self.fail(agent_id, sent.call, why);
+        }
+        // A list that waited for this agent goes on without it.
+        for job in adapter.listing {
+            self.sessions_listed(job, agent_id, &Value::Null);
         }
         for (client, message) in adapter.waiting {
             let Some(id) = message.get("id") else {
@@ -3430,6 +4193,9 @@ impl Daemon {
                 addon.stopped(cx, &agent, why);
             });
         }
+        if let Some(agent) = self.agents.get_mut(agent_id) {
+            agent.stopping = None;
+        }
     }
 }
 
@@ -3442,15 +4208,6 @@ impl Release {
             Self::Outcome(outcome) => outcome,
             Self::Discard => dropped,
         }
-    }
-}
-
-/// What whoever asked the user is told when the request can no longer be answered.
-fn cancelled(method: &str) -> addon::Outcome {
-    let outcome = wire::cancelled(method);
-    match method {
-        "session/request_permission" | "elicitation/create" => addon::Outcome::Result(outcome),
-        _ => addon::Outcome::of(&json!({ "error": outcome })),
     }
 }
 
@@ -3470,9 +4227,112 @@ fn resume_params(record: &SessionRecord, replay: bool) -> Value {
     params
 }
 
+fn effect_name(effect: &addon::Effect) -> &'static str {
+    match effect {
+        addon::Effect::Call { .. } => "call",
+        addon::Effect::Notify { .. } => "notify",
+        addon::Effect::Append { .. } => "append",
+        addon::Effect::Announce { .. } => "announce",
+        addon::Effect::Ask { .. } => "ask",
+        addon::Effect::AppCall { .. } => "app_call",
+        addon::Effect::Tell { .. } => "tell",
+        addon::Effect::Wake { .. } => "wake",
+        addon::Effect::Release { .. } | addon::Effect::ReleaseWith { .. } => "release",
+        addon::Effect::Discard { .. } => "discard",
+        addon::Effect::Withdraw { .. } => "withdraw",
+    }
+}
+
+/// An RFC 3339 time as milliseconds since the Unix epoch, whatever its offset and however
+/// many digits its seconds have. `None` for anything else.
+fn instant(time: &str) -> Option<i64> {
+    let bytes = time.as_bytes();
+    let shaped = bytes.len() >= 19
+        && bytes[..19].is_ascii()
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && matches!(bytes[10], b'T' | b't' | b' ')
+        && bytes[13] == b':'
+        && bytes[16] == b':';
+    if !shaped {
+        return None;
+    }
+    let number = |from: usize, to: usize| time.get(from..to)?.parse::<u32>().ok().map(i64::from);
+    let (year, month, day) = (number(0, 4)?, number(5, 7)?, number(8, 10)?);
+    let (hour, minute, second) = (number(11, 13)?, number(14, 16)?, number(17, 19)?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let mut rest = &time[19..];
+    let mut millis = 0;
+    if let Some(fraction) = rest.strip_prefix('.') {
+        let digits = fraction.bytes().take_while(u8::is_ascii_digit).count();
+        millis = format!("{:0<3}", fraction.get(..digits.min(3))?)
+            .parse::<i64>()
+            .ok()?;
+        rest = &fraction[digits..];
+    }
+    let offset = match rest {
+        "" | "Z" | "z" => 0,
+        _ => {
+            let sign = match rest.as_bytes()[0] {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return None,
+            };
+            let hours = rest.get(1..3)?.parse::<i64>().ok()?;
+            let minutes = rest.get(4..6)?.parse::<i64>().ok()?;
+            if rest.len() != 6 || rest.as_bytes()[3] != b':' {
+                return None;
+            }
+            sign * (hours * 60 + minutes)
+        }
+    };
+    // Days since the epoch of a date in the Gregorian calendar.
+    let year = if month <= 2 { year - 1 } else { year };
+    let (era, of_era) = (year.div_euclid(400), year.rem_euclid(400));
+    let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let days = era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468;
+    let seconds = days * 86_400 + hour * 3600 + minute * 60 + second - offset * 60;
+    Some(seconds * 1000 + millis)
+}
+
 /// The child session id that a `subagent_update` announces.
 fn subagent_session(update: &Value) -> Option<&str> {
     (text(update, "/sessionUpdate") == Some("subagent_update"))
         .then(|| text(update, "/sessionId"))
         .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::instant;
+
+    #[test]
+    fn a_time_is_read_whatever_its_offset_and_precision() {
+        assert_eq!(instant("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(instant("2026-11-28T10:20:30.123Z"), Some(1_795_861_230_123));
+        // The same moment, written five ways.
+        for same in [
+            "2026-11-28T10:20:30Z",
+            "2026-11-28T10:20:30.000000Z",
+            "2026-11-28T12:20:30+02:00",
+            "2026-11-28T04:50:30.0-05:30",
+            "2026-11-28 10:20:30",
+        ] {
+            assert_eq!(instant(same), Some(1_795_861_230_000), "{same}");
+        }
+        assert_eq!(instant("2024-02-29T00:00:00Z"), Some(1_709_164_800_000));
+        assert_eq!(instant("2026-11-28T10:20:30.5Z"), Some(1_795_861_230_500));
+        for not_a_time in [
+            "",
+            "yesterday",
+            "2026-11-28",
+            "2026-13-01T00:00:00Z",
+            "2026-11-28T10:20:30+2",
+            "2026-11-28T10:20:30é",
+        ] {
+            assert_eq!(instant(not_a_time), None, "{not_a_time}");
+        }
+    }
 }
