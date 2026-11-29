@@ -410,7 +410,7 @@
     "CatchUp": {
       "oneOf": [
         {
-          "description": "The updates after `afterSeq` follow. The client keeps its state.",
+          "description": "The entries after `afterSeq` follow, the last of them with the number `headSeq`. The\nclient keeps its state.",
           "type": "string",
           "const": "delta"
         },

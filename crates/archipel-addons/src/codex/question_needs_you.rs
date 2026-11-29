@@ -13,7 +13,8 @@
 use super::{is_codex, state_of};
 use crate::by_session::BySession;
 use archipel_addon_api::{
-    Addon, Agent, AgentRequest, Answer, Cx, Flow, Info, Keep, Kind, Origin, Update, Verdict,
+    Addon, Agent, AgentRequest, Answer, Cx, Flow, Info, Keep, Kind, Origin, RemovedSession, Update,
+    Verdict,
 };
 use serde_json::{Value, json};
 
@@ -133,13 +134,21 @@ impl Addon for QuestionNeedsYou {
     fn stopped(&mut self, _cx: &mut Cx<'_>, agent: &Agent<'_>, _why: &str) {
         self.turns.stopped(agent);
     }
+
+    /// The daemon no longer has the session: nothing is kept of it, nor of its subagents'
+    /// sessions, whose ids could otherwise be taken for those of sessions to come.
+    fn session_removed(&mut self, _cx: &mut Cx<'_>, session: &RemovedSession<'_>) {
+        for id in crate::by_session::ids_of(session) {
+            self.forget(id);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::tests::{codex, other_codex, update};
     use super::*;
-    use crate::testing::{NoLog, frames, update_of};
+    use crate::testing::{NoLog, frames, removed, update_of};
     use archipel_addon_api::{Effect, Outcome};
 
     fn running(background: Value) -> Value {
@@ -370,10 +379,14 @@ mod tests {
         let mut cx = Cx::new(&NoLog, 1);
         addon.update(&mut cx, &mut update(1, "s", &mut running(json!([]))));
         ask(&mut addon, &mut cx, 5, &mut question("s", "async"));
-        addon.forget("s");
+        // A subagent's session has a turn of its own, which goes with the session.
+        addon.update(&mut cx, &mut update(2, "child", &mut running(json!([]))));
+        let subagents = ["child".to_owned()];
+        addon.session_removed(&mut cx, &removed(codex(), "s", &subagents));
         answered(&mut addon, &mut cx, 5);
         assert_eq!(cx.effects().len(), 1);
         assert!(addon.turns.get("s").is_none());
+        assert!(addon.turns.get("child").is_none());
     }
 
     #[test]

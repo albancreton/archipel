@@ -14,7 +14,8 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DAEMON = ROOT / "crates/archipel-server/src/daemon.rs"
-TESTS = "cargo test -q -p archipel-server --test addons --test app_side 2>&1 | tail -40"
+# `removed` has the tests of what an addon is told when a session goes.
+TESTS = "cargo test -q -p archipel-server --test addons --test app_side --test removed 2>&1 | tail -40"
 
 # (the rule that is broken, the text in the daemon, what it becomes)
 MUTATIONS = [
@@ -32,6 +33,8 @@ MUTATIONS = [
  ("an addon takes back another addon's question", "            Asker::Addon { addon, id: asked } => addon == index && asked == id,", "            Asker::Addon { id: asked, .. } => asked == id,"),
  ("a taken-back question is not recorded as cancelled", "            self.resolve(&root, &pending.entry, outcome, Some(by));", "            let _ = (outcome, by, &pending.entry);"),
  ("a subagent an addon announces is not a session", "                    if let Some(child) = subagent_session(&update) {\n                        self.roots.insert(child.to_owned(), root.clone());\n                    }\n                    self.log(&root, &session_id, Record::Update { update });", "                    self.log(&root, &session_id, Record::Update { update });"),
+ ("an addon that knows its agent by the adapter's name is not told that the adapter stopped", "        agent.stopping.clone_from(&adapter.initialized);\n", ""),
+ ("session_removed hook not called", "                addon.session_removed(cx, &removed);", ""),
  ("app_call passes the app-side hooks", "                self.handle(client, wire::request(id, &method, params));", "                self.client_message(client, wire::request(id, &method, params));"),
 ]
 

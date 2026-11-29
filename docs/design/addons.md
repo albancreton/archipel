@@ -142,7 +142,7 @@ Three things are outside it:
 
 ### How it is tested
 
-`crates/archipel-server/tests/addons.rs` (the adapter side) and `tests/app_side.rs` (the app side) have one test per capability and are the reference for exact behaviour. The adapter in them is scripted by the test, so each check reads what the adapter and the app actually received.
+`crates/archipel-server/tests/addons.rs` (the adapter side), `tests/app_side.rs` (the app side) and `tests/removed.rs` (a session that goes) have one test per capability and are the reference for exact behaviour. The adapter in them is scripted by the test, so each check reads what the adapter and the app actually received. `crates/archipel-addons/tests/lifecycle.rs` runs the shipped addons in a daemon through an adapter that stops and a session that is deleted: an addon's own tests call its hooks, and these check that the daemon does.
 
 Two scripts say whether those tests are enough:
 

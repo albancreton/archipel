@@ -46,6 +46,8 @@ The daemon writes the rule into the stored update (`_meta.archipel.state`). Ever
 
 Because the rule travels with the update, there is no registry of extension schemas to keep in step between extension, daemon and clients.
 
+Only a kind that starts with `x.` may carry its own rule. The reducers (Rust, TypeScript, Swift) ignore `_meta.archipel.state` on any other kind, which is then kept as a kind they do not know. Without that, an update named `toolCall` or `request` with a rule of its own could remove a tool call or plant a request among ACP's own items. The daemon already gives an extension only kinds under its `x.<namespace>.`; the reducers hold the line themselves, for an adapter or an addon that would send such an update. (Added 2026-11-29, after the review of the crates.)
+
 A UI that has no component for `x.demo.checkpoint` skips the item or shows a generic fallback (the text rendering prints the kind and the JSON). An update without a rule is kept as an event and not placed among the items.
 
 ## The toy extension

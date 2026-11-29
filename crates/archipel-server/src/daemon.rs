@@ -51,9 +51,9 @@ use crate::wire;
 use archipel_addon_api as addon;
 use archipel_agents::{AgentSpec, initialize_params};
 use archipel_core::{
-    log::{LogEntry, Record, condense},
+    log::{LogEntry, Record, condense, condense_delta},
     state::SessionState,
-    store::{SessionRecord, Store, StoreError, rfc3339},
+    store::{Mark, SessionRecord, Store, StoreError, SummaryChange, rfc3339},
 };
 use archipel_schema::{
     ext::{self, Scope},
@@ -78,10 +78,6 @@ use tokio::sync::mpsc;
 /// still being answered.
 const MAX_EARLY_UPDATES: usize = 1000;
 
-/// Set in a session's stored setup while its history is being loaded from the harness. A
-/// session that still has it when a daemon starts was left half loaded by the one before.
-const LOADING: &str = "archipelLoading";
-
 /// How deep what addons ask for may nest: an addon's hook asks for something, carrying that
 /// out runs a hook that asks for something, and so on. The addons the library ships stay
 /// under a handful. Each level is a few calls deep on the stack: measured in a debug build,
@@ -94,6 +90,11 @@ const MAX_WAITING: usize = 1024;
 /// How long an app may take to make room for the next message of a replay before the daemon
 /// gives up on it.
 const REPLAY_STALL: Duration = Duration::from_secs(60);
+
+/// How long the daemon waits, once an adapter's link has closed, for the launcher to say
+/// why. A program's output closes a moment before the program is seen to have ended and
+/// its last words are read.
+const LAST_WORDS: Duration = Duration::from_secs(1);
 
 pub(crate) enum Event {
     ClientOpened {
@@ -116,6 +117,8 @@ pub(crate) enum Event {
     AgentClosed {
         agent: String,
         generation: u64,
+        /// Why, when the launcher can say: how the program ended and its last words.
+        why: Option<String>,
     },
     /// An adapter has had its time to answer `initialize`.
     StartOverdue {
@@ -450,10 +453,10 @@ impl Logs<'_> {
 
 impl addon::Sessions for Logs<'_> {
     fn last_update(&self, session_id: &str, kind: &str) -> Option<Value> {
-        self.own_updates(session_id)
-            .into_iter()
-            .rev()
-            .find(|update| text(update, "/sessionUpdate") == Some(kind))
+        let root = self.roots.get(session_id)?;
+        // The store knows where it is: the log is not read for it.
+        let entry = self.store.last_update(root, session_id, kind).ok()??;
+        entry.update().cloned()
     }
 
     fn updates(&self, session_id: &str) -> Vec<Value> {
@@ -748,8 +751,13 @@ impl Daemon {
                     generation,
                     message,
                 } => self.agent_message(&agent, generation, message),
-                Event::AgentClosed { agent, generation } => {
-                    self.agent_stopped(&agent, generation, "the agent process stopped");
+                Event::AgentClosed {
+                    agent,
+                    generation,
+                    why,
+                } => {
+                    let why = why.as_deref().unwrap_or("the agent process stopped");
+                    self.agent_stopped(&agent, generation, why);
                 }
                 // Whoever asked waits for this task to end, which is when the store is closed.
                 Event::Shutdown => return,
@@ -1561,12 +1569,12 @@ impl Daemon {
                     cwd: known.cwd,
                     title: known.title,
                     state: None,
-                    setup: json!({ LOADING: true }),
+                    setup: json!({}),
                     head_seq: 0,
                     created_at: at,
                     updated_at: at,
                 };
-                if let Err(error) = self.store.put_session(&record) {
+                if let Err(error) = self.store_loading(&record) {
                     self.refuse_unstored(client, id, &error);
                     return None;
                 }
@@ -1595,6 +1603,18 @@ impl Daemon {
             }
         }
         None
+    }
+
+    /// Stores a session whose history is about to be loaded from its harness. It is marked
+    /// first: a session is never in the store half loaded and unmarked, whenever the daemon
+    /// stops. A mark left without its session is cleared when the next daemon starts.
+    ///
+    /// # Errors
+    /// When the store cannot be written.
+    fn store_loading(&mut self, record: &SessionRecord) -> Result<(), StoreError> {
+        self.store
+            .set_mark(&record.session_id, Mark::Loading, true)?;
+        self.store.put_session(record)
     }
 
     /// Forgets a session entirely: store and memory. Whoever waited on it is told, and so
@@ -1732,10 +1752,17 @@ impl Daemon {
             return;
         };
         let limit = now().saturating_sub(retention);
-        let old: Vec<String> = self
-            .store
-            .sessions()
-            .unwrap_or_default()
+        // Sessions that cannot be listed are not pruned this time; the next hour tries again.
+        let records = match self.store.sessions() {
+            Ok(records) => records,
+            Err(error) => {
+                eprintln!(
+                    "archipel: no session was pruned, the sessions could not be read: {error}"
+                );
+                return;
+            }
+        };
+        let old: Vec<String> = records
             .into_iter()
             .filter(|record| record.updated_at < limit)
             .map(|record| record.session_id)
@@ -1804,6 +1831,9 @@ impl Daemon {
     /// session ending in `replay_complete`. Pending requests are always sent (again), because
     /// an app can only answer a request it received on its current connection.
     ///
+    /// The entries after a position end with the number of the log's last entry, which is
+    /// the head the app is told and waits for: nothing else marks their end.
+    ///
     /// # Errors
     /// When the log cannot be read. Nothing is sent then.
     fn replay(&self, root: &str, after: Option<u64>) -> Result<Vec<Value>, StoreError> {
@@ -1817,8 +1847,12 @@ impl Daemon {
         let Some(session) = self.sessions.get(root) else {
             return Vec::new();
         };
+        let condensed = match after {
+            Some(_) => condense_delta(&self.rules, entries),
+            None => condense(&self.rules, entries),
+        };
         let mut messages = Vec::new();
-        for mut entry in condense(&self.rules, entries) {
+        for mut entry in condensed {
             if let Record::Request {
                 request_id,
                 method,
@@ -2200,14 +2234,10 @@ impl Daemon {
         };
         let known = match loaded {
             Some(root) => self.sessions.get(&root).map(|session| {
-                let mut setup = session.record.setup.clone();
-                if let Some(setup) = setup.as_object_mut() {
-                    setup.remove(LOADING);
-                }
                 (
                     session.record.agent_id.clone(),
                     session.record.cwd.clone(),
-                    setup,
+                    session.record.setup.clone(),
                 )
             }),
             None => self
@@ -2656,16 +2686,49 @@ impl Daemon {
     /// A session whose history was still being loaded from its harness is dropped: its log
     /// holds only a part, and would be taken for the whole. The harness still has it, so it
     /// is listed as the harness's and loaded afresh when an app opens it.
+    ///
+    /// A session its harness has deleted, whose copy the last daemon could not remove, is
+    /// removed now. If that fails again, a `session/delete` still removes it without asking
+    /// the harness.
+    ///
+    /// None of this stops the daemon from starting. What cannot be done is said, and is done
+    /// when the session is next opened or deleted.
     fn close_interrupted(&mut self) {
-        let records = self.store.sessions().unwrap_or_default();
-        let (half_loaded, records): (Vec<SessionRecord>, Vec<SessionRecord>) = records
-            .into_iter()
-            .partition(|record| record.setup.get(LOADING).is_some());
-        for record in half_loaded {
-            if let Err(error) = self.forget(&record.session_id, addon::Removal::Forgotten) {
-                eprintln!("archipel: {error}");
+        let marked = |store: &dyn Store, mark: Mark| {
+            store.marked(mark).unwrap_or_else(|error| {
+                eprintln!(
+                    "archipel: could not read which sessions are marked as {}: {error}",
+                    mark.name()
+                );
+                Vec::new()
+            })
+        };
+        for session in marked(self.store.as_ref(), Mark::Loading) {
+            if let Err(error) = self.forget(&session, addon::Removal::Forgotten) {
+                eprintln!(
+                    "archipel: the half-loaded session {session} could not be removed: {error}"
+                );
             }
         }
+        for session in marked(self.store.as_ref(), Mark::Deleted) {
+            if let Err(error) = self.forget(&session, addon::Removal::Deleted) {
+                eprintln!(
+                    "archipel: session {session}, deleted at its agent, could not be removed; deleting it again will: {error}"
+                );
+                self.undeleted.insert(session);
+            }
+        }
+        // One session whose record cannot be read makes the whole list unreadable. Its
+        // turns then stay listed as running until the session is opened, which closes them.
+        let records = match self.store.sessions() {
+            Ok(records) => records,
+            Err(error) => {
+                eprintln!(
+                    "archipel: the sessions could not be read at start, so a turn the last daemon left under way stays listed as running until its session is opened: {error}"
+                );
+                return;
+            }
+        };
         let unfinished: Vec<String> = records
             .into_iter()
             .filter(|record| record.state.as_deref().is_some_and(|state| state != "idle"))
@@ -2678,10 +2741,43 @@ impl Daemon {
         }
     }
 
-    /// Numbers a record, stores it, and sends it to every attached app.
+    /// What an entry of a session's own changes in the title and turn state the session is
+    /// listed with. The rules say where those are, and which kinds of update carry them: the
+    /// others, which is nearly all of a stream, are not looked into.
+    fn summary_change(&self, root: &str, session_id: &str, record: &Record) -> SummaryChange {
+        let mut change = SummaryChange::default();
+        let Some(session) = self.sessions.get(root) else {
+            return change;
+        };
+        if session_id == root
+            && let Record::Update { update } = record
+            && text(update, "/sessionUpdate").is_some_and(|kind| self.summary_kinds.contains(kind))
+        {
+            let mut scratch = SessionState::default();
+            if scratch.apply_update(&self.rules, update).is_ok() {
+                let said = |target: &str, field: &str| {
+                    let value = scratch.values.get(target)?;
+                    text(value, field).map(str::to_owned)
+                };
+                change.title = said("sessionInfo", "/title")
+                    .filter(|new| session.record.title.as_ref() != Some(new));
+                change.state = said("state", "/state")
+                    .filter(|new| session.record.state.as_ref() != Some(new));
+            }
+        }
+        change
+    }
+
+    /// Numbers a record, stores it, and sends it to every attached app. What the record
+    /// changes in the session's title or turn state is stored in the same step, so the log
+    /// and the session list never disagree, whenever the daemon stops.
     fn log(&mut self, root: &str, session_id: &str, record: Record) -> Option<LogEntry> {
         let at = now();
-        let seq = match self.store.append(root, session_id, &record, at) {
+        let change = self.summary_change(root, session_id, &record);
+        let stored = self
+            .store
+            .append_with_summary(root, session_id, &record, at, &change);
+        let seq = match stored {
             Ok(seq) => seq,
             Err(error) => {
                 eprintln!("archipel: dropped an event of session {root}: {error}");
@@ -2717,41 +2813,12 @@ impl Daemon {
         session.unstored = false;
         session.record.head_seq = seq;
         session.record.updated_at = at;
-        let mut summary_changed = false;
-        if session_id == root
-            && let Record::Update { update } = &entry.record
-            && text(update, "/sessionUpdate").is_some_and(|kind| self.summary_kinds.contains(kind))
-        {
-            // Keep the title and turn state for the session list. The rules say where they
-            // are, and which kinds of update carry them: the others, which is nearly all of
-            // a stream, are not looked into.
-            let mut scratch = SessionState::default();
-            if scratch.apply_update(&self.rules, update).is_ok() {
-                let title = scratch
-                    .values
-                    .get("sessionInfo")
-                    .and_then(|info| text(info, "/title"));
-                let state = scratch
-                    .values
-                    .get("state")
-                    .and_then(|state| text(state, "/state"));
-                let mut changed = false;
-                for (new, current) in [
-                    (title, &mut session.record.title),
-                    (state, &mut session.record.state),
-                ] {
-                    if new.is_some() && new != current.as_deref() {
-                        *current = new.map(str::to_owned);
-                        changed = true;
-                    }
-                }
-                if changed {
-                    if let Err(error) = self.store.put_session(&session.record) {
-                        eprintln!("archipel: {error}");
-                    }
-                    summary_changed = true;
-                }
-            }
+        let summary_changed = !change.is_empty();
+        if change.title.is_some() {
+            session.record.title = change.title;
+        }
+        if change.state.is_some() {
+            session.record.state = change.state;
         }
         let message = wire::entry(root, &entry);
         let subscribers: Vec<u64> = session.subscribers.iter().copied().collect();
@@ -2928,6 +2995,13 @@ impl Daemon {
         let generation = self.generations;
         let Link { tx, mut rx } = running.link;
         let (events, name) = (self.events.clone(), agent_id.to_owned());
+        // An adapter that is a program can say why it stopped, which is what a user needs
+        // to read when it stops as it starts: a missing login, a model it does not know.
+        let last_words = running
+            .guard
+            .as_ref()
+            .and_then(|guard| guard.downcast_ref::<archipel_agents::Lifeline>())
+            .map(archipel_agents::Lifeline::ended);
         tokio::spawn(async move {
             while let Some(message) = rx.recv().await {
                 let event = Event::FromAgent {
@@ -2939,12 +3013,16 @@ impl Daemon {
                     return;
                 }
             }
-            let _ = events
-                .send(Event::AgentClosed {
-                    agent: name,
-                    generation,
-                })
-                .await;
+            let why = match last_words {
+                Some(said) => tokio::time::timeout(LAST_WORDS, said).await.ok().flatten(),
+                None => None,
+            };
+            let closed = Event::AgentClosed {
+                agent: name,
+                generation,
+                why,
+            };
+            let _ = events.send(closed).await;
         });
         // An adapter that starts and then says nothing would keep everything that needs it
         // waiting. It gets this long to answer `initialize`.
@@ -3694,6 +3772,7 @@ impl Daemon {
             method: ask.method.clone(),
             params: ask.params.clone(),
             outcome: None,
+            resolved_by: None,
         };
         self.log(&root, &session_id, record)
     }
@@ -3869,8 +3948,6 @@ impl Daemon {
                 if self.refused_as_taken(client, &id, &session_id, &agent) {
                     return;
                 }
-                let mut setup = setup;
-                setup[LOADING] = true.into();
                 let at = now();
                 let record = SessionRecord {
                     session_id: session_id.clone(),
@@ -3883,7 +3960,7 @@ impl Daemon {
                     created_at: at,
                     updated_at: at,
                 };
-                if let Err(error) = self.store.put_session(&record) {
+                if let Err(error) = self.store_loading(&record) {
                     return self.refuse_unstored(client, &id, &error);
                 }
                 // The copy comes with its history, which the adapter has not sent. Ask for it
@@ -3968,12 +4045,11 @@ impl Daemon {
                 let queued = std::mem::take(&mut session.queued);
                 if let Some(result) = response.get("result") {
                     session.live = true;
-                    if adopting && let Some(setup) = session.record.setup.as_object_mut() {
-                        // The history is all there: the log can be taken for the session.
-                        setup.remove(LOADING);
-                        if let Err(error) = self.store.put_session(&session.record) {
-                            eprintln!("archipel: {error}");
-                        }
+                    // The history is all there: the log can be taken for the session. If
+                    // that cannot be written down, the next daemon loads it once more.
+                    if adopting && let Err(error) = self.store.set_mark(&root, Mark::Loading, false)
+                    {
+                        eprintln!("archipel: session {root} stays marked as being loaded: {error}");
                     }
                     self.log_setup(&root, result);
                     self.announce(&root);
@@ -4002,7 +4078,13 @@ impl Daemon {
                 {
                     // The harness has deleted it and the daemon's copy is still there. Saying
                     // "deleted" would be untrue: the session is in the next list. The app is
-                    // told, and deleting it again removes the copy.
+                    // told, and deleting it again removes the copy. The store is asked to
+                    // remember that, so that a daemon started later finishes the removal.
+                    if let Err(error) = self.store.set_mark(&session, Mark::Deleted, true) {
+                        eprintln!(
+                            "archipel: session {session} is deleted at its agent, which is remembered only until the daemon stops: {error}"
+                        );
+                    }
                     self.undeleted.insert(session.clone());
                     if let Some(kept) = self.sessions.get_mut(&session) {
                         kept.live = false;

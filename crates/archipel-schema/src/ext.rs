@@ -314,7 +314,8 @@ pub struct AttachSessionResponse {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CatchUp {
-    /// The updates after `afterSeq` follow. The client keeps its state.
+    /// The entries after `afterSeq` follow, the last of them with the number `headSeq`. The
+    /// client keeps its state.
     Delta,
     /// A condensed replay of the whole session follows, ending with `replay_complete`.
     /// The client discards its state for this session first.

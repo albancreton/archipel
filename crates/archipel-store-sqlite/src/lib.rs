@@ -6,7 +6,7 @@
 
 use archipel_core::{
     log::{LogEntry, Record},
-    store::{SessionRecord, Store, StoreError, SummaryChange},
+    store::{Mark, SessionRecord, Store, StoreError, SummaryChange},
 };
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use std::{path::Path, time::Duration};
@@ -14,7 +14,7 @@ use std::{path::Path, time::Duration};
 /// Version of the tables, kept in SQLite's `user_version`.
 ///
 /// - 2 added `sessions.setup`.
-/// - 3 added `last_updates`.
+/// - 3 added `last_updates` and `marks`.
 const SCHEMA_VERSION: i64 = 3;
 
 /// How long a statement waits for another process that holds the file (a backup, a second
@@ -22,7 +22,9 @@ const SCHEMA_VERSION: i64 = 3;
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The tables as a new file gets them. `last_updates` says where the newest update of each
-/// kind is in a session's log, so that reading one does not mean reading the log.
+/// kind is in a session's log, so that reading one does not mean reading the log. `marks`
+/// holds what the daemon has to know about a session after a restart ([`Mark`]); a mark can
+/// be there before its session is.
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sessions (
     session_id TEXT PRIMARY KEY,
@@ -48,6 +50,11 @@ CREATE TABLE IF NOT EXISTS last_updates (
     kind       TEXT NOT NULL,
     seq        INTEGER NOT NULL,
     PRIMARY KEY (root, session_id, kind)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS marks (
+    session_id TEXT NOT NULL,
+    mark       TEXT NOT NULL,
+    PRIMARY KEY (session_id, mark)
 ) WITHOUT ROWID;
 ";
 
@@ -323,11 +330,36 @@ impl Store for SqliteStore {
         for table in [
             "DELETE FROM entries WHERE root = ?1",
             "DELETE FROM last_updates WHERE root = ?1",
+            "DELETE FROM marks WHERE session_id = ?1",
             "DELETE FROM sessions WHERE session_id = ?1",
         ] {
             tx.execute(table, [session_id]).map_err(failed)?;
         }
         tx.commit().map_err(failed)
+    }
+
+    fn set_mark(&mut self, session_id: &str, mark: Mark, on: bool) -> Result<(), StoreError> {
+        let statement = if on {
+            "INSERT OR IGNORE INTO marks (session_id, mark) VALUES (?1, ?2)"
+        } else {
+            "DELETE FROM marks WHERE session_id = ?1 AND mark = ?2"
+        };
+        self.db
+            .prepare_cached(statement)
+            .and_then(|mut statement| statement.execute(params![session_id, mark.name()]))
+            .map(drop)
+            .map_err(failed)
+    }
+
+    fn marked(&self, mark: Mark) -> Result<Vec<String>, StoreError> {
+        let mut query = self
+            .db
+            .prepare_cached("SELECT session_id FROM marks WHERE mark = ?1 ORDER BY session_id")
+            .map_err(failed)?;
+        query
+            .query_map([mark.name()], |row| row.get(0))
+            .and_then(Iterator::collect)
+            .map_err(failed)
     }
 
     fn append(
@@ -610,6 +642,7 @@ mod tests {
             method: "session/request_permission".into(),
             params: json!({"sessionUpdate": "state_update"}),
             outcome: None,
+            resolved_by: None,
         };
         store.append("a", "a", &request, 8).unwrap();
         assert_eq!(
@@ -713,10 +746,66 @@ mod tests {
     }
 
     #[test]
+    fn marks_survive_reopening_and_go_with_their_session() {
+        let file = TempFile::new("marks");
+        let mut store = SqliteStore::open(&file.0).unwrap();
+        // A session is marked before it is stored.
+        store.set_mark("b", Mark::Loading, true).unwrap();
+        store.set_mark("a", Mark::Loading, true).unwrap();
+        store.set_mark("a", Mark::Loading, true).unwrap();
+        store.set_mark("a", Mark::Deleted, true).unwrap();
+        store.put_session(&record("a", 1)).unwrap();
+        store.append("a", "a", &update("x"), 2).unwrap();
+        drop(store);
+
+        let mut store = SqliteStore::open(&file.0).unwrap();
+        assert_eq!(store.marked(Mark::Loading).unwrap(), ["a", "b"]);
+        assert_eq!(store.marked(Mark::Deleted).unwrap(), ["a"]);
+        store.set_mark("b", Mark::Loading, false).unwrap();
+        store.set_mark("b", Mark::Loading, false).unwrap();
+        assert_eq!(store.marked(Mark::Loading).unwrap(), ["a"]);
+        // The marks say nothing a session's record holds.
+        assert_eq!(
+            store.session("a").unwrap().unwrap().setup,
+            record("a", 1).setup
+        );
+        store.delete_session("a").unwrap();
+        assert!(store.marked(Mark::Loading).unwrap().is_empty());
+        assert!(store.marked(Mark::Deleted).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_file_of_version_2_is_brought_up_to_date() {
+        let file = TempFile::new("upgrade-2");
+        let db = version_1(&file.0);
+        db.execute_batch(
+            "ALTER TABLE sessions ADD COLUMN setup TEXT NOT NULL DEFAULT '{}';
+            UPDATE sessions SET setup = '{\"mcpServers\":[]}';
+            PRAGMA user_version = 2;",
+        )
+        .unwrap();
+        drop(db);
+        let mut store = SqliteStore::open(&file.0).unwrap();
+        let session = store.session("a").unwrap().unwrap();
+        assert_eq!(session.setup, json!({"mcpServers": []}));
+        assert_eq!(session.head_seq, 3);
+        let last = store.last_update("a", "a", "state_update").unwrap();
+        assert_eq!(last.map(|entry| entry.seq), Some(3));
+        store.set_mark("a", Mark::Loading, true).unwrap();
+        assert_eq!(store.marked(Mark::Loading).unwrap(), ["a"]);
+        drop(store);
+        assert_eq!(version(&Connection::open(&file.0).unwrap()).unwrap(), 3);
+    }
+
+    #[test]
     fn a_file_of_an_older_version_is_brought_up_to_date() {
         let file = TempFile::new("upgrade");
         drop(version_1(&file.0));
         let mut store = SqliteStore::open(&file.0).unwrap();
+        // It can hold marks, which the older versions had no table for.
+        store.set_mark("a", Mark::Deleted, true).unwrap();
+        assert_eq!(store.marked(Mark::Deleted).unwrap(), ["a"]);
+        store.set_mark("a", Mark::Deleted, false).unwrap();
         let session = store.session("a").unwrap().unwrap();
         assert_eq!(session.title.as_deref(), Some("Old"));
         assert_eq!(session.setup, json!({}));

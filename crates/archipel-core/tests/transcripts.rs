@@ -3,7 +3,7 @@
 //! Set `UPDATE_VECTORS=1` to rewrite the expected renderings in `testdata/vectors`.
 
 use archipel_core::{
-    log::{LogEntry, Record, condense},
+    log::{LogEntry, Record, condense, condense_delta},
     render,
     state::{Direction, SessionState},
     transcript::Transcript,
@@ -113,6 +113,7 @@ fn log_of(transcript: &Transcript) -> Vec<LogEntry> {
                         method: method.to_owned(),
                         params: message["params"].clone(),
                         outcome: None,
+                        resolved_by: None,
                     },
                 ));
             }
@@ -167,6 +168,7 @@ fn reduce_log<'a>(
                 method,
                 params,
                 outcome,
+                ..
             } => {
                 state
                     .apply_request(rules, request_id, method, params)
@@ -305,6 +307,8 @@ fn a_condensed_replay_gives_the_same_state() {
             reduce_log(&rules, condensed.iter()),
             "{name}: condensed replay differs"
         );
+        // No recording ends with an answer. A log that does ends below its head when
+        // condensed: `log.rs` has that case, and the replay's end marker carries the head.
         assert_eq!(
             condensed.last().map(|entry| entry.seq),
             all.last().map(|entry| entry.seq),
@@ -333,11 +337,27 @@ fn catching_up_from_any_point_gives_the_same_state() {
         let all = log_of(&transcript);
         let full = reduce_log(&rules, all.iter());
         // A client that applied the first part, then gets the condensed rest. The cuts fall
-        // in the middle of messages, and between requests and their answers.
-        for cut in [all.len() / 4, all.len() / 2, all.len() * 3 / 4] {
-            let later = condense(&rules, &all[cut..]);
+        // in the middle of messages, between requests and their answers, and right after an
+        // answer and right before one, where the rest begins or ends with it.
+        let mut cuts = vec![all.len() / 4, all.len() / 2, all.len() * 3 / 4];
+        for (at, entry) in all.iter().enumerate() {
+            if matches!(entry.record, Record::Resolved { .. }) {
+                cuts.extend([at, at + 1]);
+            }
+        }
+        for cut in cuts {
+            let later = condense_delta(&rules, &all[cut..]);
             let resumed = reduce_log(&rules, all[..cut].iter().chain(later.iter()));
             assert_eq!(full, resumed, "{name}: catching up from {cut} differs");
+            // The client ends where the log ends, also when the log stops at an answer.
+            for end in [cut + 1, all.len()] {
+                let part = &all[cut..end.min(all.len())];
+                assert_eq!(
+                    condense_delta(&rules, part).last().map(|entry| entry.seq),
+                    part.last().map(|entry| entry.seq),
+                    "{name}: the rest from {cut} to {end} ends below its last entry"
+                );
+            }
         }
     }
 }

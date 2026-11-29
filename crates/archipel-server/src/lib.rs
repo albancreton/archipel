@@ -120,7 +120,7 @@ impl Builder {
         self
     }
 
-    /// Adds several addons, such as `archipel_addons::recommended()`.
+    /// Adds several addons, such as `archipel_addons::all()`.
     #[must_use]
     pub fn addons(mut self, addons: impl IntoIterator<Item = Box<dyn Addon>>) -> Self {
         self.addons.extend(addons);
@@ -239,9 +239,11 @@ impl Handle {
     }
 
     /// Stops the daemon. Returns once its task has ended and its store is closed, so the
-    /// same log can be opened again right after. The adapters' processes have been told to
-    /// stop by then (killed); they are not waited for. On a daemon that has ended already
-    /// this returns at once.
+    /// same log can be opened again right after. The adapters' processes have been asked to
+    /// end by then and are killed a moment later if they have not; they are not waited for.
+    /// A program that exits right after this takes that moment from them: it waits for
+    /// `archipel_agents::processes_ended()` first, as `archipeld` does. On a daemon that has
+    /// ended already this returns at once.
     pub async fn shutdown(&self) {
         let _ = self.events.send(daemon::Event::Shutdown).await;
         self.ended().await;

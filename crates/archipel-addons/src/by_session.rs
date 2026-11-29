@@ -1,6 +1,6 @@
 //! What an addon that follows sessions keeps about them.
 
-use archipel_addon_api::Agent;
+use archipel_addon_api::{Agent, RemovedSession};
 use std::collections::HashMap;
 
 /// One value per session, each with the agent the session belongs to.
@@ -10,6 +10,12 @@ use std::collections::HashMap;
 /// with it, and a daemon may have several agents of one harness.
 pub(crate) struct BySession<T> {
     sessions: HashMap<String, (String, T)>,
+}
+
+/// The ids under which something may be kept for a session the daemon dropped: its own, and
+/// those of its subagents' sessions, which were in its log and went with it.
+pub(crate) fn ids_of<'a>(removed: &RemovedSession<'a>) -> impl Iterator<Item = &'a str> {
+    std::iter::once(removed.session_id).chain(removed.subagents.iter().map(String::as_str))
 }
 
 impl<T> Default for BySession<T> {

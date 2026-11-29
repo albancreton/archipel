@@ -42,11 +42,13 @@ loginctl enable-linger "$USER"           # optional: keep it running when you ar
 ## Things to know
 
 - **After replacing the program, restart the service.** It keeps running the old one until then: `launchctl kickstart -k gui/$(id -u)/dev.archipel.archipeld`, or `systemctl --user restart archipeld`. A restart interrupts running turns; the sessions and their history stay.
-- **The daemon's files** are in `~/.archipel` (`archipeld --help` lists them). Add `--home DIR` to the program arguments for another place.
-- **One daemon per home folder.** An app that starts the daemon itself (`examples/node/daemon.ts`, `examples/swift/Daemon.swift`) first checks whether one answers, and then uses the service.
+- **Going back to an older program may not work.** A newer daemon brings `log.sqlite` up to its own version when it starts, and an older one does not start on a file of a version it does not know. It says so and names the file; moved away, the daemon starts with an empty log, and the sessions the harnesses still have are listed and loaded again when opened.
+- **The daemon's files** are in `~/.archipel` (`archipeld --help` lists them). Add `--home DIR` to the program arguments for another place. Where a service runs without `HOME` set, that is required: the daemon does not start when neither `--home`, `ARCHIPEL_HOME` nor `HOME` says where its folder is.
+- **One daemon per home folder.** A second one started on the same folder does not start: the first holds `daemon.sock.lock` there for as long as it runs. An app that starts the daemon itself (`examples/node/daemon.ts`, `examples/swift/Daemon.swift`) first checks whether one answers, and then uses the service.
+- **A daemon that cannot start or cannot go on ends with a failure, and says why** as the last thing in its log: a `config.json` it cannot mean, with `--ws` a `ws-token` that holds no token, or its own work ending without being asked to (a fault in an addon). The service manager then starts it again, which helps in the last case only.
 - **Remote access** (`--ws ADDR`) is one more argument: see `docs/remote.md`.
 - **systemd stops trying** after five failed starts within ten seconds (its default, not something this unit sets). `systemctl --user reset-failed archipeld` clears that.
-- **The adapters and harnesses stop with the service** on Linux: systemd ends every process the daemon started.
+- **The adapters and harnesses stop with the service.** A daemon that is stopped asks each adapter to end, with everything the adapter started, and kills what is left two seconds later; it exits once they are gone. On Linux systemd also ends every process the daemon started, which covers a daemon that was killed.
 - **Windows** is not covered: the daemon does not run there yet.
 
 How far this was checked:

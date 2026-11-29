@@ -32,7 +32,7 @@ b watch <id> --until-idle
 b show <id>
 ```
 
-With the real Claude adapter: put a `config.json` in the daemon's home (see `archipeld --help`) and run `archipeld` without `--fake`. `archipel --help` lists the client's commands.
+With the real Claude adapter: `npm install -g @agentclientprotocol/claude-agent-acp`, then run `archipeld` without `--fake`. With no `config.json` in its home it starts that adapter from `PATH`; `archipeld --help` describes the file, for other agents and settings. `archipel agents` says whether each agent works, and `archipel --help` lists the client's commands.
 
 ## Decisions so far
 

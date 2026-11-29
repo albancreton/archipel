@@ -11,7 +11,7 @@
 
 use super::{call_of, idle, is_antigravity};
 use crate::by_session::BySession;
-use archipel_addon_api::{Addon, Agent, Cx, Info, Keep, Kind, Update};
+use archipel_addon_api::{Addon, Agent, Cx, Info, Keep, Kind, RemovedSession, Update};
 use serde_json::json;
 
 #[derive(Default)]
@@ -125,13 +125,21 @@ impl Addon for SubagentItem {
             }
         }
     }
+
+    /// The daemon no longer has the session: nothing is kept of it, nor of its subagents'
+    /// sessions, whose ids could otherwise be taken for those of sessions to come.
+    fn session_removed(&mut self, _cx: &mut Cx<'_>, session: &RemovedSession<'_>) {
+        for id in crate::by_session::ids_of(session) {
+            self.forget(id);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::tests::{agy, other_agy, update};
     use super::*;
-    use crate::testing::{NoLog, recorded, update_of};
+    use crate::testing::{NoLog, recorded, removed, update_of};
     use archipel_addon_api::Effect;
     use serde_json::Value;
 
@@ -272,7 +280,12 @@ mod tests {
         let mut addon = SubagentItem::default();
         let mut cx = Cx::new(&NoLog, 1);
         addon.update(&mut cx, &mut update(1, &mut invoke("in_progress")));
-        assert_eq!(addon.forget("s"), ["s.c1"]);
+        let said = cx.effects().len();
+        let subagents = ["s.c1".to_owned()];
+        addon.session_removed(&mut cx, &removed(agy(), "s", &subagents));
+        assert!(addon.running.get("s").is_none());
+        // Nothing is said about a session that is gone.
+        assert_eq!(cx.effects().len(), said);
         let mut cx = Cx::new(&NoLog, 1);
         let mut over = json!({"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn", "background": []});
         addon.update(&mut cx, &mut update(2, &mut over));

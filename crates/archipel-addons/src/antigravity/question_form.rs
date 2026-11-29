@@ -19,8 +19,8 @@
 use super::{call_of, idle, is_antigravity};
 use crate::by_session::BySession;
 use archipel_addon_api::{
-    Addon, Agent, Cx, Flow, Info, Keep, Kind, Notification, Origin, Outcome, Request, Response,
-    Update, Verdict,
+    Addon, Agent, Cx, Flow, Info, Keep, Kind, Notification, Origin, Outcome, RemovedSession,
+    Request, Response, Update, Verdict,
 };
 use serde_json::{Map, Value, json};
 
@@ -274,6 +274,14 @@ impl Addon for QuestionForm {
     fn stopped(&mut self, _cx: &mut Cx<'_>, agent: &Agent<'_>, _why: &str) {
         self.open.stopped(agent);
     }
+
+    /// The daemon no longer has the session: nothing is kept of it, nor of its subagents'
+    /// sessions, whose ids could otherwise be taken for those of sessions to come.
+    fn session_removed(&mut self, _cx: &mut Cx<'_>, session: &RemovedSession<'_>) {
+        for id in crate::by_session::ids_of(session) {
+            self.forget(id);
+        }
+    }
 }
 
 /// The questions of an `ask_question` call. Options have been seen as plain strings.
@@ -370,7 +378,7 @@ fn answer(questions: &[Question], content: &Value) -> Option<String> {
 mod tests {
     use super::super::tests::{agy, other_agy, update};
     use super::*;
-    use crate::testing::{NoLog, recorded, update_of};
+    use crate::testing::{NoLog, recorded, removed, update_of};
     use archipel_addon_api::Effect;
 
     const TURN_END: u64 = 40;
@@ -671,7 +679,9 @@ mod tests {
         let mut addon = QuestionForm::default();
         let mut cx = Cx::new(&NoLog, 1);
         addon.update(&mut cx, &mut update(1, &mut asks("pending")));
-        assert!(addon.forget("s").is_some());
+        assert!(addon.open.get("s").is_some());
+        addon.session_removed(&mut cx, &removed(agy(), "s", &[]));
+        assert!(addon.open.get("s").is_none());
         assert_eq!(
             addon.update(&mut cx, &mut update(2, &mut turn_ends("end_turn"))),
             Keep::Yes

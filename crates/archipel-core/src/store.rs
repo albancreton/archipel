@@ -3,7 +3,10 @@
 use crate::log::{LogEntry, Record};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashMap, fmt};
+use std::{
+    collections::{BTreeSet, HashMap},
+    fmt,
+};
 
 /// What the daemon knows about a session without reading its log.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +60,28 @@ impl SummaryChange {
     }
 }
 
+/// Something the daemon has to know about a session after a restart, which says nothing of
+/// the session itself and so has no place in its [`SessionRecord`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Mark {
+    /// Its history is being loaded from its harness: the log holds a part of it, which must
+    /// not be taken for the whole.
+    Loading,
+    /// Its harness has deleted it, and the copy in this store could not be removed then.
+    Deleted,
+}
+
+impl Mark {
+    /// The name a store may keep the mark under.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Loading => "loading",
+            Self::Deleted => "deleted",
+        }
+    }
+}
+
 /// Sessions and their logs. One log per root session; a subagent's entries are in its parent's log.
 pub trait Store: Send {
     /// Adds a session, or replaces what is known about one: its agent, directory, title,
@@ -80,11 +105,34 @@ pub trait Store: Send {
     /// When the storage fails.
     fn session(&self, session_id: &str) -> Result<Option<SessionRecord>, StoreError>;
 
-    /// Removes a session and its log. Removing an unknown session is not an error.
+    /// Removes a session, its log and its marks. Removing an unknown session is not an error.
+    ///
+    /// # Errors
+    /// When the storage fails. Nothing was removed then.
+    fn delete_session(&mut self, session_id: &str) -> Result<(), StoreError>;
+
+    /// Puts a [`Mark`] on a session (`on`), or takes it off. The session need not exist: the
+    /// daemon marks a session as loading before it stores it, so that a session is never
+    /// stored half loaded and unmarked. A mark that is already as asked is left so.
+    ///
+    /// The stores of this library keep marks as they keep sessions. The default, for a store
+    /// that only has the methods above, keeps none: with such a store a daemon that restarts
+    /// takes a half-loaded session for a whole one, and has forgotten a deletion it could
+    /// not finish.
     ///
     /// # Errors
     /// When the storage fails.
-    fn delete_session(&mut self, session_id: &str) -> Result<(), StoreError>;
+    fn set_mark(&mut self, _session_id: &str, _mark: Mark, _on: bool) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    /// The ids that carry `mark`, in their order.
+    ///
+    /// # Errors
+    /// When the storage fails.
+    fn marked(&self, _mark: Mark) -> Result<Vec<String>, StoreError> {
+        Ok(Vec::new())
+    }
 
     /// Appends to the log of `root` and returns the new entry's sequence number.
     ///
@@ -174,6 +222,7 @@ struct Kept {
 #[derive(Debug, Clone, Default)]
 pub struct MemoryStore {
     sessions: IndexMap<String, Kept>,
+    marks: BTreeSet<(String, Mark)>,
 }
 
 impl Store for MemoryStore {
@@ -221,7 +270,23 @@ impl Store for MemoryStore {
 
     fn delete_session(&mut self, session_id: &str) -> Result<(), StoreError> {
         self.sessions.shift_remove(session_id);
+        self.marks.retain(|(marked, _)| marked != session_id);
         Ok(())
+    }
+
+    fn set_mark(&mut self, session_id: &str, mark: Mark, on: bool) -> Result<(), StoreError> {
+        let key = (session_id.to_owned(), mark);
+        if on {
+            self.marks.insert(key);
+        } else {
+            self.marks.remove(&key);
+        }
+        Ok(())
+    }
+
+    fn marked(&self, mark: Mark) -> Result<Vec<String>, StoreError> {
+        let marked = self.marks.iter().filter(|(_, kept)| *kept == mark);
+        Ok(marked.map(|(session, _)| session.clone()).collect())
     }
 
     fn append(
@@ -424,6 +489,7 @@ mod tests {
                 method: "session/request_permission".into(),
                 params: json!({"sessionUpdate": "state_update"}),
                 outcome: None,
+                resolved_by: None,
             };
             store.append("a", "a", &request, 7).unwrap();
 
@@ -507,6 +573,30 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn marks_are_kept_per_session_and_go_with_it() {
+        let mut store = MemoryStore::default();
+        // A session is marked before it is stored.
+        store.set_mark("b", Mark::Loading, true).unwrap();
+        store.set_mark("a", Mark::Loading, true).unwrap();
+        store.set_mark("a", Mark::Loading, true).unwrap();
+        store.set_mark("a", Mark::Deleted, true).unwrap();
+        store.put_session(&record("a")).unwrap();
+        assert_eq!(store.marked(Mark::Loading).unwrap(), ["a", "b"]);
+        assert_eq!(store.marked(Mark::Deleted).unwrap(), ["a"]);
+        store.set_mark("b", Mark::Loading, false).unwrap();
+        store.set_mark("b", Mark::Loading, false).unwrap();
+        assert_eq!(store.marked(Mark::Loading).unwrap(), ["a"]);
+        store.delete_session("a").unwrap();
+        assert!(store.marked(Mark::Loading).unwrap().is_empty());
+        assert!(store.marked(Mark::Deleted).unwrap().is_empty());
+
+        // A store that has only what it must have keeps none, and says so by having none.
+        let mut plain = Plain::default();
+        plain.set_mark("a", Mark::Loading, true).unwrap();
+        assert!(plain.marked(Mark::Loading).unwrap().is_empty());
     }
 
     #[test]
