@@ -1,0 +1,14 @@
+# handwritten-v2/permission_subjects
+# prompt: Ask for permission in every way ACP allows.
+
+[user] Ask for permission in every way ACP allows.
+[tool execute] touch a.txt
+[approval] touch a.txt -> allow_once (Yes)
+[approval] rm -rf build -> reject_once (No)
+[approval] make -> allow_once (Yes)
+[approval] May I go on? -> allow_once (Yes)
+[approval] May I go on, again? -> cancelled
+[approval] Open the pod bay doors -> reject_once (No)
+[approval] curl example.com -> PENDING
+-- state: requires_action  background=0
+-- pending requests: 1

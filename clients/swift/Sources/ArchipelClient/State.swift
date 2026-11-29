@@ -33,6 +33,17 @@ public struct SessionState: Equatable, Sendable {
     public static let requestTarget = "request"
     /// Fields whose streamed text is base64, as `target.field`.
     static let base64Fields: Set<String> = ["terminal.output.data"]
+    /// The start of every kind that an extension or an addon may add. Only such a kind can
+    /// carry its own state rule: otherwise an update could name an ACP target, such as
+    /// `toolCall` or `request`, and change entries that are not its own.
+    static let ownKindPrefix = "x."
+
+    /// What one rule asks for in one message: the entry and the data, read from the message.
+    private struct Step {
+        var rule: StateRule
+        var id: String?
+        var value: JSON
+    }
 
     /// Entries by target, then by id.
     public var collections: [String: [String: JSON]] = [:]
@@ -49,7 +60,8 @@ public struct SessionState: Equatable, Sendable {
 
     public init() {}
 
-    /// Applies the body of one `session/update` notification.
+    /// Applies the body of one `session/update` notification. When it throws, the state is as
+    /// it was: an update is applied whole or not at all.
     public mutating func applyUpdate(_ update: JSON, rules: RuleSet = .pinned) throws {
         guard let kind = update["sessionUpdate"]?.string else {
             throw ApplyError(description: "update has no `sessionUpdate` field")
@@ -57,7 +69,7 @@ public struct SessionState: Equatable, Sendable {
         guard let known = rules.updates[kind] else {
             // Not an ACP kind. An extension's update can carry its own rule.
             if let own = Self.ownRule(kind: kind, update: update) {
-                try apply(rule: own, kind: kind, body: update)
+                try apply(rules: [own], kind: kind, body: update)
             } else {
                 unknown.append(update)
             }
@@ -67,12 +79,21 @@ public struct SessionState: Equatable, Sendable {
             events.append(update)
             return
         }
-        for rule in session { try apply(rule: rule, kind: kind, body: update) }
+        try apply(rules: session, kind: kind, body: update)
     }
 
-    /// Records a request from the agent and applies its state rules.
+    /// Records a request from the agent and applies its state rules. It never throws; it is
+    /// marked as throwing like the other `apply` functions.
+    ///
+    /// The rules of a request say what it is about: a permission request records the tool
+    /// call it asks for. A request about something else (a command, nothing, a kind this code
+    /// does not know) has no id where the rule looks. The rule then does not apply, and the
+    /// request is recorded all the same: the user must still see it and answer it.
     public mutating func applyRequest(id: String, method: String, params: JSON, rules: RuleSet = .pinned) throws {
-        for rule in rules.requests[method]?.session ?? [] { try apply(rule: rule, kind: method, body: params) }
+        let steps = (rules.requests[method]?.session ?? []).compactMap { rule in
+            (try? Self.plan(rule: rule, kind: method, body: params)) ?? nil
+        }
+        for step in steps { commit(step) }
         let isNew = requests[id] == nil
         requests[id] = Request(method: method, params: params, outcome: nil)
         if isNew { timeline.append(ItemRef(target: Self.requestTarget, id: id)) }
@@ -88,7 +109,7 @@ public struct SessionState: Equatable, Sendable {
 
     /// Applies the state rules of a response, such as the config options in `session/new`.
     public mutating func applyResponse(method: String, result: JSON, rules: RuleSet = .pinned) throws {
-        for rule in rules.responses[method]?.session ?? [] { try apply(rule: rule, kind: method, body: result) }
+        try apply(rules: rules.responses[method]?.session ?? [], kind: method, body: result)
     }
 
     /// The entry a timeline reference points at.
@@ -104,7 +125,16 @@ public struct SessionState: Equatable, Sendable {
         }
     }
 
-    private mutating func apply(rule: StateRule, kind: String, body: JSON) throws {
+    /// Applies every rule of a message, or none of them when one cannot be applied.
+    private mutating func apply(rules: [StateRule], kind: String, body: JSON) throws {
+        let steps = try rules.compactMap { try Self.plan(rule: $0, kind: kind, body: body) }
+        for step in steps { commit(step) }
+    }
+
+    /// Reads from a message what a rule needs, without changing anything. It throws when the
+    /// message lacks an id or a value the rule needs; nil means the rule leaves the state
+    /// alone for this message.
+    private static func plan(rule: StateRule, kind: String, body: JSON) throws -> Step? {
         var id: String?
         if let path = rule.id {
             guard let found = body.at(path)?.idString else {
@@ -112,19 +142,19 @@ public struct SessionState: Equatable, Sendable {
             }
             id = found
         }
-        let value: JSON
-        if let path = rule.value {
-            let found = body.at(path)
-            if found == nil || found == .null {
-                // Optional data that is absent or null leaves the state alone.
-                if rule.action != .append { return }
-                if found == nil { throw ApplyError(description: "`\(kind)` has no value at `\(path)`") }
-            }
-            value = found ?? .null
-        } else {
-            value = Self.withoutKind(body)
+        guard let path = rule.value else { return Step(rule: rule, id: id, value: withoutKind(body)) }
+        guard let found = body.at(path), found != .null else {
+            // Optional data that is absent or null leaves the state alone. A chunk is not
+            // optional: without it there is nothing to append.
+            if rule.action != .append { return nil }
+            throw ApplyError(description: "`\(kind)` has no value at `\(path)`")
         }
+        return Step(rule: rule, id: id, value: found)
+    }
 
+    /// Makes the change a rule was found to ask for. This cannot fail.
+    private mutating func commit(_ step: Step) {
+        let (rule, id, value) = (step.rule, step.id, step.value)
         if rule.action == .remove {
             if let id {
                 collections[rule.target]?.removeValue(forKey: id)
@@ -150,9 +180,14 @@ public struct SessionState: Equatable, Sendable {
 
     /// The state rule an update carries for itself under `_meta.archipel.state`, if any.
     private static func ownRule(kind: String, update: JSON) -> StateRule? {
-        guard let rule = update.at("_meta.archipel.state"), rule.object != nil,
+        guard kind.hasPrefix(ownKindPrefix),
+              let rule = update.at("_meta.archipel.state"), rule.object != nil,
               let action = rule["action"]?.string.flatMap(Action.init(rawValue:))
         else { return nil }
+        // A path that is not text makes the rule unreadable, and the update unknown.
+        for key in ["id", "field", "value"] {
+            if let path = rule[key], path != .null, path.string == nil { return nil }
+        }
         return StateRule(action: action, target: kind, id: rule["id"]?.string, field: rule["field"]?.string, value: rule["value"]?.string)
     }
 
@@ -164,12 +199,14 @@ public struct SessionState: Equatable, Sendable {
     }
 
     private static func change(_ entry: JSON, rule: StateRule, value: JSON) -> JSON {
-        if rule.action == .upsert { return merge(entry, value) }
-        guard let field = rule.field, rule.action != .remove else { return value }
+        guard let field = rule.field else { return rule.action == .upsert ? merge(entry, value) : value }
+        if rule.action == .remove { return value }
         var object: JSON = entry.object == nil ? .object([:]) : entry
         if rule.action == .append {
             let isBase64 = base64Fields.contains("\(rule.target).\(field)")
             object.set(field, to: append(object.at(field) ?? .null, value, isBase64: isBase64))
+        } else if rule.action == .upsert {
+            object.set(field, to: merge(object.at(field) ?? .null, value))
         } else {
             object.set(field, to: value)
         }
@@ -189,12 +226,15 @@ public struct SessionState: Equatable, Sendable {
         return .object(fields)
     }
 
-    /// Appends streamed data to a field: text is concatenated (base64 text is decoded first),
-    /// a content block is added to a list, and two neighbouring text blocks become one.
+    /// Appends streamed data to a field: text is concatenated (base64 text is joined as the
+    /// bytes it stands for), a content block is added to a list, and two neighbouring text
+    /// blocks become one.
     private static func append(_ slot: JSON, _ value: JSON, isBase64: Bool) -> JSON {
         if case .string(let text) = value {
-            if slot.isNull { return value }
-            if case .string(let existing) = slot { return .string(concat(existing, text, isBase64: isBase64)) }
+            if slot.isNull { return isBase64 ? .string(joinBase64("", text)) : value }
+            if case .string(let existing) = slot {
+                return .string(isBase64 ? joinBase64(existing, text) : existing + text)
+            }
         }
         if slot.isNull { return .array([value]) }
         if case .array(var blocks) = slot {
@@ -212,11 +252,26 @@ public struct SessionState: Equatable, Sendable {
         return .array([slot, value])
     }
 
-    private static func concat(_ existing: String, _ text: String, isBase64: Bool) -> String {
-        if isBase64, let left = Data(base64Encoded: existing), let right = Data(base64Encoded: text) {
-            return (left + right).base64EncodedString()
+    /// Adds base64 text to base64 text, so that the result stands for the bytes of both.
+    ///
+    /// Only the last group of four characters of `existing` is decoded again: it alone can
+    /// hold padding.
+    ///
+    /// Text that is not base64 is taken as the output itself, in UTF-8. The field then stays
+    /// valid base64 whatever an adapter sends, and one bad chunk does not hide the rest.
+    private static func joinBase64(_ existing: String, _ text: String) -> String {
+        let added = Data(base64Encoded: text) ?? Data(text.utf8)
+        var head = existing
+        var tail: Data? = Data()
+        if existing.utf8.count % 4 != 0 {
+            tail = nil
+        } else if existing.hasSuffix("=") {
+            tail = Data(base64Encoded: String(existing.suffix(4)))
+            head.removeLast(4)
         }
-        return existing + text
+        // What is there does not end as base64 does: it is plain output too.
+        guard let tail else { return (Data(existing.utf8) + added).base64EncodedString() }
+        return head + (tail + added).base64EncodedString()
     }
 
     /// The state as plain JSON, in the shape of `testdata/states`.
@@ -260,7 +315,8 @@ public struct Conversation: Equatable, Sendable {
     public var sessions: [String: SessionState] = [:]
     /// Session ids in the order they first appeared. The first is the one the user talks to.
     public var order: [String] = []
-    /// Requests this side sent and has no answer to yet.
+    /// Requests this side sent and has no answer to yet. Only those whose answer changes
+    /// state are kept, so that the prompts of a long session do not pile up here.
     private var outgoing: [String: (method: String, sessionId: String?)] = [:]
     /// Requests from the agent, to find their session when the answer goes out.
     private var incoming: [String: String] = [:]
@@ -300,7 +356,7 @@ public struct Conversation: Equatable, Sendable {
             incoming[id] = sessionId
             try self.update(sessionId) { try $0.applyRequest(id: id, method: method, params: params, rules: rules) }
         case (.out, let method?, let id?):
-            outgoing[id] = (method, sessionId)
+            if rules.responses[method] != nil { outgoing[id] = (method, sessionId) }
         case (.out, nil, let id?):
             guard let session = incoming.removeValue(forKey: id) else { return }
             let outcome = message["result"] ?? message["error"] ?? .null

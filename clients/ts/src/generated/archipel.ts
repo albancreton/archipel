@@ -17,6 +17,13 @@ export type Scope = "observe" | "interact" | "extend" | "admin";
  * via the `definition` "CatchUp".
  */
 export type CatchUp = "delta" | "replay";
+/**
+ * What a rule does to its target.
+ *
+ * This interface was referenced by `ArchipelExtensionsToACPV2Draft`'s JSON-Schema
+ * via the `definition` "Action".
+ */
+export type Action = "append" | "upsert" | "replace" | "remove";
 
 /**
  * Root type used only to generate `schema/archipel.schema.json`.
@@ -393,9 +400,10 @@ export interface AppendRequest {
  */
 export interface ItemRule {
   /**
-   * `append`, `upsert`, `replace` or `remove`.
+   * What the update does to the item: `append`, `upsert`, `replace` or `remove`. A request
+   * with any other word is refused.
    */
-  action: string;
+  action: "append" | "upsert" | "replace" | "remove";
   /**
    * Dotted path of the item's id in the update, such as `checkpointId`.
    */

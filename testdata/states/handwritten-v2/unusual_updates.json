@@ -1,0 +1,156 @@
+{
+  "sessions": {
+    "5a1c0000-0000-4000-8000-000000000002": {
+      "collections": {
+        "userMessage": {
+          "u1": {
+            "messageId": "u1",
+            "content": [
+              {
+                "type": "text",
+                "text": "Send updates that are unusual and allowed."
+              }
+            ]
+          }
+        },
+        "terminal": {
+          "term1": {
+            "terminalId": "term1",
+            "output": {
+              "data": "b25lCnR3bywgbm90IGJhc2U2NAp0aHJlZQpmb3Vy"
+            }
+          },
+          "term2": {
+            "terminalId": "term2",
+            "output": {
+              "data": "cGxhaW4gdGhlbiBiYXNlNjQ="
+            }
+          }
+        },
+        "x.demo.note": {
+          "n1": {
+            "noteId": "n1",
+            "title": "Note",
+            "_meta": {
+              "archipel": {
+                "origin": "extension",
+                "state": {
+                  "action": "upsert",
+                  "id": "noteId"
+                }
+              }
+            },
+            "colours": {
+              "ink": "black"
+            }
+          },
+          "n2": {
+            "noteId": "n2",
+            "body": "Hello",
+            "status": "done"
+          }
+        },
+        "toolCall": {
+          "t1": {
+            "toolCallId": "t1",
+            "title": "A tool call",
+            "kind": "other",
+            "status": "completed"
+          }
+        },
+        "agentMessage": {
+          "a1": {
+            "messageId": "a1",
+            "content": [
+              {
+                "type": "text",
+                "text": "Done."
+              }
+            ]
+          }
+        }
+      },
+      "values": {
+        "configOptions": [],
+        "state": {
+          "state": "idle",
+          "stopReason": "end_turn",
+          "background": []
+        }
+      },
+      "timeline": [
+        {
+          "target": "userMessage",
+          "id": "u1"
+        },
+        {
+          "target": "terminal",
+          "id": "term1"
+        },
+        {
+          "target": "terminal",
+          "id": "term2"
+        },
+        {
+          "target": "x.demo.note",
+          "id": "n1"
+        },
+        {
+          "target": "x.demo.note",
+          "id": "n2"
+        },
+        {
+          "target": "toolCall",
+          "id": "t1"
+        },
+        {
+          "target": "agentMessage",
+          "id": "a1"
+        }
+      ],
+      "requests": {},
+      "events": [],
+      "unknown": [
+        {
+          "sessionUpdate": "toolCall",
+          "toolCallId": "t1",
+          "_meta": {
+            "archipel": {
+              "origin": "extension",
+              "state": {
+                "action": "remove",
+                "id": "toolCallId"
+              }
+            }
+          }
+        },
+        {
+          "sessionUpdate": "request",
+          "requestId": "r1",
+          "_meta": {
+            "archipel": {
+              "origin": "extension",
+              "state": {
+                "action": "upsert",
+                "id": "requestId"
+              }
+            }
+          }
+        },
+        {
+          "sessionUpdate": "x.demo.note",
+          "noteId": "n4",
+          "_meta": {
+            "archipel": {
+              "origin": "extension",
+              "state": {
+                "action": "explode",
+                "id": "noteId"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

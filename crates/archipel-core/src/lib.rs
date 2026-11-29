@@ -1,4 +1,4 @@
-//! Items, reducer, session state, sequencing, and the profile and store traits. No IO.
+//! Items, reducer, session state, sequencing, and the store trait. No IO.
 //!
 //! - [`state`]: folds ACP v2 messages into what a client shows, by following the schema's state rules.
 //! - [`log`]: the numbered entries of a session and their condensed replay.

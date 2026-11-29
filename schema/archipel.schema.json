@@ -619,8 +619,8 @@
       "type": "object",
       "properties": {
         "action": {
-          "description": "`append`, `upsert`, `replace` or `remove`.",
-          "type": "string"
+          "description": "What the update does to the item: `append`, `upsert`, `replace` or `remove`. A request\nwith any other word is refused.",
+          "$ref": "#/$defs/Action"
         },
         "id": {
           "description": "Dotted path of the item's id in the update, such as `checkpointId`.",
@@ -646,6 +646,31 @@
       },
       "required": [
         "action"
+      ]
+    },
+    "Action": {
+      "description": "What a rule does to its target.",
+      "oneOf": [
+        {
+          "description": "Add `value` to the end of `field` in the target entry.",
+          "type": "string",
+          "const": "append"
+        },
+        {
+          "description": "Merge the message (or `value`) into the target entry (or into one field of it),\ncreating it if needed. A null field in the new data clears that field.",
+          "type": "string",
+          "const": "upsert"
+        },
+        {
+          "description": "Replace the target (or one entry, or one field of it) with the message (or `value`).",
+          "type": "string",
+          "const": "replace"
+        },
+        {
+          "description": "Delete the target entry.",
+          "type": "string",
+          "const": "remove"
+        }
       ]
     },
     "AppendResponse": {

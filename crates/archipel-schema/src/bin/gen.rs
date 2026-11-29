@@ -9,7 +9,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let acp: serde_json::Value =
         serde_json::from_str(&fs::read_to_string(schema_dir.join("acp-v2.schema.json"))?)?;
-    let rules = RuleSet::extract(&acp, "acp-v2.schema.json (x-state annotations)");
+    let rules = RuleSet::extract(&acp, "acp-v2.schema.json (x-state annotations)")?;
     let rules = serde_json::to_value(&rules)?;
     write(&schema_dir.join("state-rules.json"), &rules)?;
     // The client SDKs carry their own copy, so each package is complete by itself.

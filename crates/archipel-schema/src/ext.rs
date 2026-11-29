@@ -2,6 +2,7 @@
 //!
 //! ACP reserves method names starting with `_` and the `_meta` field for extensions.
 
+use crate::rules::Action;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -16,11 +17,18 @@ pub const METHOD_SESSION_DETACH: &str = "_archipel/session/detach";
 pub const NOTIFICATION_REQUEST_RESOLVED: &str = "_archipel/request/resolved";
 pub const NOTIFICATION_SESSIONS_UPDATED: &str = "_archipel/sessions/updated";
 pub const NOTIFICATION_SESSIONS_REMOVED: &str = "_archipel/sessions/removed";
+pub const NOTIFICATION_SESSION_ERROR: &str = "_archipel/session/error";
 pub const METHOD_EXTENSION_REGISTER: &str = "_archipel/extension/register";
+pub const METHOD_SESSION_APPEND: &str = "_archipel/session/append";
 
 /// Error code: the session is open in another process of the harness, so the daemon will not
 /// act on it. The error's `data` is an [`OpenElsewhere`]. The way to continue is `session/fork`.
 pub const ERROR_OPEN_ELSEWHERE: i64 = -32004;
+
+/// Error code: the daemon could not write to its session log, for example because the disk is
+/// full. A `session/prompt` refused with it was not passed to the agent. The message says what
+/// the storage reported.
+pub const ERROR_STORAGE: i64 = -32005;
 
 /// The `data` of an [`ERROR_OPEN_ELSEWHERE`] error: who has the session open.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -35,13 +43,6 @@ pub struct OpenElsewhere {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client: Option<String>,
 }
-pub const METHOD_SESSION_APPEND: &str = "_archipel/session/append";
-
-/// Error code: the daemon could not write to its session log, for example because the disk is
-/// full. A `session/prompt` refused with it was not passed to the agent. The message says what
-/// the storage reported.
-pub const ERROR_STORAGE: i64 = -32005;
-pub const NOTIFICATION_SESSION_ERROR: &str = "_archipel/session/error";
 
 /// `_archipel/session/error`: something went wrong in a session outside any request, so there
 /// is no response to carry the error. `code` and `message` mean what they mean in a JSON-RPC
@@ -96,8 +97,9 @@ pub struct AppendResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemRule {
-    /// `append`, `upsert`, `replace` or `remove`.
-    pub action: String,
+    /// What the update does to the item: `append`, `upsert`, `replace` or `remove`. A request
+    /// with any other word is refused.
+    pub action: Action,
     /// Dotted path of the item's id in the update, such as `checkpointId`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,

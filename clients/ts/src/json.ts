@@ -45,7 +45,8 @@ const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789
 /** Decodes standard base64. Returns undefined when the text is not base64. */
 export function base64Decode(text: string): Uint8Array | undefined {
   const clean = text.replace(/=+$/, "");
-  if (text.length % 4 !== 0 || /[^A-Za-z0-9+/]/.test(clean)) return undefined;
+  // A group of four holds at least two characters of data, so at most two of padding.
+  if (text.length % 4 !== 0 || text.length - clean.length > 2 || /[^A-Za-z0-9+/]/.test(clean)) return undefined;
   const bytes = new Uint8Array(Math.floor((clean.length * 3) / 4));
   let buffer = 0;
   let bits = 0;

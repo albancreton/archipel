@@ -4,7 +4,7 @@ use crate::{json, state};
 use archipel_schema::rules::{Action, RuleSet, StateRule};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 /// What one log entry holds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -65,18 +65,25 @@ impl LogEntry {
 /// - A request whose answer is in the run carries the answer, and the answer entry is dropped.
 ///
 /// Applying the result gives the same state as applying the input. A merged update keeps the
-/// sequence number of its last part.
+/// sequence number of its last part. A request that carries its answer keeps its own number,
+/// so the number of the answer is not in the result.
+///
+/// The work grows with the size of the input, not with its square: a chunk is added to the
+/// end of the merged update, which is never copied or decoded again.
 #[must_use]
 pub fn condense(rules: &RuleSet, entries: &[LogEntry]) -> Vec<LogEntry> {
     let mut condensed: Vec<LogEntry> = Vec::with_capacity(entries.len());
     let mut requests: HashMap<&str, usize> = HashMap::new();
+    // Whether the last entry already holds merged chunks.
+    let mut merged = false;
     for entry in entries {
         match &entry.record {
             Record::Update { update } => {
                 if let Some(previous) = condensed.last_mut()
                     && let Some(rule) = chunk_rule(rules, update)
-                    && merge_chunk(previous, entry, update, rule)
+                    && merge_chunk(previous, entry, update, &rule, merged)
                 {
+                    merged = true;
                     continue;
                 }
             }
@@ -97,59 +104,87 @@ pub fn condense(rules: &RuleSet, entries: &[LogEntry]) -> Vec<LogEntry> {
             }
         }
         condensed.push(entry.clone());
+        merged = false;
     }
     condensed
 }
 
-/// The rule of an update that only appends to one item.
-fn chunk_rule<'a>(rules: &'a RuleSet, update: &Value) -> Option<&'a StateRule> {
+/// The rule of an update that only appends to one item: one of the schema's, or the one an
+/// extension's update carries for itself.
+fn chunk_rule<'a>(rules: &'a RuleSet, update: &Value) -> Option<Cow<'a, StateRule>> {
     let kind = update.get("sessionUpdate")?.as_str()?;
-    match rules.updates.get(kind)?.session.as_slice() {
-        [rule] if rule.action == Action::Append && rule.id.is_some() && rule.value.is_some() => {
-            Some(rule)
-        }
-        _ => None,
-    }
+    let rule = match rules.updates.get(kind) {
+        Some(known) => match known.session.as_slice() {
+            [rule] => Cow::Borrowed(rule),
+            _ => return None,
+        },
+        None => Cow::Owned(state::own_rule(kind, update)?),
+    };
+    (rule.action == Action::Append
+        && rule.id.is_some()
+        && rule.field.is_some()
+        && rule.value.is_some())
+    .then_some(rule)
 }
 
 /// Folds `next` into `previous` when both are chunks of the same item. Returns whether it did.
-fn merge_chunk(previous: &mut LogEntry, next: &LogEntry, new: &Value, rule: &StateRule) -> bool {
-    let previous_session = previous.session_id.clone();
+///
+/// `merged` says that `previous` already holds merged chunks, and so is known to be sound.
+fn merge_chunk(
+    previous: &mut LogEntry,
+    next: &LogEntry,
+    new: &Value,
+    rule: &StateRule,
+    merged: bool,
+) -> bool {
+    if previous.session_id != next.session_id {
+        return false;
+    }
     let Record::Update { update: old } = &mut previous.record else {
         return false;
     };
     let (Some(id_path), Some(value_path)) = (rule.id.as_deref(), rule.value.as_deref()) else {
         return false;
     };
-    let same_item = previous_session == next.session_id
-        && old.get("sessionUpdate") == new.get("sessionUpdate")
+    let same_item = old.get("sessionUpdate") == new.get("sessionUpdate")
         && json::get(old, id_path).is_some()
-        && json::get(old, id_path) == json::get(new, id_path);
+        && json::get(old, id_path) == json::get(new, id_path)
+        // An extension's chunks merge only when they say the same about themselves.
+        && old.pointer("/_meta/archipel/state") == new.pointer("/_meta/archipel/state");
     if !same_item {
         return false;
     }
     let (Some(old_value), Some(new_value)) =
-        (json::get(old, value_path), json::get(new, value_path))
+        (json::get_mut(old, value_path), json::get(new, value_path))
     else {
         return false;
     };
-    let merged = match (old_value, new_value) {
+    match (old_value, new_value) {
         (Value::String(old), Value::String(new)) => {
-            Value::String(state::concat_text(old, new, state::is_base64(rule)))
-        }
-        (old, new) => match (state::text_of(old), state::text_of(new)) {
-            (Some(old_text), Some(new_text)) => {
-                let mut block = old.clone();
-                block["text"] = Value::String(format!("{old_text}{new_text}"));
-                block
+            let base64 = state::is_base64(rule);
+            // Base64 text is joined as bytes. Text that is not base64 is left for the
+            // reducer, which knows what to make of it: such chunks stay apart.
+            if base64
+                && (state::base64_bytes(new).is_none()
+                    || (!merged && state::base64_bytes(old).is_none()))
+            {
+                return false;
             }
-            _ => return false,
-        },
-    };
-    let Some(body) = old.as_object_mut() else {
-        return false;
-    };
-    *json::slot(body, value_path) = merged;
+            state::push_text(old, new, base64);
+        }
+        (old, new) => {
+            let Some(new_text) = state::text_of(new) else {
+                return false;
+            };
+            if state::text_of(old).is_none() {
+                return false;
+            }
+            let Some(Value::String(old_text)) = old.get_mut("text") else {
+                return false;
+            };
+            old_text.push_str(new_text);
+        }
+    }
     previous.seq = next.seq;
     true
 }
@@ -239,5 +274,121 @@ mod tests {
         );
         // An answer whose request is not in the run is kept.
         assert_eq!(condense(&RuleSet::pinned(), &entries[2..]).len(), 1);
+    }
+
+    fn update(seq: u64, update: Value) -> LogEntry {
+        LogEntry {
+            seq,
+            session_id: "s".to_owned(),
+            record: Record::Update { update },
+        }
+    }
+
+    /// The state a client ends with after these entries.
+    fn state_of(entries: &[LogEntry]) -> state::SessionState {
+        let mut state = state::SessionState::default();
+        for entry in entries {
+            state
+                .apply_update(&RuleSet::pinned(), entry.update().expect("an update"))
+                .expect("applies");
+        }
+        state
+    }
+
+    #[test]
+    fn condense_merges_the_chunks_of_an_extension_by_the_rule_they_carry() {
+        let note = |seq, id: &str, action: &str, field: Option<&str>, text: &str| {
+            let mut rule = json!({"action": action, "id": "noteId", "value": "text"});
+            if let Some(field) = field {
+                rule["field"] = json!(field);
+            }
+            update(
+                seq,
+                json!({"sessionUpdate": "x.demo.note", "noteId": id, "text": text, "_meta": {"archipel": {"state": rule}}}),
+            )
+        };
+        let entries = vec![
+            note(1, "n1", "append", Some("body"), "Hel"),
+            note(2, "n1", "append", Some("body"), "lo"),
+            // Another item, another field, and another action: none of them joins the first.
+            note(3, "n2", "append", Some("body"), "x"),
+            note(4, "n2", "append", Some("title"), "y"),
+            note(5, "n2", "replace", Some("title"), "z"),
+            note(6, "n2", "replace", Some("title"), "!"),
+            // An append without a field replaces, so two of them are not one longer text.
+            note(7, "n3", "append", None, "a"),
+            note(8, "n3", "append", None, "b"),
+        ];
+        let condensed = condense(&RuleSet::pinned(), &entries);
+        assert_eq!(
+            condensed.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            vec![2, 3, 4, 5, 6, 7, 8]
+        );
+        assert_eq!(condensed[0].update().unwrap()["text"], json!("Hello"));
+        assert_eq!(state_of(&condensed), state_of(&entries));
+    }
+
+    #[test]
+    fn condense_joins_terminal_output_as_bytes_and_leaves_what_is_not_base64_apart() {
+        let chunk = |seq, data: &str| {
+            update(
+                seq,
+                json!({"sessionUpdate": "terminal_output_chunk", "terminalId": "t", "data": data}),
+            )
+        };
+        // "ab" and "cd", each padded: joined as text they would not be base64.
+        let entries = vec![chunk(1, "YWI="), chunk(2, "Y2Q="), chunk(3, "ZWY=")];
+        let condensed = condense(&RuleSet::pinned(), &entries);
+        assert_eq!(condensed.len(), 1);
+        assert_eq!(condensed[0].update().unwrap()["data"], json!("YWJjZGVm"));
+
+        for entries in [
+            vec![chunk(1, "YWI="), chunk(2, "not base64"), chunk(3, "Y2Q=")],
+            vec![chunk(1, "ab!d"), chunk(2, "Y2Q="), chunk(3, "ZWY=")],
+            vec![chunk(1, "YWI="), chunk(2, "Y2Q="), chunk(3, "é")],
+        ] {
+            let condensed = condense(&RuleSet::pinned(), &entries);
+            assert_eq!(state_of(&condensed), state_of(&entries));
+        }
+    }
+
+    /// 8 MiB of terminal output and as much message text, in 4 KiB chunks. Copying what is
+    /// already merged for every chunk takes minutes; the limit is far above what it takes now.
+    #[test]
+    fn condensing_long_output_costs_what_it_weighs() {
+        const CHUNKS: u64 = 2048;
+        let data = {
+            use base64::Engine as _;
+            base64::engine::general_purpose::STANDARD.encode(vec![b'x'; 4096])
+        };
+        let text = "y".repeat(4096);
+        let mut entries = Vec::new();
+        for seq in 1..=CHUNKS {
+            entries.push(update(
+                seq,
+                json!({"sessionUpdate": "terminal_output_chunk", "terminalId": "t", "data": data}),
+            ));
+        }
+        for seq in 1..=CHUNKS {
+            entries.push(chunk(CHUNKS + seq, "s", "m1", &text));
+        }
+        let started = std::time::Instant::now();
+        let condensed = condense(&RuleSet::pinned(), &entries);
+        let taken = started.elapsed();
+        assert_eq!(
+            condensed.iter().map(|e| e.seq).collect::<Vec<_>>(),
+            vec![CHUNKS, 2 * CHUNKS]
+        );
+        assert_eq!(
+            condensed[1].update().unwrap()["content"]["text"]
+                .as_str()
+                .map(str::len),
+            Some(4096 * CHUNKS as usize)
+        );
+        assert!(
+            taken < std::time::Duration::from_secs(20),
+            "condensing {} chunks took {taken:?}",
+            2 * CHUNKS
+        );
     }
 }

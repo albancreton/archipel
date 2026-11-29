@@ -1,6 +1,6 @@
 [package]
 name = "archipel-core"
-description = "Items, reducer, session state, sequencing, and the normaliser and store traits. No IO."
+description = "Items, reducer, session state, sequencing, and the store trait. No IO."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,0 +1,17 @@
+# handwritten-v2/unusual_updates
+# prompt: Send updates that are unusual and allowed.
+
+[user] Send updates that are unusual and allowed.
+$    (running)
+| one
+| two, not base64
+| three
+| four
+$    (running)
+| plain then base64
+[x.demo.note] {"noteId":"n1","title":"Note","_meta":{"archipel":{"origin":"extension","state":{"action":"upsert","id":"noteId"}}},"colours":{"ink":"black"}}
+[x.demo.note] {"noteId":"n2","body":"Hello","status":"done"}
+[tool other completed] A tool call
+[assistant] Done.
+-- state: idle end_turn background=0
+-- unknown updates: toolCall, request, x.demo.note

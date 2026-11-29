@@ -17,6 +17,14 @@ One file per recorded session: every JSON-RPC message between a client and an AC
 | `codex-v2/` | Codex 0.172.0 through `@agentclientprotocol/codex-acp` 2.12.1, ACP v2, GPT-6.1 Terra. The same seventeen scenarios as Claude's | `AGENT=codex node tools/record/v2rec.mjs` |
 | `pi-v2/` | The Pi recordings in `adapters/pi-v1`, as the Pi profile translates them to ACP v2. Pi's banner, queue notices and queue data are still in them: the `pi.*` addons take those out, in the daemon | the test `recorded_pi_sessions_come_out_as_acp_v2` |
 | `antigravity-v2/` | The Antigravity recordings in `adapters/antigravity-v1`, as any ACP v1 adapter is translated to ACP v2. Steps, subagents and questions are still tool calls in them: the `antigravity.*` addons change that, in the daemon | the test `a_v1_adapter_is_translated_without_being_told_so` |
+| `handwritten-v2/` | Nothing: these two are written by hand, in the same format. They hold what ACP and the daemon allow and no harness has sent in a recording, so that the core and both SDKs are held to one answer for it | a text editor |
+
+The hand-written transcripts:
+
+- `permission_subjects`: permission requests about a tool call, about a command (with and without a tool call id), about nothing (`subject` absent, and `null`), and about a kind of subject nobody knows (`_custom`); one of them is left unanswered. Every one must be recorded as a request, and only the first makes a tool call.
+- `unusual_updates`: terminal output where a chunk is not base64 (it is taken as the text itself, and the chunks around it stay readable); an extension's item built by the rules its updates carry (an upsert, an upsert of one field, an append, a replacement, and a rule whose optional value is absent); and updates that carry a rule and must not be applied, because their kind does not start with `x.` or the rule cannot be read.
+
+The daemon's tests and the kits' tests name the sets they run, and do not run this one: it has no `initialize` and cannot stand in for an adapter.
 
 The scenario names and several prompts are taken from or modelled on T3 Code's replay fixtures (MIT, Copyright (c) 2026 T3 Tools Inc.).
 

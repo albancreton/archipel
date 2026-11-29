@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { Conversation, Mirror, type Direction, type Json } from "../src/index.ts";
+import { Conversation, Mirror, SessionState, type Direction, type Json, type RuleSet } from "../src/index.ts";
 
 const testdata = path.join(import.meta.dirname, "../../../testdata");
 
@@ -56,3 +56,83 @@ for (const set of readdirSync(path.join(testdata, "daemon"))) {
     }
   }
 }
+
+// What no recording can hold: messages that cannot be applied, and how long applying takes.
+
+const chunk = (content: Json): Json => ({ sessionUpdate: "agent_message_chunk", messageId: "m1", content });
+
+test("a chunk whose content is null is refused and leaves no null block", () => {
+  const state = new SessionState();
+  state.applyUpdate(chunk({ type: "text", text: "a" }));
+  const before = plain(state);
+  assert.throws(() => state.applyUpdate(chunk(null)), /no value at `content`/);
+  assert.deepStrictEqual(plain(state), before);
+});
+
+test("an update that cannot be applied whole changes nothing", () => {
+  const rules: RuleSet = {
+    source: "test",
+    updates: {
+      both: {
+        session: [
+          { action: "replace", target: "first", value: "first" },
+          { action: "upsert", target: "second", id: "secondId" },
+        ],
+      },
+    },
+    requests: {},
+    responses: {},
+    notifications: {},
+  };
+  const state = new SessionState();
+  assert.throws(() => state.applyUpdate({ sessionUpdate: "both", first: 1 }, rules), /no id at `secondId`/);
+  assert.deepStrictEqual(plain(state), plain(new SessionState()));
+  state.applyUpdate({ sessionUpdate: "both", first: 1, secondId: "x" }, rules);
+  assert.equal(state.values.get("first"), 1);
+  assert.equal(state.timeline.length, 1);
+});
+
+test("a request about a command reaches the mirror, live and in a replay", () => {
+  const params = (seq: number): Json => ({
+    sessionId: "s",
+    title: "make",
+    subject: { type: "command", command: "make", cwd: "/work" },
+    options: [{ optionId: "y", kind: "allow_once", name: "Yes" }],
+    _meta: { archipel: { seq } },
+  });
+  const live = new Mirror();
+  live.received({ jsonrpc: "2.0", id: "r1", method: "session/request_permission", params: params(1) });
+  assert.equal(live.conversation.session("s").pendingRequests().length, 1);
+
+  const replayed = new Mirror();
+  replayed.received({
+    jsonrpc: "2.0",
+    method: "_archipel/request/resolved",
+    params: {
+      sessionId: "s",
+      requestId: "r1",
+      method: "session/request_permission",
+      params: params(1),
+      outcome: { outcome: { outcome: "cancelled" } },
+      _meta: { archipel: { seq: 2 } },
+    },
+  });
+  const session = replayed.conversation.session("s");
+  assert.equal(session.requests.size, 1);
+  assert.equal(session.pendingRequests().length, 0);
+  assert.equal(replayed.seq, 2);
+});
+
+test("long terminal output costs what it weighs", () => {
+  // 8 MiB in 4 KiB chunks. Decoding and encoding the whole output again for every chunk
+  // takes minutes; adding each chunk at the end takes a moment.
+  const data = Buffer.alloc(4096, "x").toString("base64");
+  const state = new SessionState();
+  const started = performance.now();
+  for (let at = 0; at < 2048; at++) {
+    state.applyUpdate({ sessionUpdate: "terminal_output_chunk", terminalId: "t", data });
+  }
+  const terminal = state.collections.get("terminal")!.get("t") as { output: { data: string } };
+  assert.equal(Buffer.from(terminal.output.data, "base64").length, 2048 * 4096);
+  assert.ok(performance.now() - started < 20_000);
+});

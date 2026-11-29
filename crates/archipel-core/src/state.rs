@@ -11,7 +11,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use indexmap::IndexMap;
 use serde::Serialize;
 use serde_json::{Map, Value};
-use std::fmt;
+use std::{borrow::Cow, fmt};
 
 /// The key of the session update kind in an update body.
 const KIND_KEY: &str = "sessionUpdate";
@@ -65,10 +65,18 @@ impl fmt::Display for ApplyError {
 
 impl std::error::Error for ApplyError {}
 
+/// The start of every kind that an extension or an addon may add. Only such a kind can carry
+/// its own state rule: otherwise an update could name an ACP target, such as `toolCall` or
+/// `request`, and change entries that are not its own.
+const OWN_KIND_PREFIX: &str = "x.";
+
 /// The state rule an update carries for itself under `_meta.archipel.state`, if any.
 ///
 /// It has the fields of a [`StateRule`] without the target, which is the update's kind.
-fn own_rule(kind: &str, update: &Value) -> Option<StateRule> {
+pub(crate) fn own_rule(kind: &str, update: &Value) -> Option<StateRule> {
+    if !kind.starts_with(OWN_KIND_PREFIX) {
+        return None;
+    }
     let mut rule = update.pointer("/_meta/archipel/state")?.clone();
     rule.as_object_mut()?
         .insert("target".to_owned(), kind.into());
@@ -105,7 +113,8 @@ impl SessionState {
     /// Applies the body of one `session/update` notification.
     ///
     /// # Errors
-    /// When the update lacks its kind, or an id or value its rule needs.
+    /// When the update lacks its kind, or an id or value its rule needs. The state is then as
+    /// it was: an update is applied whole or not at all.
     pub fn apply_update(
         &mut self,
         rules: &RuleSet,
@@ -119,7 +128,8 @@ impl SessionState {
             // Not an ACP kind. An extension's update can say itself how it changes state, and
             // then it becomes an item like any other, under its own kind as the target.
             if let Some(rule) = own_rule(kind, update) {
-                return Ok(vec![self.apply_rule(kind, &rule, update)?]);
+                let step = plan(kind, &rule, update)?;
+                return Ok(step.map(|step| self.commit(step)).into_iter().collect());
             }
             self.unknown.push(update.clone());
             return Ok(vec![Change::Unknown(kind.to_owned())]);
@@ -133,8 +143,13 @@ impl SessionState {
 
     /// Records a request from the agent and applies its state rules.
     ///
+    /// The rules of a request say what it is about: a permission request records the tool
+    /// call it asks for. A request about something else (a command, nothing, a kind this code
+    /// does not know) has no id where the rule looks. The rule then does not apply, and the
+    /// request is recorded all the same: the user must still see it and answer it.
+    ///
     /// # Errors
-    /// When an id or value a rule needs is missing.
+    /// Never. The `Result` is what the other `apply_` functions return.
     pub fn apply_request(
         &mut self,
         rules: &RuleSet,
@@ -142,10 +157,14 @@ impl SessionState {
         method: &str,
         params: &Value,
     ) -> Result<Vec<Change>, ApplyError> {
-        let mut changes = match rules.requests.get(method) {
-            Some(rules) => self.apply_rules(method, rules, params)?,
-            None => Vec::new(),
-        };
+        let steps: Vec<Step<'_>> = rules
+            .requests
+            .get(method)
+            .into_iter()
+            .flat_map(|rules| &rules.session)
+            .filter_map(|rule| plan(method, rule, params).ok().flatten())
+            .collect();
+        let mut changes: Vec<Change> = steps.into_iter().map(|step| self.commit(step)).collect();
         let request = Request {
             method: method.to_owned(),
             params: params.clone(),
@@ -182,7 +201,7 @@ impl SessionState {
     /// Applies the state rules of a response, such as the config options in `session/new`.
     ///
     /// # Errors
-    /// When an id or value a rule needs is missing.
+    /// When an id or value a rule needs is missing. The state is then as it was.
     pub fn apply_response(
         &mut self,
         rules: &RuleSet,
@@ -208,51 +227,28 @@ impl SessionState {
             .filter(|(_, request)| request.outcome.is_none())
     }
 
+    /// Applies every rule of a message, or none of them when one cannot be applied.
     fn apply_rules(
         &mut self,
         kind: &str,
         rules: &Rules,
         body: &Value,
     ) -> Result<Vec<Change>, ApplyError> {
-        rules
+        let steps = rules
             .session
             .iter()
-            .map(|rule| self.apply_rule(kind, rule, body))
-            .collect()
+            .map(|rule| plan(kind, rule, body))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(steps
+            .into_iter()
+            .flatten()
+            .map(|step| self.commit(step))
+            .collect())
     }
 
-    fn apply_rule(
-        &mut self,
-        kind: &str,
-        rule: &StateRule,
-        body: &Value,
-    ) -> Result<Change, ApplyError> {
-        let id = match &rule.id {
-            Some(path) => Some(json::get(body, path).and_then(json::id_string).ok_or_else(
-                || ApplyError::MissingId {
-                    kind: kind.to_owned(),
-                    path: path.clone(),
-                },
-            )?),
-            None => None,
-        };
-        let value = match &rule.value {
-            // Optional data that is absent or null leaves the state alone.
-            Some(path) => match json::get(body, path) {
-                Some(Value::Null) | None if rule.action != Action::Append => {
-                    return Ok(Change::Value(rule.target.clone()));
-                }
-                Some(value) => value.clone(),
-                None => {
-                    return Err(ApplyError::MissingValue {
-                        kind: kind.to_owned(),
-                        path: path.clone(),
-                    });
-                }
-            },
-            None => without_kind(body),
-        };
-
+    /// Makes the change a rule was found to ask for. This cannot fail.
+    fn commit(&mut self, step: Step<'_>) -> Change {
+        let Step { rule, id, value } = step;
         match (rule.action, id) {
             (Action::Remove, Some(id)) => {
                 let item = ItemRef {
@@ -263,11 +259,11 @@ impl SessionState {
                     entries.shift_remove(&item.id);
                 }
                 self.timeline.retain(|other| other != &item);
-                Ok(Change::Removed(item))
+                Change::Removed(item)
             }
             (Action::Remove, None) => {
                 self.values.shift_remove(&rule.target);
-                Ok(Change::Value(rule.target.clone()))
+                Change::Value(rule.target.clone())
             }
             (action, Some(id)) => {
                 let id_key = json::leaf(rule.id.as_deref().unwrap_or_default()).to_owned();
@@ -284,7 +280,7 @@ impl SessionState {
                 }
                 let entry = entries.get_mut(&id).expect("inserted above");
                 change_entry(entry, rule, action, value);
-                Ok(Change::Item(item))
+                Change::Item(item)
             }
             (action, None) => {
                 let entry = self
@@ -292,10 +288,51 @@ impl SessionState {
                     .entry(rule.target.clone())
                     .or_insert(Value::Null);
                 change_entry(entry, rule, action, value);
-                Ok(Change::Value(rule.target.clone()))
+                Change::Value(rule.target.clone())
             }
         }
     }
+}
+
+/// What one rule asks for in one message: the entry and the data, read from the message.
+struct Step<'a> {
+    rule: &'a StateRule,
+    id: Option<String>,
+    value: Value,
+}
+
+/// Reads from a message what a rule needs, without changing anything.
+///
+/// `None` means the rule leaves the state alone for this message.
+fn plan<'a>(kind: &str, rule: &'a StateRule, body: &Value) -> Result<Option<Step<'a>>, ApplyError> {
+    let id =
+        match &rule.id {
+            Some(path) => Some(json::get(body, path).and_then(json::id_string).ok_or_else(
+                || ApplyError::MissingId {
+                    kind: kind.to_owned(),
+                    path: path.clone(),
+                },
+            )?),
+            None => None,
+        };
+    let value = match &rule.value {
+        Some(path) => match json::get(body, path) {
+            Some(Value::Null) | None => {
+                // Optional data that is absent or null leaves the state alone. A chunk is
+                // not optional: without it there is nothing to append.
+                if rule.action != Action::Append {
+                    return Ok(None);
+                }
+                return Err(ApplyError::MissingValue {
+                    kind: kind.to_owned(),
+                    path: path.clone(),
+                });
+            }
+            Some(value) => value.clone(),
+        },
+        None => without_kind(body),
+    };
+    Ok(Some(Step { rule, id, value }))
 }
 
 /// The message body without its kind tag.
@@ -319,25 +356,22 @@ pub(crate) fn is_base64(rule: &StateRule) -> bool {
         .is_some_and(|field| BASE64_FIELDS.contains(&(rule.target.as_str(), field)))
 }
 
+/// The fields of an entry, which becomes an object if it was something else.
+fn fields(entry: &mut Value) -> &mut Map<String, Value> {
+    if !entry.is_object() {
+        *entry = Value::Object(Map::new());
+    }
+    entry.as_object_mut().expect("made an object")
+}
+
 fn change_entry(entry: &mut Value, rule: &StateRule, action: Action, value: Value) {
     match (action, rule.field.as_deref()) {
         (Action::Append, Some(field)) => {
-            if !entry.is_object() {
-                *entry = Value::Object(Map::new());
-            }
-            append(
-                json::slot(entry.as_object_mut().expect("made an object"), field),
-                value,
-                is_base64(rule),
-            );
+            append(json::slot(fields(entry), field), value, is_base64(rule));
         }
-        (Action::Replace, Some(field)) => {
-            if !entry.is_object() {
-                *entry = Value::Object(Map::new());
-            }
-            *json::slot(entry.as_object_mut().expect("made an object"), field) = value;
-        }
-        (Action::Upsert, _) => merge(entry, value),
+        (Action::Replace, Some(field)) => *json::slot(fields(entry), field) = value,
+        (Action::Upsert, Some(field)) => merge(json::slot(fields(entry), field), value),
+        (Action::Upsert, None) => merge(entry, value),
         // Append without a field has nothing to append to; treat it like a replacement.
         (Action::Append | Action::Replace | Action::Remove, None) | (Action::Remove, Some(_)) => {
             *entry = value
@@ -363,27 +397,68 @@ fn merge(entry: &mut Value, incoming: Value) {
 
 /// Appends streamed data to a field.
 ///
-/// - Text is concatenated. Base64 text is decoded first, so that the result is valid base64.
+/// - Text is concatenated. Base64 text is joined as the bytes it stands for, so that the
+///   result is valid base64.
 /// - A content block is added to a list; two neighbouring text blocks become one.
 pub(crate) fn append(slot: &mut Value, value: Value, base64: bool) {
     match (&mut *slot, value) {
-        (Value::Null, Value::String(text)) => *slot = Value::String(text),
-        (Value::String(existing), Value::String(text)) => {
-            *existing = concat_text(existing, &text, base64)
+        (Value::Null, Value::String(text)) if base64 => {
+            let mut joined = String::new();
+            push_base64(&mut joined, &text);
+            *slot = Value::String(joined);
         }
+        (Value::Null, Value::String(text)) => *slot = Value::String(text),
+        (Value::String(existing), Value::String(text)) => push_text(existing, &text, base64),
         (Value::Null, block) => *slot = Value::Array(vec![block]),
         (Value::Array(blocks), block) => push_block(blocks, block),
         (other, block) => *other = Value::Array(vec![other.take(), block]),
     }
 }
 
-/// Joins two streamed strings.
-pub(crate) fn concat_text(existing: &str, text: &str, base64: bool) -> String {
-    if base64 && let (Ok(mut left), Ok(right)) = (BASE64.decode(existing), BASE64.decode(text)) {
-        left.extend(right);
-        return BASE64.encode(left);
+/// Adds a streamed string to the end of another, in place.
+pub(crate) fn push_text(existing: &mut String, text: &str, base64: bool) {
+    if base64 {
+        push_base64(existing, text);
+    } else {
+        existing.push_str(text);
     }
-    format!("{existing}{text}")
+}
+
+/// The bytes that base64 text stands for. `None` when the text is not base64.
+pub(crate) fn base64_bytes(text: &str) -> Option<Vec<u8>> {
+    BASE64.decode(text).ok()
+}
+
+/// Adds base64 text to base64 text, so that the result stands for the bytes of both.
+///
+/// Only the last group of four characters of `existing` is read again: it alone can hold
+/// padding. So the cost of a chunk does not grow with the output that came before it.
+///
+/// Text that is not base64 is taken as the output itself, in UTF-8. The field then stays
+/// valid base64 whatever an adapter sends, and one bad chunk does not hide the rest.
+fn push_base64(existing: &mut String, text: &str) {
+    let added = base64_bytes(text).map_or(Cow::Borrowed(text.as_bytes()), Cow::Owned);
+    let mut bytes = match take_tail(existing) {
+        Some(tail) => tail,
+        None => std::mem::take(existing).into_bytes(),
+    };
+    bytes.extend_from_slice(&added);
+    BASE64.encode_string(bytes, existing);
+}
+
+/// Takes the last group off base64 text when it is padded, and returns the bytes it held.
+/// `None` when the text does not end as base64 does.
+fn take_tail(existing: &mut String) -> Option<Vec<u8>> {
+    if !existing.len().is_multiple_of(4) {
+        return None;
+    }
+    if !existing.ends_with('=') {
+        return Some(Vec::new());
+    }
+    let cut = existing.len() - 4;
+    let tail = base64_bytes(existing.get(cut..)?)?;
+    existing.truncate(cut);
+    Some(tail)
 }
 
 fn push_block(blocks: &mut Vec<Value>, block: Value) {
@@ -409,9 +484,14 @@ pub struct Conversation {
     /// Sessions by id, in the order they first appeared.
     pub sessions: IndexMap<String, SessionState>,
     /// Requests this side sent and has no answer to yet: request id to method and session.
+    /// Only those whose answer changes state are kept, so that the prompts of a long session
+    /// do not pile up here. One whose answer never comes stays until the conversation is
+    /// dropped; few methods are concerned (`session/new`, `session/set_title`, ...).
     #[serde(skip)]
     outgoing: IndexMap<String, (String, Option<String>)>,
-    /// Requests from the agent, to find their session when the answer goes out.
+    /// Requests from the agent, to find their session when the answer goes out. A request id
+    /// is one key whether it was sent as the number `7` or as the text `"7"`, here and in
+    /// [`SessionState::requests`]. No agent is known to use both at once.
     #[serde(skip)]
     incoming: IndexMap<String, String>,
 }
@@ -458,8 +538,10 @@ impl Conversation {
                     .apply_request(rules, &id, method, params)
             }
             (Direction::Out, Some(method), Some(id)) => {
-                self.outgoing
-                    .insert(id, (method.to_owned(), session_id.map(str::to_owned)));
+                if rules.responses.contains_key(method) {
+                    self.outgoing
+                        .insert(id, (method.to_owned(), session_id.map(str::to_owned)));
+                }
                 Ok(Vec::new())
             }
             (Direction::Out, None, Some(id)) => {
@@ -471,7 +553,9 @@ impl Conversation {
                     .or_else(|| message.get("error"))
                     .cloned()
                     .unwrap_or(Value::Null);
-                self.session_mut(&session_id).resolve_request(&id, outcome);
+                if !self.session_mut(&session_id).resolve_request(&id, outcome) {
+                    return Ok(Vec::new());
+                }
                 Ok(vec![Change::Item(ItemRef {
                     target: REQUEST_TARGET.to_owned(),
                     id,
@@ -686,5 +770,278 @@ mod tests {
             .apply_message(&rules, Direction::Out, &answer)
             .unwrap();
         assert_eq!(conversation.sessions["s"].pending_requests().count(), 0);
+    }
+
+    fn permission(id: Value, subject: Option<Value>) -> Value {
+        let mut params = json!({"sessionId": "s", "title": "May I?", "options": [{"optionId": "y", "kind": "allow_once", "name": "Yes"}]});
+        if let Some(subject) = subject {
+            params["subject"] = subject;
+        }
+        json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": params})
+    }
+
+    #[test]
+    fn a_permission_request_that_is_not_about_a_tool_call_is_recorded_too() {
+        let rules = RuleSet::pinned();
+        let mut conversation = Conversation::default();
+        let subjects = [
+            Some(json!({"type": "command", "command": "rm -rf build", "cwd": "/work"})),
+            None,
+            Some(Value::Null),
+            Some(json!({"type": "_custom", "door": "pod bay"})),
+        ];
+        for (id, subject) in subjects.into_iter().enumerate() {
+            let changes = conversation
+                .apply_message(&rules, Direction::In, &permission(json!(id), subject))
+                .expect("a request applies whatever it is about");
+            assert_eq!(
+                changes,
+                vec![Change::Item(ItemRef {
+                    target: REQUEST_TARGET.into(),
+                    id: id.to_string()
+                })]
+            );
+        }
+        let session = &conversation.sessions["s"];
+        assert_eq!(session.pending_requests().count(), 4);
+        assert_eq!(session.timeline.len(), 4);
+        assert!(
+            session.collections.is_empty(),
+            "no tool call was made up for them"
+        );
+    }
+
+    /// Rules as the schema could hold them, for cases its own rules do not have today.
+    fn rules(updates: Value) -> RuleSet {
+        serde_json::from_value(json!({"source": "test", "updates": updates, "requests": {}, "responses": {}, "notifications": {}}))
+            .expect("valid rules")
+    }
+
+    #[test]
+    fn an_update_that_cannot_be_applied_whole_changes_nothing() {
+        let rules = rules(json!({"both": {"session": [
+            {"action": "replace", "target": "first", "value": "first"},
+            {"action": "upsert", "target": "second", "id": "secondId"},
+        ]}}));
+        let mut state = SessionState::default();
+        let error = state
+            .apply_update(&rules, &json!({"sessionUpdate": "both", "first": 1}))
+            .unwrap_err();
+        assert!(matches!(error, ApplyError::MissingId { .. }));
+        assert_eq!(
+            state,
+            SessionState::default(),
+            "the first rule was not applied alone"
+        );
+        state
+            .apply_update(
+                &rules,
+                &json!({"sessionUpdate": "both", "first": 1, "secondId": "x"}),
+            )
+            .unwrap();
+        assert_eq!(state.values["first"], json!(1));
+        assert_eq!(state.timeline.len(), 1);
+    }
+
+    #[test]
+    fn a_chunk_whose_content_is_null_is_an_error_and_not_a_null_block() {
+        let mut state = SessionState::default();
+        let error = state
+            .apply_update(&RuleSet::pinned(), &json!({"sessionUpdate": "agent_message_chunk", "messageId": "m1", "content": null}))
+            .unwrap_err();
+        assert_eq!(
+            error,
+            ApplyError::MissingValue {
+                kind: "agent_message_chunk".into(),
+                path: "content".into()
+            }
+        );
+        assert_eq!(state, SessionState::default());
+    }
+
+    #[test]
+    fn optional_data_that_is_absent_changes_nothing_and_reports_nothing() {
+        let rules = RuleSet::pinned();
+        let mut state = SessionState::default();
+        // `session/new` may answer without config options or commands.
+        let changes = state
+            .apply_response(&rules, "session/new", &json!({"sessionId": "s"}))
+            .unwrap();
+        assert_eq!(changes, vec![]);
+        // The same for an item: nothing is created for it.
+        let update = json!({"sessionUpdate": "x.demo.note", "noteId": "n1",
+            "_meta": {"archipel": {"state": {"action": "replace", "id": "noteId", "field": "text", "value": "text"}}}});
+        assert_eq!(apply(&mut state, update), vec![]);
+        assert_eq!(state, SessionState::default());
+    }
+
+    #[test]
+    fn an_upsert_with_a_field_merges_into_that_field_only() {
+        let mut state = SessionState::default();
+        let note = |colours: Value| {
+            json!({"sessionUpdate": "x.demo.note", "noteId": "n1", "colours": colours,
+            "_meta": {"archipel": {"state": {"action": "upsert", "id": "noteId", "field": "look.colours", "value": "colours"}}}})
+        };
+        apply(&mut state, note(json!({"ink": "blue", "paper": "white"})));
+        apply(&mut state, note(json!({"ink": "black", "paper": null})));
+        assert_eq!(
+            state.collections["x.demo.note"]["n1"],
+            json!({"noteId": "n1", "look": {"colours": {"ink": "black"}}})
+        );
+    }
+
+    #[test]
+    fn only_an_extension_kind_may_carry_its_own_rule() {
+        let mut state = SessionState::default();
+        apply(
+            &mut state,
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "pending"}),
+        );
+        // Without the `x.` prefix these would remove the tool call and plant a request.
+        for update in [
+            json!({"sessionUpdate": "toolCall", "toolCallId": "t1", "_meta": {"archipel": {"state": {"action": "remove", "id": "toolCallId"}}}}),
+            json!({"sessionUpdate": "request", "requestId": "r1", "_meta": {"archipel": {"state": {"action": "upsert", "id": "requestId"}}}}),
+        ] {
+            let kind = update["sessionUpdate"].as_str().unwrap().to_owned();
+            assert_eq!(apply(&mut state, update), vec![Change::Unknown(kind)]);
+        }
+        assert_eq!(state.timeline.len(), 1);
+        assert!(state.collections["toolCall"].contains_key("t1"));
+        assert_eq!(state.unknown.len(), 2);
+    }
+
+    fn terminal(state: &mut SessionState, data: &str) {
+        apply(
+            state,
+            json!({"sessionUpdate": "terminal_output_chunk", "terminalId": "x", "data": data}),
+        );
+    }
+
+    fn output(state: &SessionState) -> Vec<u8> {
+        let data = state.collections["terminal"]["x"]["output"]["data"]
+            .as_str()
+            .expect("text");
+        BASE64.decode(data).expect("the output is valid base64")
+    }
+
+    #[test]
+    fn terminal_chunks_of_any_length_join_to_the_bytes_of_all() {
+        // Lengths 0 to 8 give every padding, on both sides of every join.
+        for first in 0..9usize {
+            for second in 0..9usize {
+                let mut state = SessionState::default();
+                let mut all = Vec::new();
+                for (round, length) in [first, second, first, 5, second].into_iter().enumerate() {
+                    let bytes: Vec<u8> = (0..length).map(|at| (round * 31 + at) as u8).collect();
+                    terminal(&mut state, &BASE64.encode(&bytes));
+                    all.extend(bytes);
+                }
+                assert_eq!(output(&state), all, "chunks of {first} and {second} bytes");
+                assert_eq!(
+                    state.collections["terminal"]["x"]["output"]["data"],
+                    json!(BASE64.encode(&all)),
+                    "the stored text is the base64 of the whole output"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_terminal_chunk_that_is_not_base64_is_taken_as_text_and_hides_nothing() {
+        let mut state = SessionState::default();
+        for data in ["b25lCg==", "two, not base64\n", "dGhyZWUK"] {
+            terminal(&mut state, data);
+        }
+        assert_eq!(output(&state), b"one\ntwo, not base64\nthree\n");
+
+        let mut state = SessionState::default();
+        for data in ["plain", "IHRoZW4gYmFzZTY0"] {
+            terminal(&mut state, data);
+        }
+        assert_eq!(output(&state), b"plain then base64");
+    }
+
+    /// 8 MiB of output in 4 KiB chunks. Decoding and encoding the whole output again for
+    /// every chunk moves some 16 GiB and takes minutes; adding each chunk at the end takes
+    /// well under a second. The limit is far from both.
+    #[test]
+    fn long_terminal_output_and_long_text_cost_what_they_weigh() {
+        const CHUNKS: usize = 2048;
+        let started = std::time::Instant::now();
+        let rules = RuleSet::pinned();
+        let chunk = BASE64.encode(vec![b'x'; 4096]);
+        let mut state = SessionState::default();
+        for _ in 0..CHUNKS {
+            let update =
+                json!({"sessionUpdate": "terminal_output_chunk", "terminalId": "x", "data": chunk});
+            state.apply_update(&rules, &update).unwrap();
+        }
+        assert_eq!(output(&state).len(), CHUNKS * 4096);
+
+        // A plain string field, as an extension may stream one.
+        let text = "y".repeat(4096);
+        for _ in 0..CHUNKS {
+            let update = json!({"sessionUpdate": "x.demo.log", "logId": "l", "text": text,
+                "_meta": {"archipel": {"state": {"action": "append", "id": "logId", "field": "text", "value": "text"}}}});
+            state.apply_update(&rules, &update).unwrap();
+        }
+        assert_eq!(
+            state.collections["x.demo.log"]["l"]["text"]
+                .as_str()
+                .map(str::len),
+            Some(CHUNKS * 4096)
+        );
+        let taken = started.elapsed();
+        assert!(
+            taken < std::time::Duration::from_secs(20),
+            "joining {CHUNKS} chunks took {taken:?}"
+        );
+    }
+
+    #[test]
+    fn only_requests_whose_answer_changes_state_are_remembered() {
+        let rules = RuleSet::pinned();
+        let mut conversation = Conversation::default();
+        for (id, method) in [
+            (1, "session/prompt"),
+            (2, "session/cancel"),
+            (3, "session/set_title"),
+        ] {
+            let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": {"sessionId": "s", "title": "T"}});
+            conversation
+                .apply_message(&rules, Direction::Out, &request)
+                .unwrap();
+        }
+        assert_eq!(
+            conversation.outgoing.keys().collect::<Vec<_>>(),
+            vec!["3"],
+            "a prompt's answer changes nothing, so nothing waits for it"
+        );
+        let answer = json!({"jsonrpc": "2.0", "id": 3, "result": {"title": "T"}});
+        conversation
+            .apply_message(&rules, Direction::In, &answer)
+            .unwrap();
+        assert!(conversation.outgoing.is_empty());
+        assert_eq!(
+            conversation.sessions["s"].values["sessionInfo"],
+            json!({"title": "T"})
+        );
+    }
+
+    #[test]
+    fn an_answer_to_a_request_nobody_made_changes_nothing() {
+        let rules = RuleSet::pinned();
+        let mut conversation = Conversation::default();
+        conversation
+            .apply_message(&rules, Direction::In, &permission(json!(7), None))
+            .unwrap();
+        // The session forgot the request, as after a reset; the answer still goes out.
+        conversation.session_mut("s").requests.clear();
+        let answer =
+            json!({"jsonrpc": "2.0", "id": 7, "result": {"outcome": {"outcome": "cancelled"}}});
+        let changes = conversation
+            .apply_message(&rules, Direction::Out, &answer)
+            .unwrap();
+        assert_eq!(changes, vec![]);
     }
 }
