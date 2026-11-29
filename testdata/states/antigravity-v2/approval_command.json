@@ -30,7 +30,6 @@
               "WaitMsBeforeAsync": 5000,
               "toolSummary": "Run probe write command"
             },
-            "sessionUpdate": "tool_call",
             "rawOutput": {
               "output": "Created At: 2026-11-28T09:01:59-08:00\nCompleted At: 2026-11-28T09:02:00-08:00\nCommand exited with code 0.\n\nNo output from the command.",
               "exit_code": 0
@@ -238,7 +237,6 @@
             "subject": {
               "type": "tool_call",
               "toolCall": {
-                "sessionUpdate": "tool_call",
                 "toolCallId": "call_4217295927601485276",
                 "name": "run_command",
                 "args": {

@@ -41,7 +41,6 @@
               "WaitMsBeforeAsync": 5000,
               "toolSummary": "Write probe file"
             },
-            "sessionUpdate": "tool_call",
             "rawOutput": "permission check failed for unsandboxed \"printf 'denied fixture' > probe-denied.txt\": user denied permission to run command:\nprintf 'denied fixture' > probe-denied.txt\nDo not attempt to circumvent this denial by rephrasing the command, using alternative tools/scripts (e.g. python, sh, curl), or accessing the same target resource. Proceed without performing this action.",
             "content": [
               {
@@ -235,7 +234,6 @@
             "subject": {
               "type": "tool_call",
               "toolCall": {
-                "sessionUpdate": "tool_call",
                 "toolCallId": "call_2949756724262982255",
                 "name": "run_command",
                 "args": {

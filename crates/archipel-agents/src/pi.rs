@@ -20,19 +20,14 @@ pub use crate::v1::Ids;
 use crate::{
     AgentSpec, Launcher, Running,
     v1::{
-        self, config_options as config_options_v2, failure, notice, random_id, relay, result, text,
+        self, Outbox, config_options as config_options_v2, failure, notice, offer, random_id,
+        relay, result, text,
     },
 };
 use archipel_transport::{Link, QUEUE};
 use serde_json::{Value, json};
-use std::{
-    any::Any,
-    collections::HashMap,
-    io,
-    sync::Arc,
-    time::{Duration, Instant},
-};
-use tokio::sync::mpsc;
+use std::{any::Any, collections::HashMap, io, sync::Arc, time::Duration};
+use tokio::{sync::mpsc, time::Instant};
 
 /// The Pi profile. As a [`Launcher`] it starts the translator, which starts `pi-acp` as needed.
 #[derive(Clone)]
@@ -41,7 +36,8 @@ pub struct Pi {
     pub adapter: Arc<dyn Launcher>,
     /// The model to select in every new session. Without it Pi uses its own default.
     pub model: Option<String>,
-    /// A session's process is stopped after this long without a turn.
+    /// A session's process is stopped once nothing was asked of it and it said nothing for
+    /// this long.
     pub idle: Duration,
     pub ids: Ids,
 }
@@ -89,7 +85,7 @@ async fn run(config: Pi, daemon: Link) {
     let mut tick = tokio::time::interval((config.idle / 2).max(Duration::from_millis(10)));
     let mut translator = Translator {
         config,
-        daemon: to_daemon,
+        out: Outbox::default(),
         events,
         processes: HashMap::new(),
         sessions: HashMap::new(),
@@ -100,6 +96,10 @@ async fn run(config: Pi, daemon: Link) {
         next: 0,
     };
     loop {
+        // Everything said so far reaches the daemon before anything more is read.
+        if !translator.out.flush(&to_daemon).await {
+            return;
+        }
         tokio::select! {
             message = from_daemon.recv() => match message {
                 Some(message) => translator.daemon_message(message),
@@ -116,7 +116,8 @@ async fn run(config: Pi, daemon: Link) {
 
 struct Translator {
     config: Pi,
-    daemon: mpsc::Sender<Value>,
+    /// What the daemon is told next.
+    out: Outbox,
     /// For the tasks that read from `pi-acp` processes.
     events: mpsc::Sender<(u64, Option<Value>)>,
     processes: HashMap<u64, Process>,
@@ -138,10 +139,11 @@ struct Process {
     /// False until the process has answered `initialize`.
     ready: bool,
     /// Calls held back until it is ready.
-    held: Vec<(Call, &'static str, Value)>,
+    held: Vec<(Call, String, Value)>,
     next_id: u64,
     calls: HashMap<u64, Call>,
     session: Option<String>,
+    /// When something was last asked of it for its session, or it last said something.
     used: Instant,
 }
 
@@ -151,11 +153,14 @@ enum Call {
     New {
         id: Value,
         cwd: String,
+        servers: Value,
     },
-    /// Selecting the configured model right after `session/new`.
+    /// Selecting the configured model right after `session/new`. `options` are the settings
+    /// the new session said it has, which stand if the model is refused.
     NewModel {
         id: Value,
         session: String,
+        options: Value,
     },
     Prompt {
         session: String,
@@ -167,6 +172,16 @@ enum Call {
         session: String,
         id: Option<Value>,
     },
+    /// `session/list`. It is about no session, so it does not count as a use of the process
+    /// it is sent to: an app that keeps listing would keep that process for ever.
+    List {
+        id: Value,
+    },
+    /// `session/delete`: once it worked, the session and its process are gone.
+    Deleted {
+        id: Value,
+        session: String,
+    },
     /// The answer goes back to the daemon unchanged.
     Relay {
         id: Value,
@@ -176,6 +191,8 @@ enum Call {
 struct Session {
     /// The turns and the message being streamed, as every v1 adapter needs them kept.
     turns: v1::Session,
+    /// The MCP servers the session was last given. A reload gives them again.
+    servers: Value,
     process: Option<u64>,
     /// `session/load` is under way.
     loading: bool,
@@ -186,11 +203,24 @@ struct Session {
 }
 
 impl Translator {
-    fn send(&self, message: Value) {
-        let _ = self.daemon.try_send(message);
+    /// Tells the daemon.
+    fn send(&mut self, message: Value) {
+        self.out.push(message);
     }
 
-    fn emit(&self, session: &str, update: Value) {
+    /// Tells a process. One that does not take the message is given up, which fails what
+    /// waited on it and ends its session's turn.
+    fn tell(&mut self, process: u64, message: Value) {
+        let taken = self
+            .processes
+            .get(&process)
+            .is_some_and(|entry| offer(&entry.tx, message));
+        if !taken {
+            self.process_gone(process, "pi-acp takes nothing more of what it is sent");
+        }
+    }
+
+    fn emit(&mut self, session: &str, update: Value) {
         self.send(
             json!({"jsonrpc": "2.0", "method": "session/update", "params": {
                 "sessionId": session, "update": update,
@@ -218,9 +248,6 @@ impl Translator {
             }
             let _ = events.send((id, None)).await;
         });
-        let hello =
-            json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": v1::hello()});
-        let _ = tx.try_send(hello);
         self.processes.insert(
             id,
             Process {
@@ -234,25 +261,45 @@ impl Translator {
                 used: Instant::now(),
             },
         );
+        let hello =
+            json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": v1::hello()});
+        self.tell(id, hello);
         Ok(id)
     }
 
     /// Sends a request to a process, once it is ready.
-    fn call(&mut self, process: u64, call: Call, method: &'static str, params: Value) {
+    fn call(&mut self, process: u64, call: Call, method: &str, params: Value) {
         let Some(entry) = self.processes.get_mut(&process) else {
-            return;
+            return self.fail(call, "the Pi process stopped");
         };
-        entry.used = Instant::now();
+        if !matches!(call, Call::List { .. }) {
+            entry.used = Instant::now();
+        }
         if !entry.ready {
-            entry.held.push((call, method, params));
+            entry.held.push((call, method.to_owned(), params));
             return;
         }
         let id = entry.next_id;
         entry.next_id += 1;
         entry.calls.insert(id, call);
-        let _ = entry
-            .tx
-            .try_send(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        self.tell(
+            process,
+            json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+        );
+    }
+
+    /// Answers the daemon's request behind a call that will get no answer.
+    fn fail(&mut self, call: Call, why: &str) {
+        match call {
+            Call::New { id, .. }
+            | Call::NewModel { id, .. }
+            | Call::Config { id }
+            | Call::List { id }
+            | Call::Deleted { id, .. }
+            | Call::Relay { id }
+            | Call::Load { id: Some(id), .. } => self.send(failure(&id, why)),
+            Call::Load { id: None, .. } | Call::Prompt { .. } | Call::Initialize => {}
+        }
     }
 
     /// A process without a session: the spare one, or a new one.
@@ -272,7 +319,8 @@ impl Translator {
         match (method.as_deref(), id) {
             (Some("initialize"), Some(id)) => {
                 if self.welcome.is_some() {
-                    return self.send(result(&id, self.welcome_v2()));
+                    let welcome = self.welcome_v2();
+                    return self.send(result(&id, welcome));
                 }
                 self.greeting.push(id);
                 if self.processes.is_empty() {
@@ -290,7 +338,8 @@ impl Translator {
                         .unwrap_or_else(|| json!([]));
                     let cwd = text(&params, "/cwd").unwrap_or_default().to_owned();
                     let params = json!({"cwd": cwd, "mcpServers": servers});
-                    self.call(process, Call::New { id, cwd }, "session/new", params);
+                    let call = Call::New { id, cwd, servers };
+                    self.call(process, call, "session/new", params);
                 }
                 Err(why) => self.send(failure(&id, &why)),
             },
@@ -300,25 +349,11 @@ impl Translator {
                     None => self.start().inspect(|process| self.spare = Some(*process)),
                 };
                 match process {
-                    Ok(process) => self.call(process, Call::Relay { id }, "session/list", params),
+                    Ok(process) => self.call(process, Call::List { id }, "session/list", params),
                     Err(why) => self.send(failure(&id, &why)),
                 }
             }
-            (Some("session/resume"), Some(id)) => {
-                let Some(session) = text(&params, "/sessionId").map(str::to_owned) else {
-                    return self.send(failure(&id, "expected a sessionId"));
-                };
-                if self
-                    .sessions
-                    .get(&session)
-                    .is_some_and(|known| known.process.is_some())
-                {
-                    return self.send(result(&id, json!({}))); // it is already up
-                }
-                let cwd = text(&params, "/cwd").unwrap_or_default().to_owned();
-                let replay = params.get("replayFrom").is_some();
-                self.load(&session, cwd, Some(id), replay);
-            }
+            (Some("session/resume"), Some(id)) => self.resume(id, &params, message),
             (Some(_), _) => match text(&params, "/sessionId").map(str::to_owned) {
                 Some(session) => self.for_session(&session, message),
                 None => {
@@ -330,14 +365,68 @@ impl Translator {
             // The daemon answers a request that a process made.
             (None, Some(id)) => {
                 let asked = id.as_str().and_then(|id| self.asks.remove(id));
-                if let Some((process, their_id)) = asked
-                    && let Some(entry) = self.processes.get(&process)
-                {
-                    let _ = entry.tx.try_send(relay(&their_id, &message));
+                if let Some((process, their_id)) = asked {
+                    self.used(process);
+                    self.tell(process, relay(&their_id, &message));
                 }
             }
             (None, None) => {}
         }
+    }
+
+    /// The process was used just now.
+    fn used(&mut self, process: u64) {
+        if let Some(entry) = self.processes.get_mut(&process) {
+            entry.used = Instant::now();
+        }
+    }
+
+    /// `session/resume`: makes sure the session has a process, and has its history sent
+    /// again if the daemon asks for it.
+    fn resume(&mut self, id: Value, params: &Value, message: Value) {
+        let Some(session) = text(params, "/sessionId").map(str::to_owned) else {
+            return self.send(failure(&id, "expected a sessionId"));
+        };
+        let cwd = text(params, "/cwd").unwrap_or_default().to_owned();
+        let replay = params.get("replayFrom").is_some();
+        let servers = params.get("mcpServers").cloned();
+        let up = self.sessions.get_mut(&session).and_then(|known| {
+            if let Some(servers) = &servers {
+                known.servers = servers.clone();
+            }
+            Some((known.process?, known.loading, known.turns.outstanding > 0))
+        });
+        let Some((process, loading, in_a_turn)) = up else {
+            return self.load(&session, cwd, Some(id), replay, servers);
+        };
+        if !replay {
+            // It is up, or will be: what the daemon sends next waits for that.
+            return self.send(result(&id, json!({})));
+        }
+        if loading {
+            // Looked at again once that reload is over.
+            if let Some(known) = self.sessions.get_mut(&session) {
+                known.waiting.push(message);
+            }
+            return;
+        }
+        // The daemon asks for the history of a session that is up. `pi-acp` replays when it
+        // loads a session, and a process loads one once: so the session gets a new process.
+        let busy = in_a_turn
+            || self.asks.values().any(|(asker, _)| *asker == process)
+            || self
+                .processes
+                .get(&process)
+                .is_some_and(|entry| !entry.calls.is_empty() || !entry.held.is_empty());
+        if busy {
+            let why = "the session is in use; its history can be sent again once it is not";
+            return self.send(failure(&id, why));
+        }
+        self.processes.remove(&process);
+        if let Some(known) = self.sessions.get_mut(&session) {
+            known.process = None;
+        }
+        self.load(&session, cwd, Some(id), true, servers);
     }
 
     /// Handles a daemon message about a session, starting the session's process first if it
@@ -352,15 +441,28 @@ impl Translator {
         if entry.process.is_some() && !entry.loading {
             return self.act(session, &message);
         }
+        if entry.process.is_none() && message.get("id").is_none() {
+            // A notification, such as `session/cancel`, for a session whose process was
+            // stopped: nothing runs there that it could be about.
+            return;
+        }
         entry.waiting.push(message);
         if entry.process.is_none() {
             let cwd = entry.turns.cwd.clone();
-            self.load(session, cwd, None, false);
+            self.load(session, cwd, None, false, None);
         }
     }
 
-    /// Starts a process for a session and reloads the session in it.
-    fn load(&mut self, session: &str, cwd: String, id: Option<Value>, replay: bool) {
+    /// Starts a process for a session and reloads the session in it. `servers` are the MCP
+    /// servers the daemon gives with this reload, if it gives any.
+    fn load(
+        &mut self,
+        session: &str,
+        cwd: String,
+        id: Option<Value>,
+        replay: bool,
+        servers: Option<Value>,
+    ) {
         let process = match self.free_process() {
             Ok(process) => process,
             Err(why) => {
@@ -372,11 +474,16 @@ impl Translator {
         };
         let entry = self.sessions.entry(session.to_owned()).or_insert(Session {
             turns: v1::Session::new(cwd.clone()),
+            servers: json!([]),
             process: None,
             loading: false,
             replaying: false,
             waiting: Vec::new(),
         });
+        if let Some(servers) = servers {
+            entry.servers = servers;
+        }
+        let servers = entry.servers.clone();
         entry.process = Some(process);
         entry.loading = true;
         entry.replaying = replay;
@@ -384,7 +491,7 @@ impl Translator {
         if let Some(started) = self.processes.get_mut(&process) {
             started.session = Some(session.to_owned());
         }
-        let params = json!({"sessionId": session, "cwd": cwd, "mcpServers": []});
+        let params = json!({"sessionId": session, "cwd": cwd, "mcpServers": servers});
         let call = Call::Load {
             session: session.to_owned(),
             id,
@@ -440,23 +547,19 @@ impl Translator {
                     params,
                 );
             }
-            (Some(method), Some(id)) => {
-                // Not a method this profile knows: pass it on and let `pi-acp` decide.
-                let Some(started) = self.processes.get_mut(&process) else {
-                    return;
+            (Some("session/delete"), Some(id)) => {
+                let call = Call::Deleted {
+                    id,
+                    session: session.to_owned(),
                 };
-                let call_id = started.next_id;
-                started.next_id += 1;
-                started.calls.insert(call_id, Call::Relay { id });
-                let _ = started.tx.try_send(
-                    json!({"jsonrpc": "2.0", "id": call_id, "method": method, "params": params}),
-                );
+                self.call(process, call, "session/delete", params);
             }
+            // Not a method this profile knows: pass it on and let `pi-acp` decide.
+            (Some(method), Some(id)) => self.call(process, Call::Relay { id }, method, params),
             (Some(_), None) => {
                 // A notification, such as `session/cancel`: the same in v1.
-                if let Some(started) = self.processes.get(&process) {
-                    let _ = started.tx.try_send(message.clone());
-                }
+                self.used(process);
+                self.tell(process, message.clone());
             }
             (None, _) => {}
         }
@@ -472,6 +575,9 @@ impl Translator {
         match (text(&message, "/method"), message.get("id")) {
             (None, Some(id)) => {
                 if let Some(call) = id.as_u64().and_then(|id| entry.calls.remove(&id)) {
+                    if !matches!(call, Call::List { .. }) {
+                        entry.used = Instant::now();
+                    }
                     self.answered(process, call, &message);
                 }
             }
@@ -481,6 +587,8 @@ impl Translator {
                 else {
                     return;
                 };
+                // A process that speaks is not idle, however long its turn has run.
+                entry.used = Instant::now();
                 let Some(known) = self.sessions.get_mut(session) else {
                     return; // before `session/new` is answered: the startup banner and the like
                 };
@@ -492,11 +600,20 @@ impl Translator {
                 }
             }
             (Some(method), Some(id)) => {
+                entry.used = Instant::now();
                 self.next += 1;
                 let ask = format!("pi-ask-{}", self.next);
                 self.asks.insert(ask.clone(), (process, id.clone()));
                 let params = match method {
-                    "session/request_permission" => v1::permission(params),
+                    "session/request_permission" => {
+                        let session = text(&params, "/sessionId").unwrap_or_default().to_owned();
+                        let cwd = self.sessions.get(&session).map(|s| s.turns.cwd.clone());
+                        let (params, before) = v1::permission_in(&cwd.unwrap_or_default(), params);
+                        for update in before {
+                            self.emit(&session, update);
+                        }
+                        params
+                    }
                     _ => params,
                 };
                 self.send(json!({"jsonrpc": "2.0", "id": ask, "method": method, "params": params}));
@@ -515,8 +632,9 @@ impl Translator {
                 if self.welcome.is_none() {
                     self.welcome = Some(answer.clone());
                 }
+                let welcome = self.welcome_v2();
                 for id in std::mem::take(&mut self.greeting) {
-                    self.send(result(&id, self.welcome_v2()));
+                    self.send(result(&id, welcome.clone()));
                 }
                 let held = match self.processes.get_mut(&process) {
                     Some(entry) => {
@@ -526,14 +644,14 @@ impl Translator {
                     None => Vec::new(),
                 };
                 for (call, method, params) in held {
-                    self.call(process, call, method, params);
+                    self.call(process, call, &method, params);
                 }
             }
-            Call::New { id, cwd } => {
+            Call::New { id, cwd, servers } => {
                 let Some(session) = answer.and_then(|answer| text(answer, "/sessionId")) else {
                     self.send(relay(&id, response));
-                    self.processes.remove(&process);
-                    return;
+                    // The process is given up. Whatever else waited on it is told.
+                    return self.process_gone(process, "pi-acp could not start a session");
                 };
                 let session = session.to_owned();
                 if let Some(entry) = self.processes.get_mut(&process) {
@@ -543,22 +661,26 @@ impl Translator {
                     session.clone(),
                     Session {
                         turns: v1::Session::new(cwd),
+                        servers,
                         process: Some(process),
                         loading: false,
                         replaying: false,
                         waiting: Vec::new(),
                     },
                 );
+                let options = config_options_v2(answer.and_then(|a| a.get("configOptions")));
                 match self.config.model.clone() {
                     Some(model) => {
                         let params =
                             json!({"sessionId": session, "configId": "model", "value": model});
-                        let call = Call::NewModel { id, session };
+                        let call = Call::NewModel {
+                            id,
+                            session,
+                            options,
+                        };
                         self.call(process, call, "session/set_config_option", params);
                     }
                     None => {
-                        let options =
-                            config_options_v2(answer.and_then(|a| a.get("configOptions")));
                         self.send(result(
                             &id,
                             json!({"sessionId": session, "configOptions": options}),
@@ -566,8 +688,16 @@ impl Translator {
                     }
                 }
             }
-            Call::NewModel { id, session } => {
-                let options = config_options_v2(answer.and_then(|a| a.get("configOptions")));
+            Call::NewModel {
+                id,
+                session,
+                options,
+            } => {
+                // A model that is refused leaves the session as it was made.
+                let options = match answer {
+                    Some(answer) => config_options_v2(answer.get("configOptions")),
+                    None => options,
+                };
                 self.send(result(
                     &id,
                     json!({"sessionId": session, "configOptions": options}),
@@ -598,7 +728,14 @@ impl Translator {
                 }
                 None => self.send(relay(&id, response)),
             },
-            Call::Relay { id } => self.send(relay(&id, response)),
+            Call::Relay { id } | Call::List { id } => self.send(relay(&id, response)),
+            Call::Deleted { id, session } => {
+                self.send(relay(&id, response));
+                if answer.is_some() {
+                    self.sessions.remove(&session);
+                    self.process_gone(process, "the session was deleted");
+                }
+            }
             Call::Load { session, id } => {
                 let Some(entry) = self.sessions.get_mut(&session) else {
                     return;
@@ -607,12 +744,11 @@ impl Translator {
                 let replayed = std::mem::take(&mut entry.replaying);
                 entry.turns.break_stream();
                 let Some(answer) = answer else {
-                    entry.process = None;
-                    self.processes.remove(&process);
                     if let Some(id) = &id {
                         self.send(relay(id, response));
                     }
-                    return self.fail_waiting(&session, "the session could not be reloaded");
+                    // The process is given up. Whatever waited on it or on the session is told.
+                    return self.process_gone(process, "the session could not be reloaded");
                 };
                 let waiting = std::mem::take(&mut entry.waiting);
                 if let Some(id) = id {
@@ -627,8 +763,9 @@ impl Translator {
                     let options = config_options_v2(answer.get("configOptions"));
                     self.send(result(&id, json!({ "configOptions": options })));
                 }
+                // As if they came now: one may be a resume that asks for the history.
                 for message in waiting {
-                    self.act(&session, &message);
+                    self.daemon_message(message);
                 }
             }
         }
@@ -645,21 +782,9 @@ impl Translator {
         if self.welcome.is_none() && self.processes.is_empty() {
             self.greet_failed(why);
         }
-        for (_, call) in entry
-            .calls
-            .into_iter()
-            .chain(entry.held.into_iter().map(|(call, _, _)| (0, call)))
-        {
-            match call {
-                Call::New { id, .. }
-                | Call::NewModel { id, .. }
-                | Call::Config { id }
-                | Call::Relay { id } => {
-                    self.send(failure(&id, why));
-                }
-                Call::Load { id: Some(id), .. } => self.send(failure(&id, why)),
-                Call::Load { id: None, .. } | Call::Prompt { .. } | Call::Initialize => {}
-            }
+        let held = entry.held.into_iter().map(|(call, _, _)| call);
+        for call in entry.calls.into_values().chain(held) {
+            self.fail(call, why);
         }
         self.asks.retain(|_, (asker, _)| *asker != process);
         let Some(session) = entry.session else {

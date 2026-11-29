@@ -131,6 +131,14 @@ async fn a_v1_adapter_is_translated_without_being_told_so() {
                     "{name}: {params}"
                 );
                 assert!(params.get("toolCall").is_none(), "{name}: {params}");
+                // And its tool call is translated as one that comes as an update is.
+                let asked = &params["subject"]["toolCall"];
+                assert!(asked.get("sessionUpdate").is_none(), "{name}: {asked}");
+                for block in asked["content"].as_array().into_iter().flatten() {
+                    if block["type"] == "diff" {
+                        assert!(block["patch"]["text"].is_string(), "{name}: {block}");
+                    }
+                }
             }
         }
         if !stored {
@@ -709,4 +717,311 @@ fn a_missing_program_is_reported_as_missing() {
     let _inside = runtime.enter();
     let error = acp(process).launch().err().expect("it cannot start");
     assert_eq!(error.kind(), io::ErrorKind::NotFound);
+}
+
+fn chunk(session: &str, text: &str) -> Value {
+    json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": session, "update": {
+        "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text},
+    }}})
+}
+
+/// More than the daemon's queue holds, said while the daemon does not read: all of it
+/// arrives, in order, and so does the answer that comes after it.
+#[tokio::test]
+async fn nothing_is_lost_when_the_daemon_is_slow_to_read() {
+    const UPDATES: usize = 6000;
+    let (mut daemon, mut theirs, _) = greeted(json!({"protocolVersion": 1})).await;
+    let asked = ask(
+        &mut daemon,
+        &mut theirs,
+        1,
+        "session/new",
+        json!({"cwd": "/work"}),
+    )
+    .await;
+    let adapter = tokio::spawn(async move {
+        for at in 0..UPDATES {
+            theirs.tx.send(chunk("s", &at.to_string())).await.unwrap();
+        }
+        answer(&mut theirs, &asked, json!({"sessionId": "s"})).await;
+        theirs
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for at in 0..UPDATES {
+        let update = next(&mut daemon).await.unwrap();
+        assert_eq!(
+            update["params"]["update"]["content"]["text"],
+            json!(at.to_string())
+        );
+    }
+    assert_eq!(
+        next(&mut daemon).await.unwrap()["result"]["sessionId"],
+        json!("s")
+    );
+    let _theirs = adapter.await.unwrap();
+}
+
+/// The translator cannot wait for an adapter that does not read. It does not go on as if
+/// the messages had arrived either: the link closes, which the daemon reports.
+#[tokio::test]
+async fn an_adapter_that_takes_nothing_more_is_given_up() {
+    let (mut daemon, _theirs, _) = greeted(json!({"protocolVersion": 1})).await;
+    for _ in 0..archipel_transport::QUEUE + 10 {
+        let cancel =
+            json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "s"}});
+        if daemon.tx.send(cancel).await.is_err() {
+            break;
+        }
+    }
+    assert_eq!(next(&mut daemon).await, None);
+}
+
+#[tokio::test]
+async fn a_session_is_up_only_once_the_adapter_has_said_so() {
+    let (mut daemon, mut theirs, _) =
+        greeted(json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}})).await;
+    let resume = json!({"sessionId": "s", "cwd": "/work"});
+    let refusal = json!({"code": -32000, "message": "Authentication required"});
+
+    // The adapter says something about a session nobody opened. That does not open it.
+    theirs.tx.send(chunk("s", "stray")).await.unwrap();
+    assert_eq!(
+        next(&mut daemon).await.unwrap()["method"],
+        json!("session/update")
+    );
+
+    // A resume that fails: the session is not up, and the next resume asks the adapter again.
+    let asked = ask(
+        &mut daemon,
+        &mut theirs,
+        1,
+        "session/resume",
+        resume.clone(),
+    )
+    .await;
+    assert_eq!(asked["method"], json!("session/load"));
+    answer(&mut theirs, &asked, refusal.clone()).await;
+    assert_eq!(
+        next(&mut daemon).await.unwrap()["method"],
+        json!("auth/status_update")
+    );
+    assert_eq!(next(&mut daemon).await.unwrap()["error"], refusal);
+
+    // A second resume while one is under way waits for it, and tries itself when that fails.
+    let first = ask(
+        &mut daemon,
+        &mut theirs,
+        2,
+        "session/resume",
+        resume.clone(),
+    )
+    .await;
+    assert_eq!(first["method"], json!("session/load"));
+    let again = json!({"jsonrpc": "2.0", "id": 3, "method": "session/resume", "params": resume});
+    daemon.tx.send(again).await.unwrap();
+    answer(&mut theirs, &first, refusal.clone()).await;
+    assert_eq!(next(&mut daemon).await.unwrap()["id"], json!(2));
+    let second = next(&mut theirs).await.unwrap();
+    assert_eq!(second["method"], json!("session/load"));
+    answer(&mut theirs, &second, json!({})).await;
+    let mut said = Vec::new();
+    loop {
+        let message = next(&mut daemon).await.unwrap();
+        if message["id"] == json!(3) {
+            assert_eq!(message["result"], json!({"configOptions": []}));
+            break;
+        }
+        said.push(message);
+    }
+    assert_eq!(said[0]["params"], json!({"state": "authenticated"}));
+    assert_eq!(said[1]["params"]["update"]["state"], json!("idle"));
+
+    // Now it is up: a resume has nothing to do, and the adapter is not asked.
+    let asked = ask(&mut daemon, &mut theirs, 4, "session/close", resume.clone()).await;
+    assert_eq!(asked["method"], json!("session/close"));
+    daemon
+        .tx
+        .send(json!({"jsonrpc": "2.0", "id": 5, "method": "session/resume", "params": resume}))
+        .await
+        .unwrap();
+    assert_eq!(
+        next(&mut daemon).await.unwrap(),
+        json!({"jsonrpc": "2.0", "id": 5, "result": {}})
+    );
+    answer(&mut theirs, &asked, json!({})).await;
+    assert_eq!(next(&mut daemon).await.unwrap()["id"], json!(4));
+
+    // Closed, it is up no more.
+    let asked = ask(&mut daemon, &mut theirs, 6, "session/resume", resume).await;
+    assert_eq!(asked["method"], json!("session/load"));
+}
+
+/// The replay of a reload the daemon did not ask to see is not passed on, but what it says
+/// of the settings is not lost: an adapter may say them nowhere else.
+#[tokio::test]
+async fn settings_said_during_a_hidden_reload_are_taken_in() {
+    let (mut daemon, mut theirs, _) =
+        greeted(json!({"protocolVersion": 1, "agentCapabilities": {"loadSession": true}})).await;
+    let resume = json!({"sessionId": "s", "cwd": "/work"});
+    let asked = ask(&mut daemon, &mut theirs, 1, "session/resume", resume).await;
+    theirs.tx.send(chunk("s", "from before")).await.unwrap();
+    let model = json!({"id": "model", "name": "Model", "type": "select", "currentValue": "b", "options": []});
+    let settings = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update": {
+        "sessionUpdate": "config_option_update", "configOptions": [model],
+    }}});
+    theirs.tx.send(settings).await.unwrap();
+    answer(&mut theirs, &asked, json!({})).await;
+    let state = next(&mut daemon).await.unwrap();
+    assert_eq!(state["params"]["update"]["state"], json!("idle"), "{state}");
+    let resumed = next(&mut daemon).await.unwrap();
+    assert_eq!(
+        resumed["result"]["configOptions"][0]["currentValue"],
+        json!("b")
+    );
+}
+
+#[tokio::test]
+async fn the_tool_call_of_a_permission_request_is_translated_like_any_other() {
+    let (mut daemon, mut theirs, _) = greeted(json!({"protocolVersion": 1})).await;
+    let asked = ask(
+        &mut daemon,
+        &mut theirs,
+        1,
+        "session/new",
+        json!({"cwd": "/work"}),
+    )
+    .await;
+    answer(&mut theirs, &asked, json!({"sessionId": "s"})).await;
+    assert_eq!(next(&mut daemon).await.unwrap()["id"], json!(1));
+
+    let request = json!({"jsonrpc": "2.0", "id": 7, "method": "session/request_permission", "params": {
+        "sessionId": "s",
+        "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"}],
+        "toolCall": {
+            "sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Edit a.txt", "kind": "edit",
+            "status": "pending",
+            "content": [{"type": "diff", "path": "a.txt", "oldText": "one\n", "newText": "two\n"}],
+            "_meta": {"terminal_info": {"terminal_id": "term", "cwd": "/work"}},
+        },
+    }});
+    theirs.tx.send(request).await.unwrap();
+    // The terminal the tool call names is an item of its own in v2, and comes first.
+    let terminal = next(&mut daemon).await.unwrap();
+    assert_eq!(
+        terminal["params"]["update"],
+        json!({"sessionUpdate": "terminal_update", "terminalId": "term", "command": "Edit a.txt", "cwd": "/work"})
+    );
+    let request = next(&mut daemon).await.unwrap();
+    assert_eq!(request["method"], json!("session/request_permission"));
+    assert_eq!(request["params"]["title"], json!("Edit a.txt"));
+    assert_eq!(
+        request["params"]["subject"],
+        json!({"type": "tool_call", "toolCall": {
+            "toolCallId": "t1", "title": "Edit a.txt", "kind": "edit", "status": "pending",
+            "content": [{
+                "type": "diff",
+                "changes": [{"operation": "modify", "path": "/work/a.txt", "fileType": "text"}],
+                "patch": {"format": "git_patch", "text": "diff --git /work/a.txt /work/a.txt\n--- /work/a.txt\n+++ /work/a.txt\n@@ -1 +1 @@\n-one\n+two\n"},
+            }],
+        }})
+    );
+
+    // The answer goes back under the adapter's own id.
+    let allowed = json!({"outcome": {"outcome": "selected", "optionId": "allow"}});
+    daemon
+        .tx
+        .send(json!({"jsonrpc": "2.0", "id": request["id"], "result": allowed}))
+        .await
+        .unwrap();
+    assert_eq!(
+        next(&mut theirs).await.unwrap(),
+        json!({"jsonrpc": "2.0", "id": 7, "result": allowed})
+    );
+}
+
+#[test]
+fn a_new_file_is_said_the_way_git_says_it() {
+    let block = json!({"type": "diff", "path": "notes.md", "newText": "hello\n"});
+    let diff = archipel_agents::v1::diff(&block, "/work/");
+    assert_eq!(diff["changes"][0]["operation"], json!("add"));
+    assert_eq!(
+        diff["patch"]["text"],
+        json!(
+            "diff --git /work/notes.md /work/notes.md\nnew file mode 100644\n--- /dev/null\n+++ /work/notes.md\n@@ -0,0 +1 @@\n+hello\n"
+        )
+    );
+}
+
+/// A copy is a session like a new one: its settings come in the v2 shape, and it is up.
+#[tokio::test]
+async fn a_fork_is_answered_like_a_new_session() {
+    let (mut daemon, mut theirs, welcome) = greeted(json!({
+        "protocolVersion": 1,
+        "agentCapabilities": {"loadSession": true, "sessionCapabilities": {"fork": {}}},
+    }))
+    .await;
+    assert_eq!(welcome["capabilities"]["session"]["fork"], json!({}));
+    let fork = json!({"sessionId": "s", "cwd": "/work", "mcpServers": []});
+    let asked = ask(&mut daemon, &mut theirs, 1, "session/fork", fork.clone()).await;
+    assert_eq!(asked["method"], json!("session/fork"));
+    assert_eq!(asked["params"], fork);
+    let modes = json!({"currentModeId": "ask", "availableModes": [{"id": "ask", "name": "Ask"}]});
+    let model = json!({"id": "model", "name": "Model", "type": "select", "currentValue": "a", "options": []});
+    answer(
+        &mut theirs,
+        &asked,
+        json!({"sessionId": "copy", "modes": modes, "configOptions": [model]}),
+    )
+    .await;
+    let forked = next(&mut daemon).await.unwrap();
+    assert_eq!(
+        forked["result"],
+        json!({"sessionId": "copy", "configOptions": [
+            {"configId": "model", "name": "Model", "type": "select", "currentValue": "a", "options": []},
+            {"configId": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "ask",
+             "options": [{"value": "ask", "name": "Ask"}]},
+        ]})
+    );
+    // It is up: a resume that asks for no history has nothing to do.
+    let resume = json!({"jsonrpc": "2.0", "id": 2, "method": "session/resume", "params": {"sessionId": "copy", "cwd": "/work"}});
+    daemon.tx.send(resume).await.unwrap();
+    assert_eq!(next(&mut daemon).await.unwrap()["result"], json!({}));
+    // The daemon asks for the copy's history, as it does after every fork: that is a reload.
+    let replay = json!({"sessionId": "copy", "cwd": "/work", "replayFrom": {"type": "start"}});
+    let asked = ask(&mut daemon, &mut theirs, 3, "session/resume", replay).await;
+    assert_eq!(asked["method"], json!("session/load"));
+}
+
+/// An adapter that refuses both greetings: what it said to the first is not lost, since
+/// what it says to the second may only be that it does not know v1.
+#[tokio::test]
+async fn an_adapter_that_refuses_both_greetings_is_quoted_on_both() {
+    let (adapter, mut theirs) = by_hand();
+    let mut daemon = acp(adapter).launch().unwrap().link;
+    let hello = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 2}});
+    daemon.tx.send(hello).await.unwrap();
+    let greeting = next(&mut theirs).await.unwrap();
+    let refusal = |message: &str| json!({"jsonrpc": "2.0", "id": greeting["id"], "error": {"code": -32603, "message": message}});
+    theirs
+        .tx
+        .send(refusal("the licence has expired"))
+        .await
+        .unwrap();
+    assert_eq!(
+        next(&mut theirs).await.unwrap()["params"]["protocolVersion"],
+        json!(1)
+    );
+    theirs
+        .tx
+        .send(refusal("unsupported protocol version 1"))
+        .await
+        .unwrap();
+    let answer = next(&mut daemon).await.unwrap();
+    assert_eq!(answer["error"]["code"], json!(-32603));
+    assert_eq!(
+        answer["error"]["message"],
+        json!(
+            "unsupported protocol version 1 (greeted in ACP v2 before that, it said: the licence has expired)"
+        )
+    );
 }

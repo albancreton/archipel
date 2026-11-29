@@ -59,7 +59,6 @@
               "WaitMsBeforeAsync": 5000,
               "toolSummary": "Search directory for strict"
             },
-            "sessionUpdate": "tool_call",
             "rawOutput": {
               "output": "Created At: 2026-11-28T09:02:44-08:00\nCompleted At: 2026-11-28T09:02:45-08:00\nCommand exited with code 0.\n\nCommand output:\n./tsconfig.json:1:{\"compilerOptions\":{\"strict\":true}}\r\n",
               "exit_code": 0
@@ -95,7 +94,6 @@
               "Replacement": "{\"name\":\"acp-probe\",\"version\":\"1.0.1\"}",
               "Target": "{\"name\":\"acp-probe\",\"version\":\"1.0.0\"}"
             },
-            "sessionUpdate": "tool_call",
             "content": [
               {
                 "type": "diff",
@@ -320,7 +318,6 @@
             "subject": {
               "type": "tool_call",
               "toolCall": {
-                "sessionUpdate": "tool_call",
                 "toolCallId": "call_16931566743322415812",
                 "name": "run_command",
                 "args": {
@@ -366,7 +363,6 @@
             "subject": {
               "type": "tool_call",
               "toolCall": {
-                "sessionUpdate": "tool_call",
                 "toolCallId": "call_14647495658735161116",
                 "name": "edit_file",
                 "args": {
@@ -390,9 +386,17 @@
                 "content": [
                   {
                     "type": "diff",
-                    "path": "/work/probe/package.json",
-                    "newText": "{\"name\":\"acp-probe\",\"version\":\"1.0.1\"}",
-                    "oldText": "{\"name\":\"acp-probe\",\"version\":\"1.0.0\"}"
+                    "changes": [
+                      {
+                        "operation": "modify",
+                        "path": "/work/probe/package.json",
+                        "fileType": "text"
+                      }
+                    ],
+                    "patch": {
+                      "format": "git_patch",
+                      "text": "diff --git /work/probe/package.json /work/probe/package.json\n--- /work/probe/package.json\n+++ /work/probe/package.json\n@@ -1 +1 @@\n-{\"name\":\"acp-probe\",\"version\":\"1.0.0\"}\n\\ No newline at end of file\n+{\"name\":\"acp-probe\",\"version\":\"1.0.1\"}\n\\ No newline at end of file\n"
+                    }
                   }
                 ]
               }
