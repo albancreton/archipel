@@ -4,7 +4,7 @@ mod common;
 
 use archipel_core::{
     log::{LogEntry, Record},
-    store::{MemoryStore, SessionRecord, Store, StoreError},
+    store::{Mark, MemoryStore, SessionRecord, Store, StoreError},
 };
 use archipel_schema::ext;
 use archipel_server::Server;
@@ -119,6 +119,13 @@ impl Store for Kept {
     }
     fn delete_session(&mut self, session_id: &str) -> Result<(), StoreError> {
         self.0.lock().unwrap().delete_session(session_id)
+    }
+    // A file keeps the marks too: that a session is being loaded is one.
+    fn set_mark(&mut self, session_id: &str, mark: Mark, on: bool) -> Result<(), StoreError> {
+        self.0.lock().unwrap().set_mark(session_id, mark, on)
+    }
+    fn marked(&self, mark: Mark) -> Result<Vec<String>, StoreError> {
+        self.0.lock().unwrap().marked(mark)
     }
     fn append(
         &mut self,
