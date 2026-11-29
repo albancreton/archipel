@@ -151,7 +151,11 @@ async fn an_adapter_starting_and_stopping_is_said_with_its_agent_and_the_reason(
     })
     .await;
     assert_eq!(launched.level, Level::INFO);
-    assert_eq!(launched.target, "archipel_server::daemon");
+    // The part of the daemon that said it: the module, which `--log` can be told by name.
+    assert!(
+        launched.target.starts_with("archipel_server::daemon"),
+        "{launched:?}"
+    );
     let ready = said("the adapter's answer", |said| {
         of_agent(
             said,
