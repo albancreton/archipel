@@ -65,8 +65,9 @@ impl Addon for ToolNames {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::update;
     use super::*;
-    use crate::testing::{NoLog, update};
+    use crate::testing::NoLog;
 
     #[test]
     fn a_calls_first_update_gets_the_name_from_its_title_or_bash_for_a_command() {

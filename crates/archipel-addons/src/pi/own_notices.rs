@@ -104,8 +104,9 @@ fn is_queue_notice(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{pi, update};
     use super::*;
-    use crate::testing::{NoLog, agent, update};
+    use crate::testing::{NoLog, agent};
     use archipel_addon_api::{Origin, Outcome};
     use serde_json::Value;
 
@@ -183,7 +184,7 @@ mod tests {
         let mut addon = OwnNotices::default();
         let mut cx = Cx::new(&NoLog, 1);
         let mut params = json!({"sessionId": "s", "replayFrom": {"type": "start"}});
-        let pi = agent(Some("pi"), None);
+        let pi = pi();
         let mut resume = Request {
             id: 5,
             agent: pi,
@@ -210,6 +211,6 @@ mod tests {
         assert_eq!(addon.response(&mut cx, &mut resumed), Flow::Pass);
         assert_eq!(pass(&mut addon, says("m2", "pi v1.2 ready")), None);
         assert!(addon.applies(&pi));
-        assert!(!addon.applies(&agent(Some("claude"), None)));
+        assert!(!addon.applies(&agent("a", Some("claude"), None)));
     }
 }

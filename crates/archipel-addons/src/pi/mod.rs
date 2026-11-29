@@ -9,12 +9,21 @@ pub mod queue_data;
 pub mod tool_names;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{own_notices::OwnNotices, queue_data::QueueData, tool_names::ToolNames};
-    use crate::testing::{NoLog, agent, frames, scenarios};
-    use archipel_addon_api::{Addon, Cx, Keep, Origin, Outcome, Request, Response, Update};
+    use crate::testing::{NoLog, agent, frames, scenarios, update_of};
+    use archipel_addon_api::{Addon, Agent, Cx, Keep, Origin, Outcome, Request, Response, Update};
     use serde_json::Value;
     use std::collections::HashMap;
+
+    pub fn pi() -> Agent<'static> {
+        agent("pi", Some("pi"), None)
+    }
+
+    /// An update of the session `s` from Pi's adapter.
+    pub fn update(id: u64, body: &mut Value) -> Update<'_> {
+        update_of(pi(), id, "s", body)
+    }
 
     /// A recorded Pi session as the three addons leave it: the frames an app's side of the
     /// daemon goes on with.
@@ -24,7 +33,7 @@ mod tests {
             Box::new(ToolNames::default()),
             Box::new(QueueData),
         ];
-        let pi = agent(Some("pi"), None);
+        let pi = pi();
         let mut asked: HashMap<String, (String, Value)> = HashMap::new();
         let mut out = Vec::new();
         for (number, mut frame) in frames("pi-v2", scenario).into_iter().enumerate() {

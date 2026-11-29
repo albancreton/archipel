@@ -9,6 +9,7 @@
 
 pub mod acp;
 pub mod antigravity;
+mod by_session;
 pub mod codex;
 pub mod pi;
 #[cfg(test)]
@@ -71,7 +72,7 @@ mod tests {
 
     #[test]
     fn an_addon_of_one_harness_applies_to_that_harness_only() {
-        let agent = |harness: Option<&'static str>| testing::agent(harness, None);
+        let agent = |harness: Option<&'static str>| testing::agent("a", harness, None);
         for addon in all() {
             let scope = addon.info().id.split_once('.').unwrap().0;
             for harness in ["claude", "pi", "antigravity", "codex"] {

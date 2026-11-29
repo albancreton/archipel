@@ -78,8 +78,9 @@ fn result_of(text: &str) -> Option<(Option<i64>, &str)> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::update;
     use super::*;
-    use crate::testing::{NoLog, recorded, update};
+    use crate::testing::{NoLog, recorded};
     use archipel_addon_api::Effect;
     use serde_json::Value;
 

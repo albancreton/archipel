@@ -32,18 +32,37 @@ pub(crate) fn idle(update: &Value) -> Option<&str> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::is_antigravity;
-    use crate::testing::agent;
+    use crate::testing::{agent, update_of};
+    use archipel_addon_api::{Agent, Update};
+    use serde_json::Value;
+
+    /// Antigravity as its documented entry in `config.json` makes it: no harness, known by
+    /// the name its adapter gives.
+    pub fn agy() -> Agent<'static> {
+        agent("agy", None, Some("Antigravity ACP Server"))
+    }
+
+    /// A second agent of the same adapter.
+    pub fn other_agy() -> Agent<'static> {
+        agent("agy-2", None, Some("Antigravity ACP Server"))
+    }
+
+    /// An update of the session `s` from Antigravity's adapter.
+    pub fn update(id: u64, body: &mut Value) -> Update<'_> {
+        update_of(agy(), id, "s", body)
+    }
 
     #[test]
     fn antigravity_is_known_by_its_harness_or_by_the_name_its_adapter_gives() {
-        assert!(is_antigravity(&agent(Some("antigravity"), None)));
-        assert!(is_antigravity(&agent(None, Some("Antigravity ACP Server"))));
+        assert!(is_antigravity(&agent("a", Some("antigravity"), None)));
+        assert!(is_antigravity(&agy()));
         assert!(!is_antigravity(&agent(
+            "a",
             Some("claude"),
             Some("claude-agent-acp")
         )));
-        assert!(!is_antigravity(&agent(None, None)));
+        assert!(!is_antigravity(&agent("a", None, None)));
     }
 }

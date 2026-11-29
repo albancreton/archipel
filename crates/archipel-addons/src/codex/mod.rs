@@ -26,30 +26,30 @@ pub(crate) fn state_of(update: &Value) -> Option<(&str, &Value)> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::is_codex;
-    use crate::testing::agent;
-    use archipel_addon_api::{Agent, Origin, Update};
+    use crate::testing::{agent, update_of};
+    use archipel_addon_api::{Agent, Update};
     use serde_json::Value;
 
+    /// Codex as its documented entry in `config.json` makes it: no harness, known by the
+    /// name its adapter gives.
     pub fn codex() -> Agent<'static> {
-        agent(None, Some("@agentclientprotocol/codex-acp"))
+        agent("codex", None, Some("@agentclientprotocol/codex-acp"))
     }
 
     /// An update of `session` from Codex's adapter.
     pub fn update<'a>(id: u64, session: &'a str, body: &'a mut Value) -> Update<'a> {
-        Update {
-            id,
-            agent: codex(),
-            from: Origin::Adapter,
-            session_id: session,
-            update: body,
-        }
+        update_of(codex(), id, session, body)
     }
 
     #[test]
     fn codex_is_known_by_its_harness_or_by_the_name_its_adapter_gives() {
-        assert!(is_codex(&agent(Some("codex"), None)));
+        assert!(is_codex(&agent("a", Some("codex"), None)));
         assert!(is_codex(&codex()));
-        assert!(!is_codex(&agent(Some("claude"), Some("claude-agent-acp"))));
-        assert!(!is_codex(&agent(None, None)));
+        assert!(!is_codex(&agent(
+            "a",
+            Some("claude"),
+            Some("claude-agent-acp")
+        )));
+        assert!(!is_codex(&agent("a", None, None)));
     }
 }

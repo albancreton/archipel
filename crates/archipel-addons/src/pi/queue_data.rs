@@ -54,8 +54,9 @@ impl Addon for QueueData {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::update;
     use super::*;
-    use crate::testing::{NoLog, update};
+    use crate::testing::NoLog;
     use serde_json::json;
 
     #[test]
