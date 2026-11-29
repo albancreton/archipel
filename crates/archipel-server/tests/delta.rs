@@ -170,19 +170,16 @@ async fn every_boundary(more: bool) {
     server.shutdown().await;
 }
 
-#[tokio::test]
 async fn an_app_catches_up_from_every_boundary_of_a_log_that_ends_with_an_answer() {
     every_boundary(false).await;
 }
 
-#[tokio::test]
 async fn an_app_catches_up_from_every_boundary_of_a_log_that_goes_on_after_an_answer() {
     every_boundary(true).await;
 }
 
 /// A replay from the start gives the request and its answer as one message. It says who
 /// answered, as the live notification did, and its end marker carries the log's last number.
-#[tokio::test]
 async fn a_replay_says_who_answered_and_ends_at_the_head() {
     let (server, mut app, mut adapter, mut seen) = asked().await;
     answered(&mut app, &mut adapter, &mut seen, false).await;
@@ -223,3 +220,9 @@ async fn a_replay_says_who_answered_and_ends_at_the_head() {
     assert!(answers[0]["params"]["params"].is_object(), "the question");
     server.shutdown().await;
 }
+
+common::on_both_runtimes!(
+    an_app_catches_up_from_every_boundary_of_a_log_that_ends_with_an_answer,
+    an_app_catches_up_from_every_boundary_of_a_log_that_goes_on_after_an_answer,
+    a_replay_says_who_answered_and_ends_at_the_head,
+);

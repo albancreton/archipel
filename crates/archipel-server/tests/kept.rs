@@ -157,7 +157,6 @@ async fn until_state(app: &mut Link, state: &str) {
 /// A turn's start is in the log and in the session's summary, or in neither: the summary is
 /// not a second write that can fail on its own. A daemon that starts then finds the turn to
 /// close, where it would have listed the session as it was before the turn.
-#[tokio::test]
 async fn an_entry_and_the_summary_it_changes_are_stored_in_one_step() {
     let store = Switched::new();
     let (server, mut app, mut adapters) = daemon(&store);
@@ -208,7 +207,6 @@ impl Addon for Asks {
 
 /// An addon's question about the last update of a kind is answered by the store, which
 /// knows where that update is. The log is not read for it, however long it is.
-#[tokio::test]
 async fn an_addon_reads_the_last_update_of_a_kind_without_the_log_being_read() {
     let store = Switched::new();
     let found = Arc::new(Mutex::new(Vec::new()));
@@ -261,7 +259,6 @@ async fn deleted_at_the_harness_only(store: &Switched) {
 /// The harness has deleted a session and the daemon's copy stayed. The daemon that starts
 /// next knows, from the store, and removes the copy itself: the harness, which no longer has
 /// the session, is not asked.
-#[tokio::test]
 async fn a_deletion_the_daemon_could_not_finish_is_finished_by_the_next_one() {
     let store = Switched::new();
     deleted_at_the_harness_only(&store).await;
@@ -278,7 +275,6 @@ async fn a_deletion_the_daemon_could_not_finish_is_finished_by_the_next_one() {
 /// The same, with a store that still cannot remove the copy when the next daemon starts: the
 /// session stays listed, and deleting it again removes the copy without asking the harness,
 /// as before the restart.
-#[tokio::test]
 async fn a_deletion_that_still_cannot_be_finished_at_start_is_finished_when_asked_again() {
     let store = Switched::new();
     deleted_at_the_harness_only(&store).await;
@@ -304,7 +300,6 @@ async fn a_deletion_that_still_cannot_be_finished_at_start_is_finished_when_aske
 /// That a session is being loaded is a mark of its own, set before the session is stored and
 /// taken off when its history is all there. It is not written into what the session was
 /// created with, which a copy of the session would inherit.
-#[tokio::test]
 async fn a_session_being_loaded_is_marked_and_its_setup_is_left_alone() {
     let store = Switched::new();
     let (server, mut app, mut adapters) = daemon(&store);
@@ -337,7 +332,6 @@ async fn a_session_being_loaded_is_marked_and_its_setup_is_left_alone() {
 /// cannot be read is enough) still starts, and still does what needs no list: a half-loaded
 /// session is dropped, a mark left without its session is cleared, and a turn that was
 /// under way is closed when its session is opened.
-#[tokio::test]
 async fn a_daemon_starts_and_tidies_up_although_its_sessions_cannot_be_listed() {
     let store = Switched::new();
     {
@@ -382,3 +376,12 @@ async fn a_daemon_starts_and_tidies_up_although_its_sessions_cannot_be_listed() 
     assert_eq!(stored.state.as_deref(), Some("idle"));
     server.shutdown().await;
 }
+
+common::on_both_runtimes!(
+    an_entry_and_the_summary_it_changes_are_stored_in_one_step,
+    an_addon_reads_the_last_update_of_a_kind_without_the_log_being_read,
+    a_deletion_the_daemon_could_not_finish_is_finished_by_the_next_one,
+    a_deletion_that_still_cannot_be_finished_at_start_is_finished_when_asked_again,
+    a_session_being_loaded_is_marked_and_its_setup_is_left_alone,
+    a_daemon_starts_and_tidies_up_although_its_sessions_cannot_be_listed,
+);
