@@ -10,8 +10,8 @@ mod common;
 use archipel_server::{
     Addon, Handle, Server,
     addon::{
-        Agent, AgentNotification, AgentRequest, Answer, Cx, Flow, Info, Keep, Kind, MethodCall,
-        Notification, Outcome, Request, Response, Update, Verdict,
+        Agent, AgentNotification, AgentRequest, Answer, AppRequest, Cx, Flow, Info, Keep, Kind,
+        MethodCall, Notification, Outcome, Request, Response, Update, Verdict,
     },
 };
 use archipel_transport::Link;
@@ -1881,4 +1881,265 @@ async fn a_request_to_an_adapter_that_is_not_running_fails_at_once() {
         "{traced:?}"
     );
     t.server.shutdown().await;
+}
+
+fn info(id: &'static str) -> Info {
+    Info {
+        id,
+        kind: Kind::Fix,
+        summary: "",
+        because: "",
+        until: "",
+        scenario: None,
+    }
+}
+
+/// Knows its agent by the adapter's name alone, as the addons for a harness that is one
+/// plain entry in `config.json` do.
+struct ByAdapter(Trace);
+
+impl Addon for ByAdapter {
+    fn info(&self) -> Info {
+        info("test.by-adapter")
+    }
+
+    fn applies(&self, agent: &Agent<'_>) -> bool {
+        agent.adapter == Some("demo-acp")
+    }
+
+    fn request(&mut self, _cx: &mut Cx<'_>, request: &mut Request<'_>) -> Verdict {
+        let line = format!("request {}", request.method);
+        self.0.lock().unwrap().push(line);
+        Verdict::Pass
+    }
+
+    fn stopped(&mut self, _cx: &mut Cx<'_>, agent: &Agent<'_>, why: &str) {
+        let (adapter, version) = (agent.adapter, agent.version);
+        let fork = agent.capabilities.map(|all| all["session"]["fork"].clone());
+        let line = format!("stopped {adapter:?} {version:?} {fork:?}: {why}");
+        self.0.lock().unwrap().push(line);
+    }
+}
+
+#[tokio::test]
+async fn an_addon_that_knows_its_agent_by_the_adapters_name_is_told_when_it_stops() {
+    let trace = Trace::default();
+    let (launched, mut adapters) = mpsc::unbounded_channel();
+    let server = Server::builder()
+        .agent(agent("plain", None, launched))
+        .addon(ByAdapter(trace.clone()))
+        .start();
+    let (mut app, theirs) = Link::pair();
+    server.connect(theirs);
+    ask(&app, 1, "session/new", json!({"cwd": "/work"})).await;
+    let mut adapter = started(&mut adapters).await;
+    let new = next(&mut adapter).await;
+    answer(&adapter, &new, json!({"sessionId": "s1"})).await;
+    response(&mut app, 1).await;
+
+    // The adapter's process ends. The addon is told, with the adapter that stopped: by the
+    // time the hook runs the agent has no adapter any more, and the addon would otherwise
+    // not be recognised as the one this is for.
+    drop(adapter);
+    ask(&app, 2, "session/prompt", prompt("again")).await;
+    let mut adapter = adapters.recv().await.unwrap();
+    assert_eq!(next(&mut adapter).await["method"], "initialize");
+    let traced = trace.lock().unwrap().clone();
+    assert_eq!(
+        traced,
+        [
+            // `initialize` itself is not shown: the name is not known yet.
+            "request session/new",
+            r#"stopped Some("demo-acp") Some("1.2.3") Some(Null): the agent process stopped"#,
+        ]
+    );
+    server.shutdown().await;
+}
+
+/// Asks the adapter again whenever it gets an answer. With [`Echo`] nearer the adapter,
+/// which answers at once, the two would go on for ever inside one hook.
+struct Again(Arc<Mutex<usize>>);
+
+impl Addon for Again {
+    fn info(&self) -> Info {
+        info("test.again")
+    }
+
+    fn request(&mut self, cx: &mut Cx<'_>, request: &mut Request<'_>) -> Verdict {
+        if request.method == "session/prompt" {
+            cx.call("loop/ping", json!({}));
+        }
+        Verdict::Pass
+    }
+
+    fn reply(&mut self, cx: &mut Cx<'_>, _id: u64, _outcome: &Outcome) {
+        *self.0.lock().unwrap() += 1;
+        cx.call("loop/ping", json!({}));
+    }
+}
+
+struct Echo;
+
+impl Addon for Echo {
+    fn info(&self) -> Info {
+        info("test.echo")
+    }
+
+    fn request(&mut self, _cx: &mut Cx<'_>, request: &mut Request<'_>) -> Verdict {
+        if request.method == "loop/ping" {
+            return Verdict::Answer(json!({}));
+        }
+        Verdict::Pass
+    }
+}
+
+#[tokio::test]
+async fn addons_that_set_each_other_off_without_end_are_stopped_and_the_daemon_lives() {
+    let replies = Arc::new(Mutex::new(0));
+    let (launched, mut adapters) = mpsc::unbounded_channel();
+    let server = Server::builder()
+        .agent(agent("demo", None, launched))
+        .addon(Again(replies.clone()))
+        .addon(Echo)
+        .start();
+    let (mut app, theirs) = Link::pair();
+    server.connect(theirs);
+    ask(&app, 1, "session/new", json!({"cwd": "/work"})).await;
+    let mut adapter = started(&mut adapters).await;
+    let new = next(&mut adapter).await;
+    answer(&adapter, &new, json!({"sessionId": "s1"})).await;
+    response(&mut app, 1).await;
+
+    // Each answer makes the addon ask again, from inside the hook that was told. That
+    // stops at a depth, where what it asks for is dropped. The message it was looking at
+    // when it all began goes on, and so does the daemon.
+    for round in 1..=2 {
+        ask(&app, 1 + round, "session/prompt", prompt("go")).await;
+        let asked = next(&mut adapter).await;
+        assert_eq!(asked["method"], "session/prompt");
+        answer(&adapter, &asked, json!({"messageId": "m"})).await;
+        let (answered, _) = response(&mut app, 1 + round).await;
+        assert_eq!(answered["result"]["messageId"], "m");
+        assert_eq!(*replies.lock().unwrap(), 16 * round as usize);
+    }
+    server.shutdown().await;
+}
+
+/// Refuses with error data of its own, wherever an addon can refuse.
+struct Picky(Option<u64>);
+
+impl Picky {
+    fn no(data: Value) -> Verdict {
+        Verdict::RefuseWith {
+            code: -32602,
+            message: "not offered".to_owned(),
+            data,
+        }
+    }
+}
+
+impl Addon for Picky {
+    fn info(&self) -> Info {
+        info("test.picky")
+    }
+
+    fn app_request(&mut self, _cx: &mut Cx<'_>, request: &mut AppRequest<'_>) -> Verdict {
+        if request.params["prompt"][0]["text"] == "from the app" {
+            return Self::no(json!({"offered": ["a", "b"]}));
+        }
+        Verdict::Pass
+    }
+
+    fn request(&mut self, _cx: &mut Cx<'_>, request: &mut Request<'_>) -> Verdict {
+        match request.params["prompt"][0]["text"].as_str() {
+            Some("to the adapter") => Self::no(json!({"offered": ["a"], "addon": "somebody else"})),
+            Some("held") => {
+                self.0 = Some(request.id);
+                Verdict::Hold
+            }
+            _ => Verdict::Pass,
+        }
+    }
+
+    fn notification(&mut self, cx: &mut Cx<'_>, notification: &mut Notification<'_>) -> Keep {
+        if notification.method == "_x/picky/release"
+            && let Some(held) = self.0.take()
+        {
+            cx.release(held, Self::no(json!("plain")));
+        }
+        Keep::Yes
+    }
+
+    fn method(&mut self, _cx: &mut Cx<'_>, call: &MethodCall<'_>) -> Verdict {
+        if call.method == "_x/picky/no" {
+            return Self::no(json!([1, 2]));
+        }
+        Verdict::Pass
+    }
+
+    fn agent_request(&mut self, _cx: &mut Cx<'_>, request: &mut AgentRequest<'_>) -> Verdict {
+        if request.params["title"] == "no" {
+            return Self::no(json!({"offered": []}));
+        }
+        Verdict::Pass
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_carries_the_addons_own_data_next_to_its_id() {
+    let (launched, mut adapters) = mpsc::unbounded_channel();
+    let server = Server::builder()
+        .agent(agent("demo", None, launched))
+        .addon(Picky(None))
+        .start();
+    let (mut app, theirs) = Link::pair();
+    server.connect(theirs);
+    ask(&app, 1, "session/new", json!({"cwd": "/work"})).await;
+    let mut adapter = started(&mut adapters).await;
+    let new = next(&mut adapter).await;
+    answer(&adapter, &new, json!({"sessionId": "s1"})).await;
+    response(&mut app, 1).await;
+
+    // The addon's id is always there and always the daemon's word. Data that is no object
+    // is put next to it.
+    let id = "test.picky";
+    ask(&app, 2, "session/prompt", prompt("from the app")).await;
+    let (refused, _) = response(&mut app, 2).await;
+    assert_eq!(refused["error"]["code"], -32602);
+    assert_eq!(refused["error"]["message"], "not offered");
+    assert_eq!(
+        refused["error"]["data"],
+        json!({"addon": id, "offered": ["a", "b"]})
+    );
+    ask(&app, 3, "session/prompt", prompt("to the adapter")).await;
+    let (refused, _) = response(&mut app, 3).await;
+    assert_eq!(
+        refused["error"]["data"],
+        json!({"addon": id, "offered": ["a"]})
+    );
+    ask(&app, 4, "_x/picky/no", json!({})).await;
+    let (refused, _) = response(&mut app, 4).await;
+    assert_eq!(
+        refused["error"]["data"],
+        json!({"addon": id, "data": [1, 2]})
+    );
+    ask(&app, 5, "session/prompt", prompt("held")).await;
+    let release = json!({"jsonrpc": "2.0", "method": "_x/picky/release", "params": {}});
+    app.tx.send(release).await.unwrap();
+    let (refused, _) = response(&mut app, 5).await;
+    assert_eq!(
+        refused["error"]["data"],
+        json!({"addon": id, "data": "plain"})
+    );
+    // In the user's place, towards the adapter.
+    let approval = json!({"jsonrpc": "2.0", "id": 9, "method": "session/request_permission",
+        "params": {"sessionId": "s1", "title": "no", "options": []}});
+    adapter.tx.send(approval).await.unwrap();
+    let refused = next(&mut adapter).await;
+    assert_eq!(refused["id"], 9);
+    assert_eq!(
+        refused["error"]["data"],
+        json!({"addon": id, "offered": []})
+    );
+    server.shutdown().await;
 }

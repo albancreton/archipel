@@ -37,7 +37,7 @@ An addon can do three things: react to every message that passes, send messages 
 
 | Message | Hook | The addon may |
 |---|---|---|
-| A request to the adapter: an app's, the daemon's own (`initialize`, the `session/resume` that wakes a session, `session/list`), or another addon's | `request` | Change the params; refuse it; answer it itself; hold it |
+| A request to the adapter: an app's, the daemon's own (`initialize`, the `session/resume` that wakes a session, `session/list`), or another addon's | `request` | Change the params; refuse it, with error data of its own if it likes; answer it itself; hold it |
 | The answer to such a request | `response` | Change it, also from an error to a result or back; hold it. It gets the request's method and params, and the same number as `request` did |
 | A notification to the adapter, such as `session/cancel` | `notification` | Change it; drop it; hold it |
 | A `session/update` from the adapter | `update` | Change it; drop it; hold it, before it is logged and passed to apps |
@@ -55,6 +55,7 @@ Every message carries a number (`id`) and who it is from (`from`: an app with it
 | `cx.release(id, Pass)` | Goes on as it is | Goes on as it is | Goes on as it is |
 | `cx.release_with(id, content)` | Goes on with these params | Goes on with this result | Goes on with these params, or this update body |
 | `cx.release(id, Answer / Refuse)` | Ends here with that outcome | Goes on with that outcome | Dropped |
+| `cx.release(id, Hold)` | Nothing: it stays held | Nothing | Nothing |
 | `cx.discard(id)` | Ends as an error, since somebody waits | Goes on as an error | Dropped |
 
 Nothing else waits behind a held message. A held approval is neither logged nor shown to apps until it goes on. A held update is logged when it is released, so after the ones that overtook it.
@@ -116,13 +117,15 @@ Two more methods describe the addon: `info()` (its id, kind, what it does, what 
 The first addon added is nearest the app, the last nearest the adapter. A message towards the adapter passes them first to last; a message towards the app last to first.
 
 - An addon that answers a request itself is the adapter as far as the layers nearer the app can tell: they see the response, the layers nearer the adapter see nothing. The same holds the other way round for a request of the adapter answered in the user's place.
-- What an addon sends itself starts at its own layer and passes only the layers beyond it, in the direction it travels. Its request and its notification to the adapter pass the layers nearer the adapter. Its update, its notification to apps and its request of the user pass the layers nearer the app, which may change, answer or hold them like an adapter's. The answer comes back through the same layers and stops at the addon that asked. An addon is never shown its own messages.
+- What an addon sends itself starts at its own layer and passes only the layers beyond it, in the direction it travels. Its request and its notification to the adapter pass the layers nearer the adapter. Its update, its notification to apps and its request of the user pass the layers nearer the app, which may change, answer or hold them like an adapter's. The answer comes back through the same layers and stops at the addon that asked. So on the adapter side an addon is never shown its own messages.
+- Two things do come back to the addon that caused them. On the app side everything passes `to_app` of every addon, its own included. And what the daemon sends an adapter to carry out a `cx.app_call` is the daemon's request: it passes every addon's `request`, the caller's too, marked as from that addon. An addon that must not react to its own work checks `from`.
 - A released message goes on from the layer that held it.
 
 ### Rules an addon lives by
 
 - The daemon handles one message at a time on one task and calls the hooks from there. A hook returns quickly and does not block. An addon that has to wait holds the message and releases it from a later hook.
 - What an addon asks for through `Cx` happens when its hook returns, before the message it was looking at moves on. So a request it sends from the `request` hook reaches the adapter before the request it was looking at.
+- Carrying out what an addon asked for can run other hooks, which may ask for more. That may nest 16 levels deep. What is asked for beyond that is dropped, and the daemon says so on its error output: two addons that answer each other without end would otherwise take the daemon down.
 - The daemon puts no time limit on a hold. A held message that is never released stays held, unless its adapter stops: then held requests and responses fail, a held answer is recorded as cancelled, and the rest is dropped. An addon that wants a limit sets a timer.
 - An addon keeps no state that must survive a restart. What it needs to know about a session it reads from the log. What it keeps about a session in memory it drops in `session_removed`, and what it keeps about an adapter's turns in `stopped`.
 - What an addon sends goes to the adapter of the message it is looking at. For a method call or a notification under `_x/` that is the adapter of the session the params name, or the first agent.

@@ -78,6 +78,12 @@ use tokio::sync::mpsc;
 /// still being answered.
 const MAX_EARLY_UPDATES: usize = 1000;
 
+/// How deep what addons ask for may nest: an addon's hook asks for something, carrying that
+/// out runs a hook that asks for something, and so on. The addons the library ships stay
+/// under a handful. Each level is a few calls deep on the stack: measured in a debug build,
+/// 64 levels of the simplest chain fit a thread's 2 MiB and 128 do not.
+const MAX_NESTED_EFFECTS: usize = 16;
+
 /// How many app requests may wait for one adapter to answer `initialize`.
 const MAX_WAITING: usize = 1024;
 
@@ -170,6 +176,8 @@ pub(crate) struct Daemon {
     app_calls: HashMap<(u64, u64), String>,
     /// The app a replay is being sent to right now, and what its session said meanwhile.
     replaying: Option<Replaying>,
+    /// How deep the daemon is in what addons asked for. See [`Daemon::effect`].
+    nesting: usize,
     /// Sessions the harness has deleted while the daemon's copy could not be removed. A
     /// second `session/delete` only has the copy left to remove.
     undeleted: BTreeSet<String>,
@@ -498,6 +506,9 @@ struct Agent {
     last_error: Option<String>,
     /// The last start failed because the program was not found.
     missing: bool,
+    /// While its adapter is being stopped: that adapter's `initialize` result, so that the
+    /// addons which know an agent by its adapter are still told of the stop.
+    stopping: Option<Value>,
 }
 
 /// A started adapter process and the daemon's open business with it.
@@ -653,6 +664,7 @@ impl Daemon {
                         running: None,
                         last_error: None,
                         missing: false,
+                        stopping: None,
                     };
                     (agent.spec.id.clone(), agent)
                 })
@@ -677,6 +689,7 @@ impl Daemon {
             asked: HashMap::new(),
             app_calls: HashMap::new(),
             replaying: None,
+            nesting: 0,
             undeleted: BTreeSet::new(),
         }
     }
@@ -972,11 +985,14 @@ impl Daemon {
                     return self.hold(index, &agent_id, id, HeldWhat::Edge(edge.into()));
                 }
                 Some(addon::Verdict::Answer(result)) => addon::Outcome::Result(result),
-                Some(addon::Verdict::Refuse { code, message }) => addon::Outcome::Error {
+                Some(addon::Verdict::Refuse { code, message }) => {
+                    self.refusal(index, code, message, None)
+                }
+                Some(addon::Verdict::RefuseWith {
                     code,
                     message,
-                    data: Some(json!({"addon": self.addon_id(index)})),
-                },
+                    data,
+                }) => self.refusal(index, code, message, Some(data)),
             };
             // Only a request is answered. Anything else an addon stops is dropped.
             if matches!(edge.kind, EdgeKind::Request) {
@@ -2337,9 +2353,16 @@ impl Daemon {
                     return self.reply(call.client, &call.id, result);
                 }
                 Some(addon::Verdict::Refuse { code, message }) => {
-                    let data = json!({"addon": self.addon_id(index)});
-                    let refusal = wire::error_with(&call.id, code, &message, data);
-                    return self.send(call.client, refusal);
+                    let refusal = self.refusal(index, code, message, None);
+                    return self.send(call.client, wire::relay(&call.id, &refusal.to_json()));
+                }
+                Some(addon::Verdict::RefuseWith {
+                    code,
+                    message,
+                    data,
+                }) => {
+                    let refusal = self.refusal(index, code, message, Some(data));
+                    return self.send(call.client, wire::relay(&call.id, &refusal.to_json()));
                 }
             }
         }
@@ -2891,9 +2914,10 @@ impl Daemon {
     /// The agent as an addon sees it.
     fn agent_view<'a>(agents: &'a IndexMap<String, Agent>, agent_id: &'a str) -> addon::Agent<'a> {
         let agent = agents.get(agent_id);
-        let info = agent
-            .and_then(|agent| agent.running.as_ref())
-            .and_then(|adapter| adapter.initialized.as_ref());
+        let info = agent.and_then(|agent| match &agent.running {
+            Some(adapter) => adapter.initialized.as_ref(),
+            None => agent.stopping.as_ref(),
+        });
         addon::Agent {
             id: agent_id,
             harness: agent.and_then(|agent| agent.spec.harness.as_deref()),
@@ -2901,6 +2925,28 @@ impl Daemon {
             version: info.and_then(|result| text(result, "/info/version")),
             capabilities: info.and_then(|result| result.get("capabilities")),
             os: std::env::consts::OS,
+        }
+    }
+
+    /// The error an addon refuses with. Its `data` says which addon it was, next to
+    /// whatever the addon put there.
+    fn refusal(
+        &self,
+        index: usize,
+        code: i64,
+        message: String,
+        data: Option<Value>,
+    ) -> addon::Outcome {
+        let mut data = match data {
+            Some(Value::Object(fields)) => Value::Object(fields),
+            Some(other) => json!({ "data": other }),
+            None => json!({}),
+        };
+        data["addon"] = self.addon_id(index).into();
+        addon::Outcome::Error {
+            code,
+            message,
+            data: Some(data),
         }
     }
 
@@ -2978,8 +3024,30 @@ impl Daemon {
     }
 
     /// Carries out one thing the addon `index` asked for while looking at a message of
-    /// `agent_id`. What it sends starts beyond its own layer, in the direction it travels.
+    /// `agent_id`. What it sends an adapter starts beyond its own layer; what it sends the
+    /// apps starts below its own layer on the adapter side, and passes every layer's
+    /// `to_app`, its own too.
+    ///
+    /// This happens before the message the addon was looking at moves on, so it runs inside
+    /// the hook's own call. What it sets off may run hooks that ask for more, and so on:
+    /// addons that answer each other without end would overflow the stack and take the
+    /// daemon down. Past [`MAX_NESTED_EFFECTS`] levels an effect is dropped instead, and
+    /// the daemon says so.
     fn effect(&mut self, index: usize, agent_id: &str, effect: addon::Effect) {
+        if self.nesting >= MAX_NESTED_EFFECTS {
+            eprintln!(
+                "archipel: dropped what addon {} asked for ({}): addons set each other off {MAX_NESTED_EFFECTS} levels deep",
+                self.addon_id(index),
+                effect_name(&effect),
+            );
+            return;
+        }
+        self.nesting += 1;
+        self.carry_out(index, agent_id, effect);
+        self.nesting -= 1;
+    }
+
+    fn carry_out(&mut self, index: usize, agent_id: &str, effect: addon::Effect) {
         self.ids += 1;
         let number = self.ids;
         match effect {
@@ -3070,12 +3138,13 @@ impl Daemon {
                         Release::Outcome(addon::Outcome::Result(result))
                     }
                     addon::Verdict::Refuse { code, message } => {
-                        Release::Outcome(addon::Outcome::Error {
-                            code,
-                            message,
-                            data: Some(json!({"addon": self.addon_id(index)})),
-                        })
+                        Release::Outcome(self.refusal(index, code, message, None))
                     }
+                    addon::Verdict::RefuseWith {
+                        code,
+                        message,
+                        data,
+                    } => Release::Outcome(self.refusal(index, code, message, Some(data))),
                 };
                 self.release(index, id, how);
             }
@@ -3264,11 +3333,15 @@ impl Daemon {
                     return self.settle(agent_id, index, sent, addon::Outcome::Result(result));
                 }
                 Some(addon::Verdict::Refuse { code, message }) => {
-                    let outcome = addon::Outcome::Error {
-                        code,
-                        message,
-                        data: Some(json!({"addon": self.addon_id(index)})),
-                    };
+                    let outcome = self.refusal(index, code, message, None);
+                    return self.settle(agent_id, index, sent, outcome);
+                }
+                Some(addon::Verdict::RefuseWith {
+                    code,
+                    message,
+                    data,
+                }) => {
+                    let outcome = self.refusal(index, code, message, Some(data));
                     return self.settle(agent_id, index, sent, outcome);
                 }
             }
@@ -3500,11 +3573,14 @@ impl Daemon {
                     return self.hold(index, agent_id, ask.request, HeldWhat::Ask(ask.into()));
                 }
                 Some(addon::Verdict::Answer(result)) => addon::Outcome::Result(result),
-                Some(addon::Verdict::Refuse { code, message }) => addon::Outcome::Error {
+                Some(addon::Verdict::Refuse { code, message }) => {
+                    self.refusal(index, code, message, None)
+                }
+                Some(addon::Verdict::RefuseWith {
                     code,
                     message,
-                    data: Some(json!({"addon": self.addon_id(index)})),
-                },
+                    data,
+                }) => self.refusal(index, code, message, Some(data)),
             };
             return self.answered_by(agent_id, index, ask, outcome);
         }
@@ -3949,6 +4025,7 @@ impl Daemon {
         };
         agent.last_error = Some(why.to_owned());
         agent.missing = false;
+        agent.stopping.clone_from(&adapter.initialized);
         // What addons held for this adapter ends with it. A call of an addon's own method
         // belongs to no adapter and stays.
         let held: Vec<u64> = self
@@ -4018,6 +4095,9 @@ impl Daemon {
                 addon.stopped(cx, &agent, why);
             });
         }
+        if let Some(agent) = self.agents.get_mut(agent_id) {
+            agent.stopping = None;
+        }
     }
 }
 
@@ -4047,6 +4127,22 @@ fn resume_params(record: &SessionRecord, replay: bool) -> Value {
         params["replayFrom"] = json!({"type": "start"});
     }
     params
+}
+
+fn effect_name(effect: &addon::Effect) -> &'static str {
+    match effect {
+        addon::Effect::Call { .. } => "call",
+        addon::Effect::Notify { .. } => "notify",
+        addon::Effect::Append { .. } => "append",
+        addon::Effect::Announce { .. } => "announce",
+        addon::Effect::Ask { .. } => "ask",
+        addon::Effect::AppCall { .. } => "app_call",
+        addon::Effect::Tell { .. } => "tell",
+        addon::Effect::Wake { .. } => "wake",
+        addon::Effect::Release { .. } | addon::Effect::ReleaseWith { .. } => "release",
+        addon::Effect::Discard { .. } => "discard",
+        addon::Effect::Withdraw { .. } => "withdraw",
+    }
 }
 
 /// An RFC 3339 time as milliseconds since the Unix epoch, whatever its offset and however
