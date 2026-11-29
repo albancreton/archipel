@@ -1,8 +1,8 @@
 //! The addons the library ships.
 //!
 //! One file per addon, in a folder named after what it is about: `acp` for any adapter,
-//! `claude`, `pi`, `antigravity`, `codex` and so on for one harness. To remove an addon, delete its file and its line
-//! in [`all`].
+//! `pi`, `antigravity`, `codex` and so on for one harness. To remove an addon, delete its
+//! file and its line in [`all`].
 //!
 //! Each addon's [`Info`](archipel_addon_api::Info) says what it stands in for and what has to
 //! happen upstream before it can go. `archipeld addons` prints them.
@@ -14,7 +14,7 @@ pub mod pi;
 #[cfg(test)]
 mod testing;
 
-use archipel_addon_api::{Addon, Kind};
+use archipel_addon_api::Addon;
 
 /// Every addon in this crate, in the order they should see messages.
 #[must_use]
@@ -34,19 +34,10 @@ pub fn all() -> Vec<Box<dyn Addon>> {
     ]
 }
 
-/// The addons that should be on unless there is a reason not to: the fixes.
-/// Features are a matter of taste and are switched on one by one.
-#[must_use]
-pub fn recommended() -> Vec<Box<dyn Addon>> {
-    all()
-        .into_iter()
-        .filter(|addon| addon.info().kind == Kind::Fix)
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use archipel_addon_api::Kind;
     use std::collections::BTreeSet;
 
     #[test]
@@ -98,20 +89,5 @@ mod tests {
                 assert!(!addon.applies(&agent(None)), "{}", addon.info().id);
             }
         }
-    }
-
-    #[test]
-    fn the_recommended_addons_are_the_fixes() {
-        let fixes = all()
-            .iter()
-            .filter(|addon| addon.info().kind == Kind::Fix)
-            .count();
-        let recommended = recommended();
-        assert_eq!(recommended.len(), fixes);
-        assert!(
-            recommended
-                .iter()
-                .all(|addon| addon.info().kind == Kind::Fix)
-        );
     }
 }
