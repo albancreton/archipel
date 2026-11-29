@@ -95,13 +95,27 @@ where
             match read_line(&mut reader, &mut line, MAX_MESSAGE).await {
                 Ok(Read::Line) => {}
                 Ok(Read::End) => return Closed::Ended,
-                Ok(Read::TooLong) => return Closed::TooLong,
-                Err(error) => return Closed::Failed(error),
+                Ok(Read::TooLong) => {
+                    tracing::warn!(
+                        limit = MAX_MESSAGE,
+                        "a link was closed: its peer sent a line longer than a message may be"
+                    );
+                    return Closed::TooLong;
+                }
+                Err(error) => {
+                    tracing::debug!(error = %error, "a link was closed: it could not be read");
+                    return Closed::Failed(error);
+                }
             }
-            if let Ok(message) = serde_json::from_slice::<Value>(&line)
-                && in_tx.send(message).await.is_err()
-            {
-                return Closed::Dropped;
+            match serde_json::from_slice::<Value>(&line) {
+                Ok(message) => {
+                    if in_tx.send(message).await.is_err() {
+                        return Closed::Dropped;
+                    }
+                }
+                Err(_) => {
+                    tracing::debug!(bytes = line.len(), "a line that is not JSON was skipped");
+                }
             }
         }
     });
@@ -114,7 +128,8 @@ where
             if written.is_ok() {
                 written = writer.flush().await;
             }
-            if written.is_err() {
+            if let Err(error) = &written {
+                tracing::debug!(error = %error, "a link stopped taking what it is sent");
                 break;
             }
         }

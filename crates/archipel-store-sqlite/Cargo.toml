@@ -10,6 +10,7 @@ publish = false
 archipel-core = { path = "../archipel-core" }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde_json = "1.0.154"
+tracing.workspace = true
 
 [lints]
 workspace = true

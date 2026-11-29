@@ -16,6 +16,7 @@ tokio = { version = "1.54.1", features = ["rt", "sync", "macros", "time"] }
 serde_json = "1.0.154"
 indexmap = "2.14.2"
 archipel-schema = { version = "0.2.0", path = "../archipel-schema" }
+tracing.workspace = true
 
 [lints]
 workspace = true

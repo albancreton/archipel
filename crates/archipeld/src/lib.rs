@@ -43,12 +43,13 @@ use tokio::{
     signal::unix::{SignalKind, signal},
     sync::mpsc,
 };
+use tracing_subscriber::filter::{LevelFilter, Targets};
 
 const USAGE: &str = "\
 archipeld: the archipel daemon
 
   archipeld [--home DIR] [--ws ADDR [--ws-exposed]] [--fake TRANSCRIPT [--fake-speed N]]
-            [--agent-stderr]
+            [--agent-stderr] [--log LEVEL]
   archipeld [--home DIR] pair [--scope SCOPE] [--name NAME] [--minutes N]
   archipeld [--home DIR] token add NAME [--scope observe|interact|extend|admin]
   archipeld [--home DIR] token list
@@ -85,6 +86,19 @@ archipeld: the archipel daemon
                      in the config. What else the config says still applies
   --fake-speed N     pace of the fake agent: 1 as recorded (default), 0 without pauses
   --agent-stderr     show what adapters print on stderr
+  --log LEVEL        how much the daemon says of its work on stderr: off, error, warn, info
+                     (default), debug or trace. Without it, $ARCHIPEL_LOG says. Each line has
+                     the time, the level, the part of the daemon and what happened, with the
+                     ids it is about (app, agent, session, addon): never a token, a pairing
+                     code, or what a message holds.
+                       info   apps connecting and leaving, agents starting and stopping with
+                              the reason, sessions made and removed, tokens used and refused
+                       debug  also what addons hold, what is dropped or skipped, attaches
+                       trace  also one line for every message, with its kind
+                     One part can be given a level of its own, as in
+                     `--log warn,archipel_server=debug`: the parts are archipeld,
+                     archipel_server, archipel_agents, archipel_transport and
+                     archipel_store_sqlite.
 
 The daemon stops, ending its turns and closing its log, on SIGINT (Ctrl-C), SIGTERM and SIGHUP.
 Its adapters are asked to end and have two seconds for it before they are killed, each with
@@ -141,6 +155,46 @@ struct Config {
     /// Addon id to on or off, for those that should differ from their default.
     #[serde(default)]
     addons: BTreeMap<String, bool>,
+}
+
+/// Which of its events the daemon writes to stderr: what `--log` says, else what
+/// `$ARCHIPEL_LOG` says, else those of level `info` and above.
+///
+/// A level alone is for everything. A list such as `warn,archipel_server=debug` gives parts
+/// of the daemon a level of their own.
+fn log_filter(given: Option<String>) -> Result<Targets, Failure> {
+    let (text, from) = match given {
+        Some(text) => (text, "--log"),
+        None => match std::env::var("ARCHIPEL_LOG") {
+            Ok(text) if !text.trim().is_empty() => (text, "ARCHIPEL_LOG:"),
+            _ => return Ok(Targets::new().with_default(LevelFilter::INFO)),
+        },
+    };
+    let wrong = || {
+        format!(
+            "{from} {text}: not off, error, warn, info, debug or trace, nor a list such as              `warn,archipel_server=debug`"
+        )
+    };
+    // A word that is no level would be taken for a part of the daemon, and silence the rest.
+    let meant = text.split(',').all(|part| {
+        let level = part.rsplit('=').next().unwrap_or_default().trim();
+        level.parse::<LevelFilter>().is_ok()
+    });
+    if !meant {
+        return Err(wrong().into());
+    }
+    text.trim().parse().map_err(|_| wrong().into())
+}
+
+/// Has the daemon's events written to stderr, one line each. A program that hosts the
+/// daemon and listens to the events in its own way keeps that: the first to ask is served.
+fn write_events(filter: Targets) {
+    use tracing_subscriber::{layer::SubscriberExt as _, util::SubscriberInitExt as _};
+    let to_stderr = tracing_subscriber::fmt::layer().with_writer(io::stderr);
+    let _ = tracing_subscriber::registry()
+        .with(filter)
+        .with(to_stderr)
+        .try_init();
 }
 
 fn parse_scope(text: &str) -> Result<Scope, Failure> {
@@ -238,9 +292,21 @@ async fn serve_pairing(home: PathBuf, mut link: Link, pairing: Pairing) {
                 .await;
                 match exchanged {
                     Ok(Ok((token, name, scope))) => {
+                        tracing::info!(
+                            token = %name,
+                            scope = ?scope,
+                            "a pairing code was exchanged for a token"
+                        );
                         json!({"result": {"token": token, "scope": scope, "name": name}})
                     }
-                    Ok(Err((code, message))) => refusal(code, &message),
+                    Ok(Err((code, message))) => {
+                        tracing::warn!(
+                            code,
+                            reason = %message,
+                            "a pairing code was not exchanged for a token"
+                        );
+                        refusal(code, &message)
+                    }
                     Err(error) => refusal(-32603, &error.to_string()),
                 }
             } else {
@@ -547,7 +613,9 @@ pub async fn main(addons: Vec<Box<dyn Addon>>) -> ExitCode {
 
 /// [`main`] with the command line given (without the program's name) and the failure
 /// returned instead of printed: for a program that reads its own command line first, and
-/// for tests. It installs the handlers of SIGINT, SIGTERM and SIGHUP for the whole process.
+/// for tests. It installs the handlers of SIGINT, SIGTERM and SIGHUP for the whole process,
+/// and the `tracing` subscriber that writes the daemon's events to stderr unless the program
+/// has installed one of its own.
 ///
 /// # Errors
 /// When the command line or the config cannot be meant, when the daemon cannot start, when
@@ -566,6 +634,7 @@ pub async fn run(
         return Ok(());
     }
     let home = args::home(value(&mut args, "--home")?)?;
+    let events = log_filter(value(&mut args, "--log")?)?;
     let ws_addr = value(&mut args, "--ws")?;
     let ws_exposed = switch(&mut args, "--ws-exposed");
     let command = match args.first().map(String::as_str) {
@@ -611,6 +680,14 @@ pub async fn run(
         return Ok(());
     }
 
+    // From here on the daemon runs. What it says of its work is for whoever runs it; what
+    // the program itself says (where it listens, why it does not start) is printed as it is.
+    write_events(events);
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        home = %home.display(),
+        "archipeld starts"
+    );
     let socket = home.join("daemon.sock");
     let local = LocalServer::bind(&socket)?;
     // Everything that can refuse the start comes before the first agent or connection.
@@ -673,13 +750,13 @@ pub async fn run(
     // A closed terminal, or a service manager's way to say stop: the turns are ended and the
     // log closed as for the others, where the default would be to die with both open.
     let mut hangup = signal(SignalKind::hangup())?;
-    loop {
+    let asked = loop {
         tokio::select! {
             link = local.accept() => match link {
                 Ok(link) => server.connect(link),
                 Err(error) => {
-                    eprintln!("archipeld: the local socket is lost: {error}");
-                    break;
+                    tracing::error!(error = %error, "the local socket is lost");
+                    break None;
                 }
             },
             Some((link, grant)) = accepted.recv() => match grant {
@@ -703,10 +780,13 @@ pub async fn run(
                 wait_for_adapters().await;
                 return Err(stopped.into());
             }
-            _ = interrupt.recv() => break,
-            _ = terminate.recv() => break,
-            _ = hangup.recv() => break,
+            _ = interrupt.recv() => break Some("SIGINT"),
+            _ = terminate.recv() => break Some("SIGTERM"),
+            _ = hangup.recv() => break Some("SIGHUP"),
         }
+    };
+    if let Some(signal) = asked {
+        tracing::info!(signal, "asked to stop");
     }
     eprintln!("archipeld: stopping");
     let stopping = async {

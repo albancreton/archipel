@@ -226,7 +226,14 @@ impl Feed {
                         count.fetch_add(1, Ordering::Release);
                     }
                     // The app is gone, or reads nothing: the daemon lets go of it.
-                    _ => {
+                    stalled => {
+                        if stalled.is_err() {
+                            tracing::warn!(
+                                app = client,
+                                seconds = REPLAY_STALL.as_secs(),
+                                "an app took nothing of a replay for too long and is dropped"
+                            );
+                        }
                         let _ = events.send(Event::ClientClosed { client }).await;
                         return;
                     }
@@ -420,6 +427,21 @@ enum HeldWhat {
     Answer(Box<Answered>),
 }
 
+impl HeldWhat {
+    /// What is held, as the daemon's events name it.
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Request(_) => "request",
+            Self::Response(..) => "response",
+            Self::Method(_) => "method",
+            Self::OneWay(_) => "notification",
+            Self::Edge(_) => "app message",
+            Self::Ask(_) => "question",
+            Self::Answer(_) => "answer",
+        }
+    }
+}
+
 /// How an addon ends a hold.
 enum Release {
     /// The message goes on, with other content if given.
@@ -436,12 +458,25 @@ struct Logs<'a> {
 }
 
 impl Logs<'_> {
+    /// What the store read, or nothing when it could not. The addon is then shown a session
+    /// without what it asked for, so whoever runs the daemon is told why.
+    fn read<T>(session_id: &str, read: Result<T, StoreError>) -> Option<T> {
+        read.map_err(|error| {
+            tracing::warn!(
+                session = %session_id,
+                error = %error,
+                "an addon was not shown what it asked of a session's log, which could not be read"
+            );
+        })
+        .ok()
+    }
+
     /// The updates of the session itself, oldest first.
     fn own_updates(&self, session_id: &str) -> Vec<Value> {
         let entries = self
             .roots
             .get(session_id)
-            .and_then(|root| self.store.after(root, 0).ok())
+            .and_then(|root| Self::read(session_id, self.store.after(root, 0)))
             .unwrap_or_default();
         entries
             .iter()
@@ -455,7 +490,7 @@ impl addon::Sessions for Logs<'_> {
     fn last_update(&self, session_id: &str, kind: &str) -> Option<Value> {
         let root = self.roots.get(session_id)?;
         // The store knows where it is: the log is not read for it.
-        let entry = self.store.last_update(root, session_id, kind).ok()??;
+        let entry = Self::read(session_id, self.store.last_update(root, session_id, kind))??;
         entry.update().cloned()
     }
 
@@ -465,7 +500,7 @@ impl addon::Sessions for Logs<'_> {
 
     fn session(&self, session_id: &str) -> Option<addon::SessionInfo> {
         let root = self.roots.get(session_id)?;
-        let record = self.store.session(root).ok()??;
+        let record = Self::read(session_id, self.store.session(root))??;
         Some(addon::SessionInfo {
             root: root.clone(),
             agent: record.agent_id,
@@ -651,6 +686,15 @@ fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
     value.pointer(pointer).and_then(Value::as_str)
 }
 
+/// What a record is, as the daemon's events name it: an update's kind, a request's method.
+/// Never what it holds.
+fn kind_of(record: &Record) -> &str {
+    match record {
+        Record::Update { update } => text(update, "/sessionUpdate").unwrap_or_default(),
+        Record::Request { method, .. } | Record::Resolved { method, .. } => method,
+    }
+}
+
 impl Daemon {
     pub(crate) fn new(
         agents: Vec<AgentSpec>,
@@ -721,6 +765,7 @@ impl Daemon {
         while let Some(event) = inbox.recv().await {
             match event {
                 Event::ClientOpened { client, scope, tx } => {
+                    tracing::info!(app = client, scope = scope_name(scope), "an app connected");
                     let entry = Client {
                         scope,
                         tx,
@@ -819,6 +864,13 @@ impl Daemon {
             None => entry.tx.try_send(message).is_ok(),
         };
         if !queued {
+            // One that has left is no fault. One that is there and does not read is.
+            if !entry.tx.is_closed() {
+                tracing::warn!(
+                    app = client,
+                    "an app does not read what it is sent fast enough and is dropped; it can attach again and catch up from the log"
+                );
+            }
             self.drop_client(client);
         }
     }
@@ -1065,12 +1117,19 @@ impl Daemon {
 
     /// Refuses a request because the session log could not be read or written.
     fn refuse_unstored(&mut self, client: u64, id: &Value, error: &StoreError) {
+        tracing::error!(
+            app = client,
+            error = %error,
+            "an app's request was refused: the session log cannot be used"
+        );
         let message = format!("the session log cannot be used: {error}");
         self.refuse(client, id, ext::ERROR_STORAGE, &message);
     }
 
     fn drop_client(&mut self, client: u64) {
-        self.clients.remove(&client);
+        if self.clients.remove(&client).is_some() {
+            tracing::info!(app = client, "an app left");
+        }
         for session in self.sessions.values_mut() {
             session.subscribers.remove(&client);
         }
@@ -1078,7 +1137,13 @@ impl Daemon {
         self.held
             .retain(|_, held| !matches!(&held.what, HeldWhat::Edge(edge) if edge.client == client));
         // If it was an extension, its namespace is free again and what waited on it fails.
-        self.extensions.retain(|_, serving| *serving != client);
+        self.extensions.retain(|namespace, serving| {
+            let stays = *serving != client;
+            if !stays {
+                tracing::info!(app = client, namespace = %namespace, "an extension left");
+            }
+            stays
+        });
         let orphaned: Vec<String> = self
             .extension_calls
             .iter()
@@ -1101,6 +1166,11 @@ impl Daemon {
         }
         let may_act = self.scope(client) >= Scope::Interact;
         let method = text(&message, "/method").map(str::to_owned);
+        tracing::trace!(
+            app = client,
+            method = method.as_deref(),
+            "a message from an app"
+        );
         match (method, message.get("id").cloned()) {
             (Some(method), Some(id)) => self.client_request(client, &method, id, message),
             // Notifications and answers act on a session. From an observer they are ignored.
@@ -1128,6 +1198,12 @@ impl Daemon {
                 Scope::Extend => "this needs the extend scope",
                 _ => "this connection may only observe",
             };
+            tracing::info!(
+                app = client,
+                scope = scope_name(self.scope(client)),
+                needed = scope_name(needed),
+                "an app's request was refused: its scope does not allow it"
+            );
             self.refuse(client, id, wire::FORBIDDEN, why);
         }
         allowed
@@ -1153,6 +1229,7 @@ impl Daemon {
                 if let (Some(name), Some(entry)) =
                     (text(&params, "/info/name"), self.clients.get_mut(&client))
                 {
+                    tracing::debug!(app = client, name, "an app said its name");
                     entry.name = Some(name.to_owned());
                 }
                 // The capabilities an app sees are those of the default agent, so it is
@@ -1596,6 +1673,11 @@ impl Daemon {
                         unstored: false,
                     },
                 );
+                tracing::info!(
+                    session = %session_id,
+                    agent = %known.agent,
+                    "a session of a harness is adopted: its history is asked for"
+                );
                 let call = Call::Resume {
                     root: session_id.to_owned(),
                 };
@@ -1624,7 +1706,14 @@ impl Daemon {
     /// When the store cannot remove it. Nothing is forgotten then: a session that is still
     /// in the store would come back in the next list.
     fn forget(&mut self, root: &str, why: addon::Removal) -> Result<(), StoreError> {
-        let stored = self.store.session(root).ok().flatten();
+        let stored = self.store.session(root).unwrap_or_else(|error| {
+            tracing::warn!(
+                session = %root,
+                error = %error,
+                "a session that is being removed could not be read first"
+            );
+            None
+        });
         self.store.delete_session(root)?;
         self.undeleted.remove(root);
         let session = self.sessions.remove(root);
@@ -1642,6 +1731,13 @@ impl Daemon {
             .collect();
         self.roots.retain(|_, of| of != root);
         self.requests.retain(|_, of| of != root);
+        tracing::info!(
+            session = %root,
+            agent = %agent_id,
+            why = ?why,
+            subagents = subagents.len(),
+            "a session was removed from the daemon's log"
+        );
         let gone = "the session was removed";
         if let Some(session) = session {
             // An addon that asked the user something is told; an adapter is too.
@@ -1713,8 +1809,18 @@ impl Daemon {
             return;
         };
         let (forked, record) = (session.forked, session.record.clone());
+        tracing::warn!(
+            session = %root,
+            agent = %record.agent_id,
+            forked,
+            "a session could not be loaded from its harness; the part that was loaded is dropped"
+        );
         if let Err(error) = self.forget(root, addon::Removal::Forgotten) {
-            eprintln!("archipel: {error}");
+            tracing::error!(
+                session = %root,
+                error = %error,
+                "a session that could not be loaded from its harness could not be removed either"
+            );
             return;
         }
         if forked {
@@ -1756,8 +1862,9 @@ impl Daemon {
         let records = match self.store.sessions() {
             Ok(records) => records,
             Err(error) => {
-                eprintln!(
-                    "archipel: no session was pruned, the sessions could not be read: {error}"
+                tracing::error!(
+                    error = %error,
+                    "no session was pruned: the sessions could not be read"
                 );
                 return;
             }
@@ -1777,9 +1884,19 @@ impl Daemon {
                 })
             })
             .collect();
+        if !old.is_empty() {
+            tracing::info!(
+                sessions = old.len(),
+                "sessions nobody touched for the retention time are pruned"
+            );
+        }
         for root in old {
             if let Err(error) = self.forget(&root, addon::Removal::Pruned) {
-                eprintln!("archipel: session {root} could not be removed: {error}");
+                tracing::error!(
+                    session = %root,
+                    error = %error,
+                    "a session could not be pruned"
+                );
             }
         }
     }
@@ -1824,6 +1941,13 @@ impl Daemon {
         if let Some(session) = self.sessions.get_mut(&root) {
             session.subscribers.insert(client);
         }
+        tracing::debug!(
+            app = client,
+            session = %root,
+            after = after,
+            head,
+            "an app attached to a session"
+        );
         self.send_replay(client, true, answer, replay);
     }
 
@@ -2055,7 +2179,14 @@ impl Daemon {
             // Another session's subagent has the id: that is not this agent's to take either.
             return (owner != agent || root != session_id).then(|| owner.clone());
         }
-        let stored = self.store.session(session_id).ok().flatten()?;
+        let stored = self.store.session(session_id).unwrap_or_else(|error| {
+            tracing::warn!(
+                session = %session_id,
+                error = %error,
+                "whether another agent has a session of this id could not be read"
+            );
+            None
+        })?;
         (stored.agent_id != agent).then_some(stored.agent_id)
     }
 
@@ -2065,6 +2196,12 @@ impl Daemon {
         let Some(owner) = self.other_owner(session_id, agent) else {
             return false;
         };
+        tracing::warn!(
+            session = %session_id,
+            agent = %agent,
+            owner = %owner,
+            "a new session was refused: another agent's session has its id"
+        );
         let why = format!(
             "the agent gave the session an id that a session of the agent `{owner}` has ({session_id})"
         );
@@ -2094,6 +2231,12 @@ impl Daemon {
         else {
             return false;
         };
+        tracing::debug!(
+            app = client,
+            session = %session_id,
+            pid = held.pid,
+            "an app's request was refused: another process of the harness has the session open"
+        );
         let message = format!(
             "this session is open in another process of the agent (pid {}{}); fork it to continue here",
             held.pid,
@@ -2486,6 +2629,7 @@ impl Daemon {
                 "another connection serves this namespace",
             );
         }
+        tracing::info!(app = client, namespace, "an extension registered");
         self.extensions.insert(namespace.to_owned(), client);
         self.reply(client, id, json!({}));
     }
@@ -2668,6 +2812,11 @@ impl Daemon {
                 unstored: false,
             },
         );
+        tracing::debug!(
+            session = %session_id,
+            unanswered = unanswered.len(),
+            "a session was read from the log"
+        );
         // Whatever was in flight when the previous daemon stopped is over.
         for request in unanswered.values() {
             if let Record::Request { method, .. } = &request.record {
@@ -2696,24 +2845,29 @@ impl Daemon {
     fn close_interrupted(&mut self) {
         let marked = |store: &dyn Store, mark: Mark| {
             store.marked(mark).unwrap_or_else(|error| {
-                eprintln!(
-                    "archipel: could not read which sessions are marked as {}: {error}",
-                    mark.name()
+                tracing::error!(
+                    mark = mark.name(),
+                    error = %error,
+                    "which sessions are marked could not be read at start"
                 );
                 Vec::new()
             })
         };
         for session in marked(self.store.as_ref(), Mark::Loading) {
             if let Err(error) = self.forget(&session, addon::Removal::Forgotten) {
-                eprintln!(
-                    "archipel: the half-loaded session {session} could not be removed: {error}"
+                tracing::error!(
+                    session = %session,
+                    error = %error,
+                    "a session the last daemon had half loaded could not be removed"
                 );
             }
         }
         for session in marked(self.store.as_ref(), Mark::Deleted) {
             if let Err(error) = self.forget(&session, addon::Removal::Deleted) {
-                eprintln!(
-                    "archipel: session {session}, deleted at its agent, could not be removed; deleting it again will: {error}"
+                tracing::error!(
+                    session = %session,
+                    error = %error,
+                    "a session deleted at its agent could not be removed; deleting it again will"
                 );
                 self.undeleted.insert(session);
             }
@@ -2723,8 +2877,9 @@ impl Daemon {
         let records = match self.store.sessions() {
             Ok(records) => records,
             Err(error) => {
-                eprintln!(
-                    "archipel: the sessions could not be read at start, so a turn the last daemon left under way stays listed as running until its session is opened: {error}"
+                tracing::error!(
+                    error = %error,
+                    "the sessions could not be read at start, so a turn the last daemon left under way stays listed as running until its session is opened"
                 );
                 return;
             }
@@ -2736,7 +2891,11 @@ impl Daemon {
             .collect();
         for session in unfinished {
             if let Err(error) = self.load(&session) {
-                eprintln!("archipel: session {session} could not be read: {error}");
+                tracing::error!(
+                    session = %session,
+                    error = %error,
+                    "a session with a turn the last daemon left under way could not be read"
+                );
             }
         }
     }
@@ -2780,7 +2939,27 @@ impl Daemon {
         let seq = match stored {
             Ok(seq) => seq,
             Err(error) => {
-                eprintln!("archipel: dropped an event of session {root}: {error}");
+                // With a full disk every update of every turn fails: the first is an error,
+                // the rest of the same session only repeat it.
+                if self
+                    .sessions
+                    .get(root)
+                    .is_some_and(|session| session.unstored)
+                {
+                    tracing::debug!(
+                        session = %root,
+                        kind = kind_of(&record),
+                        error = %error,
+                        "another event of the session was dropped"
+                    );
+                } else {
+                    tracing::error!(
+                        session = %root,
+                        kind = kind_of(&record),
+                        error = %error,
+                        "an event of a session was dropped: its log cannot be written, so what the session says now is not kept"
+                    );
+                }
                 // There is no request to refuse here, so the attached apps are told, once.
                 if let Some(session) = self.sessions.get_mut(root)
                     && !session.unstored
@@ -2809,7 +2988,16 @@ impl Daemon {
             session_id: session_id.to_owned(),
             record,
         };
+        tracing::trace!(
+            session = %root,
+            seq,
+            kind = kind_of(&entry.record),
+            "an entry was logged"
+        );
         let session = self.sessions.get_mut(root)?;
+        if session.unstored {
+            tracing::info!(session = %root, seq, "a session's log is written again");
+        }
         session.unstored = false;
         session.record.head_seq = seq;
         session.record.updated_at = at;
@@ -2868,6 +3056,16 @@ impl Daemon {
             .as_deref()
             .is_some_and(|state| state != "idle");
         let agent_id = session.record.agent_id.clone();
+        if was_busy || !pending.is_empty() {
+            tracing::info!(
+                session = %root,
+                agent = %agent_id,
+                reason = why,
+                turn = was_busy,
+                requests = pending.len(),
+                "what was under way in a session is over: its adapter is gone"
+            );
+        }
         for pending in pending {
             if let Record::Request {
                 request_id, method, ..
@@ -2896,7 +3094,14 @@ impl Daemon {
     /// Marks tool calls that were still waiting or running as cancelled. Their turn is over,
     /// and the agent that would have finished them is gone.
     fn cancel_open_tool_calls(&mut self, root: &str) {
-        let entries = self.store.after(root, 0).unwrap_or_default();
+        let entries = self.store.after(root, 0).unwrap_or_else(|error| {
+            tracing::warn!(
+                session = %root,
+                error = %error,
+                "the tool calls an interrupted turn left open stay open: the session's log could not be read"
+            );
+            Vec::new()
+        });
         let mut sessions: IndexMap<String, SessionState> = IndexMap::new();
         for entry in &entries {
             let state = sessions.entry(entry.session_id.clone()).or_default();
@@ -2949,9 +3154,18 @@ impl Daemon {
                         waiting.push((client, message.clone()));
                         Ready::Later
                     }
-                    _ => Ready::No(
-                        "the agent is still starting, and too many requests wait for it".to_owned(),
-                    ),
+                    _ => {
+                        tracing::warn!(
+                            agent = %agent_id,
+                            app = client,
+                            waiting = MAX_WAITING,
+                            "an app's request was refused: too many wait for the agent to start"
+                        );
+                        Ready::No(
+                            "the agent is still starting, and too many requests wait for it"
+                                .to_owned(),
+                        )
+                    }
                 }
             }
         }
@@ -2986,6 +3200,11 @@ impl Daemon {
             .get_mut(agent_id)
             .ok_or_else(|| "unknown agent".to_owned())?;
         let running = agent.spec.launcher.launch().map_err(|error| {
+            tracing::error!(
+                agent = %agent_id,
+                error = %error,
+                "an agent's adapter could not be started"
+            );
             let why = format!("could not start the agent: {error}");
             agent.last_error = Some(why.clone());
             agent.missing = error.kind() == std::io::ErrorKind::NotFound;
@@ -2993,6 +3212,11 @@ impl Daemon {
         })?;
         self.generations += 1;
         let generation = self.generations;
+        tracing::info!(
+            agent = %agent_id,
+            generation,
+            "an agent's adapter was started"
+        );
         let Link { tx, mut rx } = running.link;
         let (events, name) = (self.events.clone(), agent_id.to_owned());
         // An adapter that is a program can say why it stopped, which is what a user needs
@@ -3013,6 +3237,7 @@ impl Daemon {
                     return;
                 }
             }
+            tracing::debug!(agent = %name, generation, "an adapter's link closed");
             let why = match last_words {
                 Some(said) => tokio::time::timeout(LAST_WORDS, said).await.ok().flatten(),
                 None => None,
@@ -3091,6 +3316,11 @@ impl Daemon {
             None => json!({}),
         };
         data["addon"] = self.addon_id(index).into();
+        tracing::info!(
+            addon = %self.addon_id(index),
+            code,
+            "an addon refused a message"
+        );
         addon::Outcome::Error {
             code,
             message,
@@ -3183,16 +3413,48 @@ impl Daemon {
     /// the daemon says so.
     fn effect(&mut self, index: usize, agent_id: &str, effect: addon::Effect) {
         if self.nesting >= MAX_NESTED_EFFECTS {
-            eprintln!(
-                "archipel: dropped what addon {} asked for ({}): addons set each other off {MAX_NESTED_EFFECTS} levels deep",
-                self.addon_id(index),
-                effect_name(&effect),
-            );
+            self.say_too_deep(index, &effect);
             return;
         }
         self.nesting += 1;
         self.carry_out(index, agent_id, effect);
         self.nesting -= 1;
+    }
+
+    // The addon system says what it does from functions of their own. What an event is made
+    // of only runs when somebody listens, and `scripts/addon-coverage.sh` wants every line of
+    // the functions it names run by a test.
+
+    /// Says that what an addon asked for was dropped at [`MAX_NESTED_EFFECTS`].
+    fn say_too_deep(&self, index: usize, effect: &addon::Effect) {
+        tracing::warn!(
+            addon = %self.addon_id(index),
+            effect = effect_name(effect),
+            levels = MAX_NESTED_EFFECTS,
+            "what an addon asked for was dropped: addons set each other off too deep"
+        );
+    }
+
+    /// Says that an addon holds a message, or that it lets go of one it held.
+    fn say_held(&self, index: usize, agent_id: &str, id: u64, what: &HeldWhat, holds: bool) {
+        tracing::debug!(
+            addon = %self.addon_id(index),
+            agent = %agent_id,
+            id,
+            what = what.name(),
+            holds,
+            "an addon holds a message, or lets go of one it held"
+        );
+    }
+
+    /// Says that an addon answered a request made of the user in the user's place.
+    fn say_answered_by(&self, index: usize, agent_id: &str, ask: &Ask) {
+        tracing::debug!(
+            addon = %self.addon_id(index),
+            agent = %agent_id,
+            method = %ask.method,
+            "an addon answered in the user's place"
+        );
     }
 
     fn carry_out(&mut self, index: usize, agent_id: &str, effect: addon::Effect) {
@@ -3332,6 +3594,7 @@ impl Daemon {
 
     /// Keeps a message for the addon at layer `index` until it releases it.
     fn hold(&mut self, index: usize, agent_id: &str, id: u64, what: HeldWhat) {
+        self.say_held(index, agent_id, id, &what, true);
         let held = Held {
             addon: index,
             agent: agent_id.to_owned(),
@@ -3351,6 +3614,7 @@ impl Daemon {
             return;
         }
         let Held { addon, agent, what } = held;
+        self.say_held(index, &agent, id, &what, false);
         // Somebody waits for a request, a response or an answer, so it cannot just vanish.
         let dropped = addon::Outcome::Error {
             code: wire::INTERNAL_ERROR,
@@ -3780,6 +4044,7 @@ impl Daemon {
     /// The addon at layer `index` answers a request in the user's place. The log holds the
     /// request and who answered, and no app is asked.
     fn answered_by(&mut self, agent_id: &str, index: usize, ask: Ask, outcome: addon::Outcome) {
+        self.say_answered_by(index, agent_id, &ask);
         let answered = Answered {
             entry: self.log_ask(&ask),
             ask,
@@ -3866,12 +4131,22 @@ impl Daemon {
         else {
             return;
         };
+        tracing::trace!(
+            agent = %agent_id,
+            method = text(&message, "/method"),
+            "a message from an adapter"
+        );
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         match (text(&message, "/method"), message.get("id")) {
             (None, Some(id)) => {
                 if let Some(sent) = id.as_u64().and_then(|id| adapter.calls.remove(&id)) {
                     let layers = self.addons.len();
                     self.settle(agent_id, layers, sent, addon::Outcome::of(&message));
+                } else {
+                    tracing::debug!(
+                        agent = %agent_id,
+                        "an adapter answered a request the daemon does not wait for"
+                    );
                 }
             }
             (Some("session/update"), None) => self.agent_update(agent_id, params),
@@ -3881,6 +4156,12 @@ impl Daemon {
                     self.roots.contains_key(session) && !self.owns(agent_id, session)
                 }) {
                     let why = "the request names a session of another agent";
+                    tracing::warn!(
+                        agent = %agent_id,
+                        session,
+                        method,
+                        "an adapter's request was refused: it names a session of another agent"
+                    );
                     let refusal = wire::error(id, wire::INVALID_PARAMS, why);
                     self.tell_adapter(agent_id, refusal);
                     return;
@@ -3924,6 +4205,13 @@ impl Daemon {
                     return;
                 };
                 adapter.initialized = Some(result.clone());
+                tracing::info!(
+                    agent = %agent_id,
+                    generation,
+                    adapter = text(result, "/info/name"),
+                    version = text(result, "/info/version"),
+                    "an agent's adapter answered `initialize` and is ready"
+                );
                 let listing = std::mem::take(&mut adapter.listing);
                 let waiting = std::mem::take(&mut adapter.waiting);
                 for job in listing {
@@ -3981,6 +4269,11 @@ impl Daemon {
                         unstored: false,
                     },
                 );
+                tracing::info!(
+                    session = %session_id,
+                    agent = %agent_id,
+                    "a session was copied at its harness: its history is asked for"
+                );
                 self.send(client, wire::relay(&id, response));
                 self.early_updates(agent_id, &session_id);
                 let call = Call::Resume { root: session_id };
@@ -4031,6 +4324,7 @@ impl Daemon {
                         unstored: false,
                     },
                 );
+                tracing::info!(session = %session_id, agent = %agent_id, "a session was created");
                 self.send(client, wire::relay(&id, response));
                 self.announce(&session_id);
                 self.log_setup(&session_id, &response["result"]);
@@ -4045,11 +4339,21 @@ impl Daemon {
                 let queued = std::mem::take(&mut session.queued);
                 if let Some(result) = response.get("result") {
                     session.live = true;
+                    tracing::info!(
+                        session = %root,
+                        agent = %agent_id,
+                        loaded = adopting,
+                        "a session is live at its agent"
+                    );
                     // The history is all there: the log can be taken for the session. If
                     // that cannot be written down, the next daemon loads it once more.
                     if adopting && let Err(error) = self.store.set_mark(&root, Mark::Loading, false)
                     {
-                        eprintln!("archipel: session {root} stays marked as being loaded: {error}");
+                        tracing::error!(
+                            session = %root,
+                            error = %error,
+                            "a loaded session stays marked as being loaded, so the next daemon loads it again"
+                        );
                     }
                     self.log_setup(&root, result);
                     self.announce(&root);
@@ -4057,6 +4361,12 @@ impl Daemon {
                         self.handle(client, message);
                     }
                 } else {
+                    tracing::warn!(
+                        session = %root,
+                        agent = %agent_id,
+                        code = response.pointer("/error/code").and_then(serde_json::Value::as_i64),
+                        "a session could not be resumed at its agent"
+                    );
                     if adopting {
                         // Nothing usable was loaded: do not keep a half-empty log.
                         self.load_failed(&root);
@@ -4080,9 +4390,17 @@ impl Daemon {
                     // "deleted" would be untrue: the session is in the next list. The app is
                     // told, and deleting it again removes the copy. The store is asked to
                     // remember that, so that a daemon started later finishes the removal.
+                    tracing::error!(
+                        session = %session,
+                        agent = %agent_id,
+                        error = %error,
+                        "a session was deleted at its agent, but the daemon's copy could not be removed; deleting it again removes the copy"
+                    );
                     if let Err(error) = self.store.set_mark(&session, Mark::Deleted, true) {
-                        eprintln!(
-                            "archipel: session {session} is deleted at its agent, which is remembered only until the daemon stops: {error}"
+                        tracing::error!(
+                            session = %session,
+                            error = %error,
+                            "that a session is deleted at its agent is remembered only until the daemon stops"
                         );
                     }
                     self.undeleted.insert(session.clone());
@@ -4167,10 +4485,27 @@ impl Daemon {
                 && adapter.early.len() < MAX_EARLY_UPDATES
             {
                 adapter.early.push(params);
+                if adapter.early.len() == MAX_EARLY_UPDATES {
+                    tracing::warn!(
+                        agent = %agent_id,
+                        kept = MAX_EARLY_UPDATES,
+                        "an adapter sends updates for a session it has not named yet; further ones are dropped"
+                    );
+                }
+            } else {
+                tracing::debug!(
+                    agent = %agent_id,
+                    "an update for a session the daemon does not know was dropped"
+                );
             }
             return;
         };
         if !self.owns(agent_id, session_id) {
+            tracing::debug!(
+                agent = %agent_id,
+                session = %session_id,
+                "an adapter's update was dropped: the session is another agent's"
+            );
             return; // Another agent's session: not this adapter's to add to.
         }
         if let Some(child) = subagent_session(update) {
@@ -4203,6 +4538,15 @@ impl Daemon {
         let Some(adapter) = agent.running.take() else {
             return;
         };
+        tracing::warn!(
+            agent = %agent_id,
+            generation,
+            reason = why,
+            ready = adapter.initialized.is_some(),
+            unanswered = adapter.calls.len(),
+            waiting = adapter.waiting.len(),
+            "an agent's adapter stopped"
+        );
         agent.last_error = Some(why.to_owned());
         agent.missing = false;
         agent.stopping.clone_from(&adapter.initialized);

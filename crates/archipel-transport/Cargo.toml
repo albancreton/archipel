@@ -13,6 +13,7 @@ serde_json = "1.0.154"
 # `rt-multi-thread` for `block_in_place`: the WebSocket server asks a function that may read files.
 tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "net", "io-util", "sync", "macros", "time"] }
 tokio-tungstenite = { version = "0.30.0", features = ["native-tls"] }
+tracing.workspace = true
 # Only named to switch its `vendored` feature on, see below.
 native-tls = { version = "0.2.18", optional = true }
 

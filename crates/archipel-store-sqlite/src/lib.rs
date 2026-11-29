@@ -93,7 +93,9 @@ impl SqliteStore {
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         #[cfg(unix)]
         private(path)?;
-        Self::prepare(Connection::open(path).map_err(failed)?)
+        let store = Self::prepare(Connection::open(path).map_err(failed)?)?;
+        tracing::debug!(path = %path.display(), "the session log is open");
+        Ok(store)
     }
 
     /// A store that lives in memory, for tests.
@@ -187,7 +189,16 @@ fn migrate(db: &mut Connection) -> Result<(), StoreError> {
     tx.execute_batch(FILL_LAST_UPDATES).map_err(failed)?;
     tx.pragma_update(None, "user_version", SCHEMA_VERSION)
         .map_err(failed)?;
-    tx.commit().map_err(failed)
+    tx.commit().map_err(failed)?;
+    // Version 0 is a file that had no tables yet.
+    if version > 0 {
+        tracing::info!(
+            from = version,
+            to = SCHEMA_VERSION,
+            "the session log was brought to this program's version; an older program no longer opens it"
+        );
+    }
+    Ok(())
 }
 
 fn failed(error: impl std::fmt::Display) -> StoreError {

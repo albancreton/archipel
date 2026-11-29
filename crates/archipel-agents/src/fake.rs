@@ -99,14 +99,26 @@ impl Fake {
                 return Some(message);
             }
             let (Some(got), Some(id)) = (got_method, message.get("id")) else {
+                tracing::debug!(
+                    got = got_method,
+                    awaited = method,
+                    "the fake agent passed over a message its recording does not have here"
+                );
                 continue;
             };
             let reply = match self.aside(got, &message).await? {
                 Some(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
-                None => json!({"jsonrpc": "2.0", "id": id, "error": {
-                    "code": -32603,
-                    "message": format!("the recorded session has no `{got}` at this point"),
-                }}),
+                None => {
+                    tracing::debug!(
+                        got,
+                        awaited = method,
+                        "the fake agent refused a request its recording does not have here"
+                    );
+                    json!({"jsonrpc": "2.0", "id": id, "error": {
+                        "code": -32603,
+                        "message": format!("the recorded session has no `{got}` at this point"),
+                    }})
+                }
             };
             self.link.tx.send(reply).await.ok()?;
         }

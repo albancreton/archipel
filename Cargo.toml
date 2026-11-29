@@ -7,6 +7,11 @@ version = "0.2.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
+[workspace.dependencies]
+# Events for whoever runs the daemon. The libraries only emit them; a program that wants to
+# read them installs a subscriber, as `archipeld` does. Without the macros that need `syn`.
+tracing = { version = "0.1.41", default-features = false, features = ["std"] }
+
 [workspace.lints.rust]
 unsafe_code = "forbid"
 
