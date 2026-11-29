@@ -313,7 +313,7 @@ In use: `agent-client-protocol-schema` for the ACP types, serde, schemars, tokio
 Two choices made in milestone 2:
 
 - **The connection layer is ours.** The daemon forwards messages it must not interpret, and the `agent-client-protocol` crate's typed connection would drop kinds and fields its types do not know. Reading and writing JSON values line by line is about 60 lines. The official types check shapes in tests.
-- **One task owns all state.** Messages from apps, messages from adapters and closed connections are events on one queue, handled one at a time. No locks; the order of events is the only thing to reason about. `crates/archipel-server/src/daemon.rs` opens with a table of what each message causes.
+- **One task owns all state.** Messages from apps, messages from adapters and closed connections are events on one queue, handled one at a time. No locks; the order of events is the only thing to reason about. `crates/archipel-server/src/daemon.rs` opens with a table of what each message causes. That file has the state and the loop; what the daemon does with it is in the modules of `crates/archipel-server/src/daemon/`, one per concern (app connections, replay, the session list, sessions, their removal, the log, adapters, extensions, the ways through the addon layers, running addons), all as `impl Daemon` blocks with no state of their own.
 
 ### Client side
 
