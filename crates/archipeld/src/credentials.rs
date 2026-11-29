@@ -179,25 +179,48 @@ pub(crate) fn grant(home: &Path, presented: &str) -> Option<Grant> {
         && well_formed(owner.trim())
         && ws::same(presented, owner.trim())
     {
+        tracing::info!(
+            token = "the owner's",
+            "a WebSocket connection presented a token"
+        );
         return Some(Grant::Scope(Scope::Admin));
     }
     if let Some(code) = presented.strip_prefix("pair:") {
         let hash = digest(&normalised(code));
-        return listed(read_list::<Pairing>(&home.join(PAIRINGS)))
+        let found = listed(read_list::<Pairing>(&home.join(PAIRINGS)))
             .into_iter()
-            .find(|pairing| pairing.expires_at > now() && ws::same(&pairing.code_hash, &hash))
-            .map(Grant::Pair);
+            .find(|pairing| pairing.expires_at > now() && ws::same(&pairing.code_hash, &hash));
+        match &found {
+            Some(pairing) => tracing::info!(
+                name = %pairing.name,
+                scope = ?pairing.scope,
+                "a WebSocket connection presented a pairing code"
+            ),
+            None => tracing::warn!(
+                "a WebSocket connection presented a pairing code that is unknown, used, or past its time"
+            ),
+        }
+        return found.map(Grant::Pair);
     }
     let hash = digest(presented);
-    listed(read_list::<Token>(&home.join(TOKENS)))
+    let found = listed(read_list::<Token>(&home.join(TOKENS)))
         .into_iter()
-        .find_map(|token| ws::same(&token.hash, &hash).then_some(Grant::Scope(token.scope)))
+        .find(|token| ws::same(&token.hash, &hash))?;
+    tracing::info!(
+        token = %found.name,
+        scope = ?found.scope,
+        "a WebSocket connection presented a token"
+    );
+    Some(Grant::Scope(found.scope))
 }
 
 /// A list that cannot be read lets nobody in, and says so where the daemon's owner looks.
 fn listed<T>(list: Result<Vec<T>, Failure>) -> Vec<T> {
     list.unwrap_or_else(|error| {
-        eprintln!("archipeld: {error}");
+        tracing::error!(
+            error = %error,
+            "a list of tokens or pairing codes could not be read, so it lets nobody in"
+        );
         Vec::new()
     })
 }
@@ -313,9 +336,17 @@ pub(crate) fn redeem(
     let (token, name) = insert(home, wanted, pairing.scope, false).map_err(failed)?;
     if let Err(error) = write_list(&path, &pairings) {
         let tokens = home.join(TOKENS);
-        if let Ok(mut listed) = read_list::<Token>(&tokens) {
+        let taken_back = read_list::<Token>(&tokens).and_then(|mut listed| {
             listed.retain(|other| other.hash != digest(&token));
-            let _ = write_list(&tokens, &listed);
+            write_list(&tokens, &listed)
+        });
+        if let Err(left) = taken_back {
+            // Nobody was given the token, so it lets nobody in. It is listed all the same.
+            tracing::warn!(
+                token = %name,
+                error = %left,
+                "a token made for a pairing code that could not be struck off was not taken back; `archipeld token remove` removes it"
+            );
         }
         return Err(Refused::Failed(error));
     }

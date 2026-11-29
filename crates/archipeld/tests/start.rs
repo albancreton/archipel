@@ -308,6 +308,79 @@ async fn running_out_of_file_descriptors_does_not_end_the_listening() {
     let _ = fs::remove_dir_all(&home);
 }
 
+/// What the daemon says of its work goes to stderr from the level asked for, next to what
+/// the program itself says, which no level silences.
+#[tokio::test]
+async fn how_much_the_daemon_says_is_set_by_an_option_or_the_environment() {
+    let home = home("log");
+    let quiet = |args: &[&str], level: Option<&str>| {
+        let mut command = daemon(&home, args);
+        match level {
+            Some(level) => command.env("ARCHIPEL_LOG", level),
+            None => command.env_remove("ARCHIPEL_LOG"),
+        };
+        command
+    };
+    let start = |mut command: Command| async move {
+        let mut child = command.spawn().expect("the daemon starts");
+        let said = BufReader::new(child.stderr.take().unwrap()).lines();
+        let mut running = Running {
+            child,
+            said,
+            heard: String::new(),
+        };
+        running.until("listening on").await;
+        running
+    };
+
+    // Left alone: what an owner wants to know, and no more.
+    // The next one starts on the same home, so each is seen to end.
+    let mut running = start(quiet(&[], None)).await;
+    let heard = &running.heard;
+    assert!(
+        heard.contains(" INFO archipeld: archipeld starts"),
+        "{heard}"
+    );
+    assert!(!heard.contains("DEBUG"), "{heard}");
+    assert!(answers(&home.join("daemon.sock")).await);
+    let connected = running.until("an app connected").await;
+    assert!(
+        connected.contains(" INFO archipel_server") && connected.contains("scope=\"admin\""),
+        "{connected}"
+    );
+    soon(running.child.kill()).await.unwrap();
+
+    let mut running = start(quiet(&["--log", "debug"], None)).await;
+    let heard = &running.heard;
+    assert!(heard.contains("DEBUG archipel_store_sqlite:"), "{heard}");
+    soon(running.child.kill()).await.unwrap();
+
+    // Nothing of its work, and still where it listens: programs read that line.
+    let mut running = start(quiet(&[], Some("off"))).await;
+    let heard = &running.heard;
+    assert!(!heard.contains("INFO"), "{heard}");
+    assert!(heard.contains("archipeld: listening on"), "{heard}");
+    soon(running.child.kill()).await.unwrap();
+
+    // The option says more than the environment, and one part can have its own level.
+    let only_the_store = "off,archipel_store_sqlite=debug";
+    let mut running = start(quiet(&["--log", only_the_store], Some("trace"))).await;
+    let heard = &running.heard;
+    assert!(heard.contains("DEBUG archipel_store_sqlite:"), "{heard}");
+    assert!(!heard.contains("INFO"), "{heard}");
+    soon(running.child.kill()).await.unwrap();
+
+    // A level nobody could mean stops the start, wherever it was given.
+    let said = refused(&mut quiet(&["--log", "loud"], None)).await;
+    assert!(
+        said.contains("--log loud") && said.contains("debug"),
+        "{said}"
+    );
+    let said = refused(&mut quiet(&[], Some("archipel_server"))).await;
+    assert!(said.contains("ARCHIPEL_LOG"), "{said}");
+    let _ = fs::remove_dir_all(&home);
+}
+
 /// A closed terminal stops the daemon the way Ctrl-C does: on purpose, and cleaned up.
 #[tokio::test]
 async fn a_hangup_stops_the_daemon_cleanly() {

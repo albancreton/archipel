@@ -115,7 +115,7 @@ impl LocalServer {
     ///
     /// A failed accept does not end the wait. It is the fault of one connection (a client that
     /// left at once) or it passes (no file descriptors left), and a daemon that stopped
-    /// listening for it would take every session down. The failure is said once on stderr and
+    /// listening for it would take every session down. The failure is said once, as a warning, and
     /// the accept is tried again after a pause.
     ///
     /// # Errors
@@ -125,15 +125,21 @@ impl LocalServer {
         loop {
             match self.listener.accept().await {
                 Ok((stream, _)) => {
-                    self.failing.store(false, Relaxed);
+                    if self.failing.swap(false, Relaxed) {
+                        tracing::info!(
+                            socket = %self.path.display(),
+                            "connections are accepted again"
+                        );
+                    }
                     let (reader, writer) = stream.into_split();
                     return Ok(lines(reader, writer));
                 }
                 Err(error) => {
                     if !self.failing.swap(true, Relaxed) {
-                        eprintln!(
-                            "archipel: cannot accept a connection on {}: {error}; trying again",
-                            self.path.display()
+                        tracing::warn!(
+                            socket = %self.path.display(),
+                            error = %error,
+                            "cannot accept a connection on the local socket; trying again"
                         );
                     }
                     tokio::time::sleep(ACCEPT_PAUSE).await;

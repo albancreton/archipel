@@ -16,6 +16,12 @@
 //! server.connect(link); // one call per app connection, from any transport
 //! # }
 //! ```
+//!
+//! What the daemon does is said as [`tracing`](https://docs.rs/tracing) events: apps coming
+//! and going, adapters starting and stopping with the reason, sessions made and removed,
+//! every failure of the store. This crate only emits them. A program that hosts the daemon
+//! reads them by installing a `tracing` subscriber, as `archipeld` does; without one they
+//! go nowhere and cost next to nothing.
 
 mod daemon;
 mod wire;
@@ -132,6 +138,12 @@ impl Builder {
     pub fn start(self) -> Handle {
         let (events, inbox) = mpsc::channel(archipel_transport::QUEUE);
         let retention = self.retention.map(|time| time.as_millis() as u64);
+        tracing::info!(
+            agents = self.agents.len(),
+            addons = self.addons.len(),
+            retention_days = self.retention.map(|time| time.as_secs() / 86_400),
+            "the daemon starts"
+        );
         let daemon = daemon::Daemon::new(
             self.agents,
             self.store,
@@ -157,6 +169,13 @@ impl Builder {
                 }
                 _ => Ended::Shutdown,
             };
+            match &how {
+                Ended::Panicked(said) => tracing::error!(
+                    panic = %said,
+                    "the daemon's task panicked: it serves nothing any more"
+                ),
+                Ended::Shutdown => tracing::info!("the daemon stopped"),
+            }
             ended.send_replace(Some(how));
         });
         if retention.is_some() {
@@ -223,6 +242,10 @@ impl Handle {
                 .await
                 .is_err()
             {
+                tracing::debug!(
+                    app = client,
+                    "a connection was closed at once: the daemon has ended"
+                );
                 return;
             }
             while let Some(message) = rx.recv().await {

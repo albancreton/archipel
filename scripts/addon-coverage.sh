@@ -5,7 +5,8 @@
 # the addon code that no test ran. Exits 1 if there is one that is not marked as accepted.
 #
 # The addon code is: the interface crate, the shipped addons, and the functions of the
-# daemon named in ADDON_FUNCTIONS below. A line is accepted with a comment on it or on the
+# daemon named in ADDON_FUNCTIONS below, in whichever of the daemon's files they are
+# (crates/archipel-server/src/daemon.rs and daemon/). A line is accepted with a comment on it or on the
 # line above that starts with `cov:` and says why no test reaches it.
 #
 # Needs the toolchain's own LLVM tools, once: rustup component add llvm-tools
@@ -34,6 +35,7 @@ SOURCES=(
   "$PWD/crates/archipel-addon-api/src"
   "$PWD/crates/archipel-addons/src"
   "$PWD/crates/archipel-server/src/daemon.rs"
+  "$PWD/crates/archipel-server/src/daemon"
 )
 "$TOOLS/llvm-cov" report "${OBJECTS[@]}" -instr-profile="$OUT/all.profdata" -sources "${SOURCES[@]}" 2>/dev/null |
   awk 'NR > 2 && /\.rs|TOTAL/ {printf "%-50s lines %7s   regions %7s\n", $1, $10, $4}'
@@ -43,7 +45,7 @@ SOURCES=(
 python3 - "$OUT/lines.txt" <<'PY'
 import re, sys
 
-# The daemon's functions that are the addon system. The rest of daemon.rs is the core.
+# The daemon's functions that are the addon system. The rest of the daemon is the core.
 ADDON_FUNCTIONS = """
 own_updates last_update updates session inward scope_name step_of_flow step_of_keep
 send answer_addon client_message edge edge_answer agent_for app serve
@@ -68,7 +70,7 @@ for line in open(sys.argv[1]):
     named = re.search(r"\bfn (\w+)", source)
     if named:
         function = named.group(1)
-    whole_file = not file.endswith("daemon.rs")
+    whole_file = "archipel-server/src/daemon" not in file
     if count == "0" and (whole_file or function in ADDON_FUNCTIONS):
         if "cov:" in source or "cov:" in previous:
             accepted += 1

@@ -118,7 +118,9 @@ pub struct Process {
 
 impl Launcher for Process {
     fn launch(&self) -> io::Result<Running> {
-        self.start(Arc::new(|line| eprintln!("archipel: {line}")))
+        self.start(Arc::new(|line| {
+            tracing::warn!(reason = %line, "an adapter's program ended with a failure");
+        }))
     }
 }
 
@@ -199,6 +201,11 @@ impl Process {
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             return Err(io::Error::other("the adapter has no stdin or stdout"));
         };
+        tracing::debug!(
+            command = %self.command,
+            pid = child.id(),
+            "an adapter's program was started"
+        );
         let said = Arc::new(Mutex::new(Vec::new()));
         let listening = child.stderr.take().map(|stderr| {
             let said = said.clone();
@@ -234,8 +241,13 @@ impl Process {
                             // the daemon let go of the link. Either shows above.
                             _ => String::new(),
                         });
-                        if fault.as_deref().is_some_and(|fault| !fault.is_empty()) {
-                            reason.send_replace(fault.clone());
+                        if let Some(fault) = fault.as_deref().filter(|fault| !fault.is_empty()) {
+                            tracing::warn!(
+                                command = %name,
+                                reason = fault,
+                                "an adapter's link was closed while its program runs"
+                            );
+                            reason.send_replace(Some(fault.to_owned()));
                         }
                     }
                 }
@@ -250,6 +262,11 @@ impl Process {
                         Ok(status) => (status.success(), status.to_string()),
                         Err(error) => (false, error.to_string()),
                     };
+                    tracing::debug!(
+                        command = %name,
+                        status = %how,
+                        "an adapter's program ended by itself"
+                    );
                     let said = said.lock().map(|said| said.clone()).unwrap_or_default();
                     let words = last_words(&name, &how, &said);
                     if !well {
@@ -265,8 +282,15 @@ impl Process {
                     });
                 }
                 None => {
+                    tracing::debug!(command = %name, "an adapter's program is asked to end");
                     group.signal(false);
-                    let _ = tokio::time::timeout(GRACE, child.wait()).await;
+                    if tokio::time::timeout(GRACE, child.wait()).await.is_err() {
+                        tracing::warn!(
+                            command = %name,
+                            seconds = GRACE.as_secs(),
+                            "an adapter's program did not end when asked: it is killed, with everything it started"
+                        );
+                    }
                 }
             }
             // Dropping `group` kills whatever is left of it, here or when the runtime ends.

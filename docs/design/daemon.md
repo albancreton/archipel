@@ -213,6 +213,7 @@ A second option for Pi is to drop `pi-acp` and have the daemon speak Pi's own RP
 - If the daemon restarts: sessions are listed and replayed from the log with no adapter running; the adapter is started on the first request that needs it. Done, tested live.
 - If the daemon is killed (`SIGKILL`): its adapters are not signalled, but their stdin closes and they exit, and the harness and the tools it was running go with them. Measured on macOS on 2026-11-24 with a `sleep 300` running in a Claude and in a Pi turn: nothing was left a few seconds later. The daemon has no second mechanism, so an adapter that ignored its closed stdin would stay; under systemd the service's control group stops it anyway.
 - The daemon never passes app-supplied commands or environment to a spawn. Agents come from its own manifest.
+- **What the daemon says of its work** is `tracing` events, for whoever runs it: an app connecting, leaving or dropped for not reading; an adapter started, ready, stopped and why; a session made, loaded from its harness, removed and why; every failure of the store; what an addon refuses, holds, or asks for too deep; a token or a pairing code used or refused. An event names what it is about by id (`app`, `agent`, `session`, `addon`) and never carries a token, a pairing code, or what a message holds. One event per message is `trace`; what is dropped or skipped is `debug`. The library crates only emit events (`archipel-server`, `archipel-agents`, `archipel-transport`, `archipel-store-sqlite`; the schema, the core and the addon interface emit none), so a program that hosts the daemon hears nothing unless it installs a subscriber. `archipeld` installs one that writes a line per event to stderr from `info` up, or from the level `--log` or `ARCHIPEL_LOG` says. What the program itself says (where it listens, why it does not start) is printed as before, whatever the level: apps and tests read those lines.
 
 ## 9. Transport and security
 
@@ -307,12 +308,12 @@ A correction to draft 1: it is not true that every setup already needs Node. Pi 
 
 Adding a harness means: an ACP adapter (any language, its own process) and a profile in `archipel-agents`. A profile is mostly data (how to start the adapter, which capabilities to declare) plus the normalising rules for that adapter.
 
-In use: `agent-client-protocol-schema` for the ACP types, serde, schemars, tokio, rusqlite (SQLite compiled in), tokio-tungstenite.
+In use: `agent-client-protocol-schema` for the ACP types, serde, schemars, tokio, rusqlite (SQLite compiled in), tokio-tungstenite, tracing (and tracing-subscriber in `archipeld` alone).
 
 Two choices made in milestone 2:
 
 - **The connection layer is ours.** The daemon forwards messages it must not interpret, and the `agent-client-protocol` crate's typed connection would drop kinds and fields its types do not know. Reading and writing JSON values line by line is about 60 lines. The official types check shapes in tests.
-- **One task owns all state.** Messages from apps, messages from adapters and closed connections are events on one queue, handled one at a time. No locks; the order of events is the only thing to reason about. `crates/archipel-server/src/daemon.rs` opens with a table of what each message causes.
+- **One task owns all state.** Messages from apps, messages from adapters and closed connections are events on one queue, handled one at a time. No locks; the order of events is the only thing to reason about. `crates/archipel-server/src/daemon.rs` opens with a table of what each message causes. That file has the state and the loop; what the daemon does with it is in the modules of `crates/archipel-server/src/daemon/`, one per concern (app connections, replay, the session list, sessions, their removal, the log, adapters, extensions, the ways through the addon layers, running addons), all as `impl Daemon` blocks with no state of their own.
 
 ### Client side
 

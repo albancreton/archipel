@@ -155,7 +155,7 @@ impl<T: Send + 'static> WsServer<T> {
     /// token grants.
     ///
     /// Handshakes run on their own tasks, so a slow or refused client delays nobody. A failed
-    /// accept does not end the listening: it is said once on stderr and tried again after a
+    /// accept does not end the listening: it is said once, as a warning, and tried again after a
     /// pause, since it is one connection's fault or it passes (no file descriptors left).
     pub async fn run(self, links: mpsc::Sender<(Link, T)>) {
         let slots = Arc::new(Semaphore::new(self.max_handshakes));
@@ -169,8 +169,9 @@ impl<T: Send + 'static> WsServer<T> {
                 Ok((stream, _)) => stream,
                 Err(error) => {
                     if !failing {
-                        eprintln!(
-                            "archipel: cannot accept a WebSocket connection: {error}; trying again"
+                        tracing::warn!(
+                            error = %error,
+                            "cannot accept a WebSocket connection; trying again"
                         );
                     }
                     failing = true;
@@ -178,20 +179,46 @@ impl<T: Send + 'static> WsServer<T> {
                     continue;
                 }
             };
+            if failing {
+                tracing::info!("WebSocket connections are accepted again");
+            }
             failing = false;
             // Too many are at it already: this one is dropped, which closes it.
             let Ok(slot) = slots.clone().try_acquire_owned() else {
+                tracing::warn!(
+                    limit = self.max_handshakes,
+                    "a WebSocket connection was dropped: too many are in their handshake"
+                );
                 continue;
             };
             let (authorize, links) = (self.authorize.clone(), links.clone());
             let origins = self.origins.clone();
             let time = self.handshake_time;
             tokio::spawn(async move {
+                let peer = stream.peer_addr().ok().map(tracing::field::display);
                 let shaken =
                     tokio::time::timeout(time, handshake(stream, &authorize, &origins)).await;
                 drop(slot);
-                if let Ok(Ok(accepted)) = shaken {
-                    let _ = links.send(accepted).await;
+                match shaken {
+                    Ok(Ok(accepted)) => {
+                        tracing::debug!(peer, "a WebSocket connection was let in");
+                        let _ = links.send(accepted).await;
+                    }
+                    // What was wrong with a token or an origin is said where it is found.
+                    Ok(Err(error)) => {
+                        tracing::debug!(
+                            peer,
+                            error = %error,
+                            "a WebSocket connection did not get through its handshake"
+                        );
+                    }
+                    Err(_) => {
+                        tracing::warn!(
+                            peer,
+                            seconds = time.as_secs(),
+                            "a WebSocket connection was dropped: its handshake took too long"
+                        );
+                    }
                 }
             });
         }
@@ -219,12 +246,20 @@ async fn handshake<T>(
     origins: &[String],
 ) -> io::Result<(Link, T)> {
     let mut granted = None;
+    let peer = stream.peer_addr().ok().map(tracing::field::display);
     #[expect(
         clippy::result_large_err,
         reason = "the WebSocket library sets this signature"
     )]
     let check = |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
         let refuse = |status: StatusCode, why: &str| {
+            // Never the token: only that one was missing or wrong.
+            tracing::warn!(
+                peer,
+                status = status.as_u16(),
+                reason = why,
+                "a WebSocket connection was refused"
+            );
             let mut refused = ErrorResponse::new(Some(why.to_owned()));
             *refused.status_mut() = status;
             refused

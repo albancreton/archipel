@@ -686,6 +686,11 @@ async fn run(mut daemon: Link, mut adapter: Link, known_v1: bool, ids: Ids) {
     let version = welcome
         .pointer("/result/protocolVersion")
         .and_then(Value::as_u64);
+    tracing::debug!(
+        protocol = version,
+        refused = welcome.get("error").is_some(),
+        "an adapter answered the greeting; one that speaks ACP v1 is translated"
+    );
     if welcome.get("error").is_some() || version.is_some_and(|version| version >= 2) {
         // A v2 adapter, or one that cannot be greeted at all, which the daemon is told.
         if daemon.tx.send(welcome).await.is_err() {
@@ -732,7 +737,7 @@ async fn run(mut daemon: Link, mut adapter: Link, known_v1: bool, ids: Ids) {
         }
         if translator.stuck {
             // Dropping the daemon's link is how the daemon learns of it.
-            eprintln!("archipel: an adapter takes nothing more of what it is sent; given up");
+            tracing::warn!("an adapter takes nothing more of what it is sent and is given up");
             return;
         }
         tokio::select! {

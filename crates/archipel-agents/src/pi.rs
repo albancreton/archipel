@@ -231,13 +231,13 @@ impl Translator {
     // ---- processes -------------------------------------------------------------------------
 
     fn start(&mut self) -> Result<u64, String> {
-        let running = self
-            .config
-            .adapter
-            .launch()
-            .map_err(|error| format!("could not start pi-acp: {error}"))?;
+        let running = self.config.adapter.launch().map_err(|error| {
+            tracing::error!(error = %error, "pi-acp could not be started");
+            format!("could not start pi-acp: {error}")
+        })?;
         self.next += 1;
         let id = self.next;
+        tracing::debug!(process = id, "a pi-acp process was started");
         let Link { tx, mut rx } = running.link;
         let events = self.events.clone();
         tokio::spawn(async move {
@@ -776,6 +776,12 @@ impl Translator {
         let Some(entry) = self.processes.remove(&process) else {
             return;
         };
+        tracing::info!(
+            process,
+            session = entry.session.as_deref(),
+            reason = why,
+            "a pi-acp process is gone"
+        );
         if self.spare == Some(process) {
             self.spare = None;
         }
@@ -832,6 +838,11 @@ impl Translator {
             .map(|(id, _)| *id)
             .collect();
         for id in quiet {
+            tracing::info!(
+                process = id,
+                idle_seconds = idle.as_secs(),
+                "an idle pi-acp process is stopped; its session starts one again when used"
+            );
             if let Some(process) = self.processes.remove(&id)
                 && let Some(session) = process
                     .session

@@ -5,7 +5,8 @@ Line coverage (scripts/addon-coverage.sh) says a line ran, not that a test would
 it were wrong. This breaks one rule at a time in the daemon, runs the addon tests, and
 expects them to fail. It restores the file afterwards.
 
-A mutation whose text is no longer in the daemon is reported as STALE: rewrite it here.
+A mutation whose text is no longer in the daemon, or is there more than once, is reported
+as STALE: rewrite it here. The daemon is several files; a text is looked for in all of them.
 Exits 1 if a broken rule goes unnoticed or a mutation is stale.
 """
 import pathlib
@@ -13,7 +14,8 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-DAEMON = ROOT / "crates/archipel-server/src/daemon.rs"
+SOURCE = ROOT / "crates/archipel-server/src"
+DAEMON = [SOURCE / "daemon.rs", *sorted((SOURCE / "daemon").glob("*.rs"))]
 # `removed` has the tests of what an addon is told when a session goes.
 TESTS = "cargo test -q -p archipel-server --test addons --test app_side --test removed 2>&1 | tail -40"
 
@@ -40,16 +42,19 @@ MUTATIONS = [
 
 
 def main() -> int:
-    original = DAEMON.read_text()
+    originals = {file: file.read_text() for file in DAEMON}
     unnoticed = 0
     try:
         for rule, old, new in MUTATIONS:
-            if original.count(old) != 1:
+            found = [file for file, text in originals.items() if old in text]
+            if len(found) != 1 or originals[found[0]].count(old) != 1:
                 print(f"STALE      {rule}")
                 unnoticed += 1
                 continue
-            DAEMON.write_text(original.replace(old, new))
+            file = found[0]
+            file.write_text(originals[file].replace(old, new))
             out = subprocess.run(TESTS, shell=True, capture_output=True, text=True, cwd=ROOT).stdout
+            file.write_text(originals[file])
             if "could not compile" in out:
                 print(f"NO BUILD   {rule}")
                 unnoticed += 1
@@ -59,7 +64,8 @@ def main() -> int:
                 print(f"UNNOTICED  {rule}")
                 unnoticed += 1
     finally:
-        DAEMON.write_text(original)
+        for file, text in originals.items():
+            file.write_text(text)
     print(f"\n{len(MUTATIONS) - unnoticed} of {len(MUTATIONS)} broken rules noticed by the tests")
     return 1 if unnoticed else 0
 
