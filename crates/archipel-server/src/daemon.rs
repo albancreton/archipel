@@ -78,6 +78,10 @@ use tokio::sync::mpsc;
 /// still being answered.
 const MAX_EARLY_UPDATES: usize = 1000;
 
+/// Set in a session's stored setup while its history is being loaded from the harness. A
+/// session that still has it when a daemon starts was left half loaded by the one before.
+const LOADING: &str = "archipelLoading";
+
 /// How deep what addons ask for may nest: an addon's hook asks for something, carrying that
 /// out runs a hook that asks for something, and so on. The addons the library ships stay
 /// under a handful. Each level is a few calls deep on the stack: measured in a debug build,
@@ -131,6 +135,8 @@ pub(crate) enum Event {
 
 pub(crate) struct Daemon {
     rules: RuleSet,
+    /// The kinds of update that can change a session's title or turn state, by the rules.
+    summary_kinds: HashSet<String>,
     store: Box<dyn Store>,
     /// For the tasks that read from adapters.
     events: mpsc::Sender<Event>,
@@ -652,8 +658,21 @@ impl Daemon {
         start_timeout: Duration,
         addons: Vec<Box<dyn addon::Addon>>,
     ) -> Self {
+        let rules = RuleSet::pinned();
+        let summary_kinds = rules
+            .updates
+            .iter()
+            .filter(|(_, rules)| {
+                let targets = |rule: &archipel_schema::rules::StateRule| {
+                    rule.target == "sessionInfo" || rule.target == "state"
+                };
+                rules.session.iter().any(targets)
+            })
+            .map(|(kind, _)| kind.clone())
+            .collect();
         Self {
-            rules: RuleSet::pinned(),
+            rules,
+            summary_kinds,
             store,
             events,
             agents: agents
@@ -1542,7 +1561,7 @@ impl Daemon {
                     cwd: known.cwd,
                     title: known.title,
                     state: None,
-                    setup: json!({}),
+                    setup: json!({ LOADING: true }),
                     head_seq: 0,
                     created_at: at,
                     updated_at: at,
@@ -1993,6 +2012,40 @@ impl Daemon {
         }
     }
 
+    /// The agent a session id belongs to already, if that is another than `agent`. A harness
+    /// names its sessions itself, and the daemon knows a session by that name alone: two
+    /// agents that give out the same id must not end up writing into one log.
+    fn other_owner(&self, session_id: &str, agent: &str) -> Option<String> {
+        if let Some(root) = self.roots.get(session_id) {
+            let owner = &self.sessions.get(root)?.record.agent_id;
+            // Another session's subagent has the id: that is not this agent's to take either.
+            return (owner != agent || root != session_id).then(|| owner.clone());
+        }
+        let stored = self.store.session(session_id).ok().flatten()?;
+        (stored.agent_id != agent).then_some(stored.agent_id)
+    }
+
+    /// Refuses an app's request for a new session whose id another agent's session has,
+    /// before anything is changed. Says whether it did.
+    fn refused_as_taken(&mut self, client: u64, id: &Value, session_id: &str, agent: &str) -> bool {
+        let Some(owner) = self.other_owner(session_id, agent) else {
+            return false;
+        };
+        let why = format!(
+            "the agent gave the session an id that a session of the agent `{owner}` has ({session_id})"
+        );
+        self.refuse(client, id, wire::INTERNAL_ERROR, &why);
+        true
+    }
+
+    /// Whether a session is this agent's to speak for.
+    fn owns(&self, agent_id: &str, session_id: &str) -> bool {
+        self.roots
+            .get(session_id)
+            .and_then(|root| self.sessions.get(root))
+            .is_some_and(|session| session.record.agent_id == agent_id)
+    }
+
     /// Refuses a request about a session that another process of the harness has open, and
     /// says whether it did. Two processes on one session do not see each other's turns, and
     /// the harness keeps only one of the two branches for later readers. So the daemon does
@@ -2147,10 +2200,14 @@ impl Daemon {
         };
         let known = match loaded {
             Some(root) => self.sessions.get(&root).map(|session| {
+                let mut setup = session.record.setup.clone();
+                if let Some(setup) = setup.as_object_mut() {
+                    setup.remove(LOADING);
+                }
                 (
                     session.record.agent_id.clone(),
                     session.record.cwd.clone(),
-                    session.record.setup.clone(),
+                    setup,
                 )
             }),
             None => self
@@ -2595,11 +2652,21 @@ impl Daemon {
     /// Closes the turns that were under way when the last daemon stopped, at start rather
     /// than when somebody opens the session: until then the list would show a session as
     /// running, or as waiting for an answer nobody can give any more.
+    ///
+    /// A session whose history was still being loaded from its harness is dropped: its log
+    /// holds only a part, and would be taken for the whole. The harness still has it, so it
+    /// is listed as the harness's and loaded afresh when an app opens it.
     fn close_interrupted(&mut self) {
-        let unfinished: Vec<String> = self
-            .store
-            .sessions()
-            .unwrap_or_default()
+        let records = self.store.sessions().unwrap_or_default();
+        let (half_loaded, records): (Vec<SessionRecord>, Vec<SessionRecord>) = records
+            .into_iter()
+            .partition(|record| record.setup.get(LOADING).is_some());
+        for record in half_loaded {
+            if let Err(error) = self.forget(&record.session_id, addon::Removal::Forgotten) {
+                eprintln!("archipel: {error}");
+            }
+        }
+        let unfinished: Vec<String> = records
             .into_iter()
             .filter(|record| record.state.as_deref().is_some_and(|state| state != "idle"))
             .map(|record| record.session_id)
@@ -2653,8 +2720,11 @@ impl Daemon {
         let mut summary_changed = false;
         if session_id == root
             && let Record::Update { update } = &entry.record
+            && text(update, "/sessionUpdate").is_some_and(|kind| self.summary_kinds.contains(kind))
         {
-            // Keep the title and turn state for the session list. The rules say where they are.
+            // Keep the title and turn state for the session list. The rules say where they
+            // are, and which kinds of update carry them: the others, which is nearly all of
+            // a stream, are not looked into.
             let mut scratch = SessionState::default();
             if scratch.apply_update(&self.rules, update).is_ok() {
                 let title = scratch
@@ -3727,6 +3797,15 @@ impl Daemon {
             }
             (Some("session/update"), None) => self.agent_update(agent_id, params),
             (Some(method), Some(id)) => {
+                let session = text(&params, "/sessionId");
+                if session.is_some_and(|session| {
+                    self.roots.contains_key(session) && !self.owns(agent_id, session)
+                }) {
+                    let why = "the request names a session of another agent";
+                    let refusal = wire::error(id, wire::INVALID_PARAMS, why);
+                    self.tell_adapter(agent_id, refusal);
+                    return;
+                }
                 self.ids += 1;
                 let ask = Ask {
                     asker: Asker::Adapter(id.clone()),
@@ -3787,6 +3866,11 @@ impl Daemon {
                 else {
                     return self.send(client, wire::relay(&id, response));
                 };
+                if self.refused_as_taken(client, &id, &session_id, &agent) {
+                    return;
+                }
+                let mut setup = setup;
+                setup[LOADING] = true.into();
                 let at = now();
                 let record = SessionRecord {
                     session_id: session_id.clone(),
@@ -3836,6 +3920,9 @@ impl Daemon {
                 let Some(session_id) = session_id else {
                     return self.send(client, wire::relay(&id, response));
                 };
+                if self.refused_as_taken(client, &id, &session_id, &agent) {
+                    return;
+                }
                 let at = now();
                 let record = SessionRecord {
                     session_id: session_id.clone(),
@@ -3881,6 +3968,13 @@ impl Daemon {
                 let queued = std::mem::take(&mut session.queued);
                 if let Some(result) = response.get("result") {
                     session.live = true;
+                    if adopting && let Some(setup) = session.record.setup.as_object_mut() {
+                        // The history is all there: the log can be taken for the session.
+                        setup.remove(LOADING);
+                        if let Err(error) = self.store.put_session(&session.record) {
+                            eprintln!("archipel: {error}");
+                        }
+                    }
                     self.log_setup(&root, result);
                     self.announce(&root);
                     for (client, message) in queued {
@@ -3994,8 +4088,12 @@ impl Daemon {
             }
             return;
         };
+        if !self.owns(agent_id, session_id) {
+            return; // Another agent's session: not this adapter's to add to.
+        }
         if let Some(child) = subagent_session(update) {
-            self.roots.insert(child.to_owned(), root.clone());
+            // A child that is a session of its own, or another session's, stays that.
+            self.roots.entry(child.to_owned()).or_insert(root.clone());
         }
         if text(update, "/sessionUpdate") == Some("replay_complete") {
             return; // The end of the harness's own replay, while adopting. Not content.
