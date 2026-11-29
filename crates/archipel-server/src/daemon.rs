@@ -1999,14 +1999,35 @@ impl Daemon {
         self.pass(&agent_id, 0, notification);
     }
 
-    fn to_adapter(&self, agent_id: &str, message: Value) {
-        if let Some(adapter) = self
-            .agents
+    /// Hands an adapter a message it does not answer: a notification, or the answer to a
+    /// request of its own. Says whether the adapter's queue took it.
+    fn offer(&self, agent_id: &str, message: Value) -> bool {
+        self.agents
             .get(agent_id)
             .and_then(|agent| agent.running.as_ref())
-        {
-            let _ = adapter.tx.try_send(message);
+            .is_some_and(|adapter| adapter.tx.try_send(message).is_ok())
+    }
+
+    /// Gives up on an adapter that does not take what it is sent, as [`Daemon::dispatch`]
+    /// does for a request: whatever waits on it fails, and its turns end as interrupted.
+    fn give_up(&mut self, agent_id: &str) {
+        let running = self
+            .agents
+            .get(agent_id)
+            .and_then(|agent| agent.running.as_ref());
+        if let Some(generation) = running.map(|adapter| adapter.generation) {
+            self.agent_stopped(agent_id, generation, "the agent stopped responding");
         }
+    }
+
+    /// [`Daemon::offer`], giving up on an adapter that does not take the message. A message
+    /// that is dropped without a word would leave a turn waiting for good.
+    fn to_adapter(&mut self, agent_id: &str, message: Value) -> bool {
+        let taken = self.offer(agent_id, message);
+        if !taken {
+            self.give_up(agent_id);
+        }
+        taken
     }
 
     /// The agent an addon talks to while it looks at a message that belongs to no adapter:
@@ -3271,18 +3292,28 @@ impl Daemon {
             }
         }
         let answer = answered.outcome.to_json();
-        if let Asker::Adapter(id) = &answered.ask.asker {
-            self.to_adapter(agent_id, wire::relay(id, &answer));
-        }
+        let taken = match &answered.ask.asker {
+            Asker::Adapter(id) => self.offer(agent_id, wire::relay(id, &answer)),
+            Asker::Addon { .. } => true,
+        };
         if let Some(entry) = &answered.entry
             && let Some(root) = self.roots.get(&entry.session_id).cloned()
         {
-            let outcome = answer
-                .get("result")
-                .or_else(|| answer.get("error"))
-                .cloned()
-                .unwrap_or(Value::Null);
-            self.resolve(&root, entry, outcome, answered.by);
+            if taken {
+                let outcome = answer
+                    .get("result")
+                    .or_else(|| answer.get("error"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                self.resolve(&root, entry, outcome, answered.by);
+            } else {
+                // The adapter did not get the answer, so the log does not say it was given.
+                let outcome = wire::cancelled(&answered.ask.method);
+                self.resolve(&root, entry, outcome, Some("daemon".to_owned()));
+            }
+        }
+        if !taken {
+            self.give_up(agent_id);
         }
         if let Asker::Addon { .. } = answered.ask.asker {
             self.deliver(agent_id, &answered.ask.asker, &answered.outcome);

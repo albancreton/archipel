@@ -478,3 +478,139 @@ async fn a_store_that_fails_is_reported_to_the_apps_and_the_daemon_carries_on() 
     assert!(after > seen);
     server.shutdown().await;
 }
+
+/// A launcher whose adapter has room for only `ROOM` messages from the daemon.
+struct Narrow(mpsc::UnboundedSender<Link>);
+
+const ROOM: usize = 2;
+
+impl Launcher for Narrow {
+    fn launch(&self) -> std::io::Result<Running> {
+        let (to_adapter, from_daemon) = mpsc::channel(ROOM);
+        let (to_daemon, from_adapter) = mpsc::channel(archipel_transport::QUEUE);
+        let theirs = Link {
+            tx: to_daemon,
+            rx: from_daemon,
+        };
+        self.0.send(theirs).map_err(std::io::Error::other)?;
+        Ok(Running {
+            link: Link {
+                tx: to_adapter,
+                rx: from_adapter,
+            },
+            guard: None,
+        })
+    }
+}
+
+/// A session `s1` whose adapter has asked for an approval and then stopped reading, with
+/// its queue full of the app's requests 10 and 11. Returns the approval's id for the app.
+async fn stuck_on_an_approval(
+    server: &archipel_server::Handle,
+    adapters: &mut mpsc::UnboundedReceiver<Link>,
+) -> (Link, Link, Value) {
+    let (mut app, theirs) = Link::pair();
+    server.connect(theirs);
+    ask(&app, 0, "initialize", json!({"info": {"name": "phone"}})).await;
+    let adapter = session(&mut app, adapters).await;
+    let approval = json!({"jsonrpc": "2.0", "id": 7, "method": "session/request_permission",
+        "params": {"sessionId": "s1", "title": "rm", "options": []}});
+    adapter.tx.send(approval).await.unwrap();
+    let asked = loop {
+        let message = next(&mut app).await;
+        if message["method"] == "session/request_permission" {
+            break message["id"].clone();
+        }
+    };
+    for id in [10, 11] {
+        let title = json!({"sessionId": "s1", "title": "t"});
+        ask(&app, id, "session/set_title", title).await;
+    }
+    (app, adapter, asked)
+}
+
+/// Reads until the app has been told how the approval ended and that both of its requests
+/// failed. Returns the approval's resolution.
+async fn given_up(app: &mut Link) -> Value {
+    let (mut resolved, mut refused) = (None, 0);
+    while resolved.is_none() || refused < 2 {
+        let message = next(app).await;
+        if message["method"] == ext::NOTIFICATION_REQUEST_RESOLVED {
+            resolved = Some(message);
+        } else if message["id"] == 10 || message["id"] == 11 {
+            let why = message["error"]["message"].as_str().unwrap_or_default();
+            assert!(why.contains("stopped responding"), "{message}");
+            refused += 1;
+        }
+    }
+    resolved.unwrap()
+}
+
+#[tokio::test]
+async fn an_answer_the_adapter_cannot_take_is_not_recorded_as_given() {
+    let (launched, mut adapters) = mpsc::unbounded_channel();
+    let spec = AgentSpec {
+        id: "claude".into(),
+        name: "claude".into(),
+        harness: None,
+        launcher: Arc::new(Narrow(launched)),
+    };
+    let server = Server::builder().agent(spec).start();
+    let (mut app, mut adapter, asked) = stuck_on_an_approval(&server, &mut adapters).await;
+
+    // The app allows it, but the adapter has no room for the answer. The log must not say
+    // the user allowed something the agent never heard of: the daemon gives up on the
+    // adapter, as it does when a request does not fit, and the approval ends as cancelled.
+    let allow = json!({"outcome": {"outcome": "selected", "optionId": "allow"}});
+    let message = json!({"jsonrpc": "2.0", "id": asked, "result": allow});
+    app.tx.send(message).await.unwrap();
+    let resolved = given_up(&mut app).await;
+    assert_eq!(
+        resolved["params"]["outcome"],
+        json!({"outcome": {"outcome": "cancelled"}}),
+        "{resolved}"
+    );
+    assert_eq!(resolved["params"]["resolvedBy"], "daemon");
+    // The adapter was sent the two requests and nothing else.
+    for _ in 0..ROOM {
+        assert_eq!(next(&mut adapter).await["method"], "session/set_title");
+    }
+    assert!(adapter.rx.recv().await.is_none(), "and was then let go of");
+
+    // A replay says the same.
+    let (mut other, theirs) = Link::pair();
+    server.connect(theirs);
+    let attach = json!({"sessionId": "s1"});
+    ask(&other, 1, ext::METHOD_SESSION_ATTACH, attach).await;
+    let replayed = loop {
+        let message = next(&mut other).await;
+        if message["method"] == ext::NOTIFICATION_REQUEST_RESOLVED {
+            break message;
+        }
+    };
+    assert_eq!(
+        replayed["params"]["outcome"],
+        json!({"outcome": {"outcome": "cancelled"}})
+    );
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_cancel_the_adapter_cannot_take_ends_the_turn_instead_of_being_lost() {
+    let (launched, mut adapters) = mpsc::unbounded_channel();
+    let spec = AgentSpec {
+        id: "claude".into(),
+        name: "claude".into(),
+        harness: None,
+        launcher: Arc::new(Narrow(launched)),
+    };
+    let server = Server::builder().agent(spec).start();
+    let (mut app, _adapter, _) = stuck_on_an_approval(&server, &mut adapters).await;
+
+    let cancel =
+        json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "s1"}});
+    app.tx.send(cancel).await.unwrap();
+    let resolved = given_up(&mut app).await;
+    assert_eq!(resolved["params"]["resolvedBy"], "daemon");
+    server.shutdown().await;
+}
