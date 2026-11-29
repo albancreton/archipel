@@ -38,10 +38,11 @@ archipeld --ws 127.0.0.1:7890
 
 For what cannot open the local socket or run a command: a page in a browser. **The WebSocket is not encrypted**, so the daemon only accepts a loopback address for it, and every client presents a token.
 
-- **Pairing (preferred):** `archipeld pair --scope interact --name phone` prints a one-time code such as `K7QMP-2XWRA`, valid ten minutes. The app exchanges it for a token of its own: `archipel pair ws://127.0.0.1:7890 CODE --save ~/.archipel-token`, or `pair(url, code)` in the SDKs. The code then stops working.
+- **Pairing (preferred):** `archipeld pair --scope interact --name phone` prints a one-time code such as `K7QMP-2XWRA`, valid ten minutes. The app exchanges it for a token of its own: `archipel pair ws://127.0.0.1:7890 CODE --save ~/.archipel-token`, or `pair(url, code)` in the SDKs. The code then stops working. The exchange itself has to happen within the ten minutes: a connection opened with the code is closed when its time is over.
 - **By hand:** `archipeld token add NAME --scope observe` prints a token to copy.
 - `archipeld token list` and `archipeld token remove NAME` list and revoke. Both take effect at once.
-- The daemon stores only a hash of each token. `ws-token` in its home is the owner's own token, for the command-line client on the same machine.
+- The daemon stores only a hash of each token. `ws-token` in its home is the owner's own token, for the command-line client on the same machine. It is written the first time the daemon starts with `--ws`. The daemon does not start on a `ws-token` that holds no token, such as an emptied file: remove the file and the next start writes a new one.
+- A connection that presents no token is refused, and one that has not presented anything within ten seconds is closed.
 
 Scopes: `observe` (list and read), `interact` (also prompt, answer, create), `extend` (also act as an extension), `admin`.
 

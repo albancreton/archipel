@@ -25,7 +25,7 @@ tokio = { version = "1.54.1", features = ["rt", "macros", "time", "io-util", "io
 [dev-dependencies]
 archipel-agents = { path = "../archipel-agents" }
 archipel-server = { path = "../archipel-server" }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "process"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "process", "net", "test-util"] }
 
 [lints]
 workspace = true

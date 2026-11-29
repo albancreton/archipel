@@ -16,25 +16,28 @@
 //! }
 //! ```
 
+mod credentials;
+
 use archipel_agents::{AgentSpec, Fake, Process, claude, pi::Pi, v1::Acp};
+use archipel_client::args::{self, switch, value};
 use archipel_core::transcript::Transcript;
 use archipel_server::{
     Addon, Scope, Server, SqliteStore,
     addon::{Info, Kind},
 };
-use archipel_transport::{local::LocalServer, ws};
-use serde::{Deserialize, Serialize};
+use archipel_transport::{Link, local::LocalServer, ws};
+use credentials::{Grant, Pairing, Refused};
+use serde::Deserialize;
 use serde_json::json;
-use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
-    fs,
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
     net::SocketAddr,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
     path::{Path, PathBuf},
     process::ExitCode,
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 use tokio::{
     signal::unix::{SignalKind, signal},
@@ -53,11 +56,15 @@ archipeld: the archipel daemon
   archipeld [--home DIR] addons
   archipeld --version
 
-  --home DIR         where the daemon keeps its files (default: $ARCHIPEL_HOME or ~/.archipel)
-                       daemon.sock   the local socket apps connect to
+  --home DIR         where the daemon keeps its files (default: $ARCHIPEL_HOME or ~/.archipel).
+                     Only its owner may enter it: a directory open to others is closed to them
+                     when the daemon starts, and the daemon says so
+                       daemon.sock   the local socket apps connect to. One daemon runs on a
+                                     home: it holds daemon.sock.lock for as long as it lives
                        log.sqlite    the session log
                        config.json   the agents (optional)
-                       ws-token      the owner's WebSocket token (written when --ws is used)
+                       ws-token      the owner's WebSocket token (written when --ws is used
+                                     and the file is not there; remove it to get a new one)
                        tokens.json   further WebSocket tokens, made with `archipeld token add`
   --ws ADDR          also listen for WebSocket clients, e.g. 127.0.0.1:7890. Off by default.
                      The WebSocket is not encrypted, so ADDR must be a loopback address. From
@@ -68,15 +75,20 @@ archipeld: the archipel daemon
                      network can read the sessions and take the tokens.
   --ws-origin ORIGIN let pages served from this web origin connect, e.g. http://localhost:5173.
                      May be given several times. Without it no browser page can connect.
-  --fake TRANSCRIPT  use a fake agent that replays a recorded session instead of the config
+  --fake TRANSCRIPT  use a fake agent that replays a recorded session instead of the agents
+                     in the config. What else the config says still applies
   --fake-speed N     pace of the fake agent: 1 as recorded (default), 0 without pauses
   --agent-stderr     show what adapters print on stderr
+
+The daemon stops, ending its turns and closing its log, on SIGINT (Ctrl-C), SIGTERM and SIGHUP.
+A second signal stops it at once.
 
 Tokens: a WebSocket client presents a token. `ws-token` is the owner's and may do everything.
 Other tokens may do what their scope says: observe (list and read), interact (also prompt,
 answer, create), extend (also act as an extension), admin (also delete sessions). Only their
 hashes are stored.
-  pair         prints a one-time code. The app exchanges it for its own token (`archipel pair`).
+  pair         prints a one-time code. The app exchanges it for its own token (`archipel pair`),
+               over the WebSocket: the daemon has to run with --ws.
   token add    prints a token to copy by hand.
   token remove revokes one. All of these work while the daemon runs.
 
@@ -84,7 +96,8 @@ config.json:
   {\"agents\": [{\"id\": \"claude\", \"profile\": \"claude\", \"command\": \"claude-agent-acp\",
                \"args\": [], \"env\": {}}],
    \"retentionDays\": 30}
-Without it, one agent `claude` is started as `claude-agent-acp` from PATH.
+Without it, or without `agents` in it, one agent `claude` is started as `claude-agent-acp`
+from PATH. Each agent has an id of its own.
 Pi: {\"id\": \"pi\", \"profile\": \"pi\", \"command\": \"pi-acp\", \"model\": \"provider/model\",
      \"idleSeconds\": 600}. One pi process runs per session and is stopped when idle.
 Any other ACP adapter: {\"id\": \"name\", \"command\": \"its-program\"}, with no profile. It may
@@ -99,12 +112,13 @@ retentionDays: remove sessions from the log when unused for that long (default: 
 harness keeps its own copy; a removed session stays listed and is loaded again when opened.
 ";
 
-type Failure = Box<dyn std::error::Error>;
+use credentials::Failure;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Config {
-    agents: Vec<AgentConfig>,
+    /// Absent: the one agent a daemon without a config has.
+    agents: Option<Vec<AgentConfig>>,
     retention_days: Option<u64>,
     /// `block` (the default) or `allow`: what to do with a session that another process of
     /// the harness has open.
@@ -114,119 +128,13 @@ struct Config {
     addons: BTreeMap<String, bool>,
 }
 
-/// One entry of `tokens.json`. The token itself is not kept, only its SHA-256.
-#[derive(Debug, Serialize, Deserialize)]
-struct Token {
-    name: String,
-    scope: Scope,
-    hash: String,
-}
-
-/// One entry of `pairings.json`: a one-time code that can be exchanged for a token.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Pairing {
-    code_hash: String,
-    scope: Scope,
-    name: String,
-    /// Milliseconds since the Unix epoch.
-    expires_at: u64,
-}
-
-/// What a presented WebSocket credential allows.
-enum Grant {
-    /// A token: the connection is served with this scope.
-    Scope(Scope),
-    /// A pairing code: the connection may only exchange it for a token.
-    Pair(Pairing),
-}
-
-fn digest(text: &str) -> String {
-    Sha256::digest(text.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as u64)
-}
-
-fn read_list<T: for<'de> Deserialize<'de>>(path: &Path) -> Vec<T> {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
-}
-
-fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
-    fs::write(path, text)?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-}
-
-fn write_list<T: Serialize>(path: &Path, list: &[T]) -> Result<(), Failure> {
-    Ok(write_private(path, &serde_json::to_string_pretty(list)?)?)
-}
-
-/// A pairing code as typed: upper case, without the dash or spaces.
-fn normalised(code: &str) -> String {
-    code.chars()
-        .filter(char::is_ascii_alphanumeric)
-        .map(|c| c.to_ascii_uppercase())
-        .collect()
-}
-
-/// What a presented credential allows. Reads the files each time, so changes apply at once.
-fn grant(home: &Path, presented: &str) -> Option<Grant> {
-    if let Ok(owner) = fs::read_to_string(home.join("ws-token"))
-        && ws::same(presented, owner.trim())
-    {
-        return Some(Grant::Scope(Scope::Admin));
-    }
-    if let Some(code) = presented.strip_prefix("pair:") {
-        let hash = digest(&normalised(code));
-        return read_list::<Pairing>(&home.join("pairings.json"))
-            .into_iter()
-            .find(|pairing| pairing.expires_at > now() && ws::same(&pairing.code_hash, &hash))
-            .map(Grant::Pair);
-    }
-    let hash = digest(presented);
-    read_list::<Token>(&home.join("tokens.json"))
-        .into_iter()
-        .find_map(|token| ws::same(&token.hash, &hash).then_some(Grant::Scope(token.scope)))
-}
-
 fn parse_scope(text: &str) -> Result<Scope, Failure> {
     serde_json::from_value(text.into()).map_err(|_| format!("unknown scope `{text}`").into())
 }
 
-/// Adds a token under a name that is not taken yet, and returns the token and the name used.
-fn add_token(home: &Path, wanted: &str, scope: Scope) -> Result<(String, String), Failure> {
-    let path = home.join("tokens.json");
-    let mut tokens: Vec<Token> = read_list(&path);
-    let mut name = wanted.to_owned();
-    let mut n = 1;
-    while tokens.iter().any(|token| token.name == name) {
-        n += 1;
-        name = format!("{wanted}-{n}");
-    }
-    let token = ws::new_token()?;
-    tokens.push(Token {
-        name: name.clone(),
-        scope,
-        hash: digest(&token),
-    });
-    write_list(&path, &tokens)?;
-    Ok((token, name))
-}
-
 /// `archipeld token …`: manage `tokens.json`.
 fn token_command(home: &Path, mut args: Vec<String>) -> Result<(), Failure> {
-    let scope = option(&mut args, "--scope").unwrap_or_else(|| "observe".to_owned());
-    let path = home.join("tokens.json");
-    let mut tokens: Vec<Token> = read_list(&path);
+    let scope = value(&mut args, "--scope")?.unwrap_or_else(|| "observe".to_owned());
     match args
         .iter()
         .map(String::as_str)
@@ -234,15 +142,12 @@ fn token_command(home: &Path, mut args: Vec<String>) -> Result<(), Failure> {
         .as_slice()
     {
         ["add", name] => {
-            if tokens.iter().any(|token| token.name == *name) {
-                return Err(format!("a token named `{name}` exists").into());
-            }
-            let (token, _) = add_token(home, name, parse_scope(&scope)?)?;
+            let token = credentials::add_token(home, name, parse_scope(&scope)?)?;
             // Shown once. Only its hash is kept.
             println!("{token}");
         }
         ["list"] => {
-            for token in &tokens {
+            for token in credentials::tokens(home)? {
                 println!(
                     "{:<20} {}",
                     token.name,
@@ -250,14 +155,7 @@ fn token_command(home: &Path, mut args: Vec<String>) -> Result<(), Failure> {
                 );
             }
         }
-        ["remove", name] => {
-            let before = tokens.len();
-            tokens.retain(|token| token.name != *name);
-            if tokens.len() == before {
-                return Err(format!("no token named `{name}`").into());
-            }
-            write_list(&path, &tokens)?;
-        }
+        ["remove", name] => credentials::remove_token(home, name)?,
         _ => return Err("usage: archipeld token add NAME [--scope S] | list | remove NAME".into()),
     }
     Ok(())
@@ -266,70 +164,84 @@ fn token_command(home: &Path, mut args: Vec<String>) -> Result<(), Failure> {
 /// `archipeld pair`: make a one-time code that an app exchanges for its own token.
 fn pair_command(home: &Path, mut args: Vec<String>) -> Result<(), Failure> {
     let scope =
-        parse_scope(&option(&mut args, "--scope").unwrap_or_else(|| "interact".to_owned()))?;
-    let name = option(&mut args, "--name").unwrap_or_else(|| "paired".to_owned());
-    let minutes: u64 = option(&mut args, "--minutes").map_or(Ok(10), |text| text.parse())?;
+        parse_scope(&value(&mut args, "--scope")?.unwrap_or_else(|| "interact".to_owned()))?;
+    let name = value(&mut args, "--name")?.unwrap_or_else(|| "paired".to_owned());
+    let minutes: u64 = match value(&mut args, "--minutes")? {
+        Some(text) => text
+            .parse()
+            .map_err(|_| format!("--minutes {text}: not a whole number of minutes"))?,
+        None => 10,
+    };
     if let Some(unknown) = args.first() {
         return Err(format!("unknown argument `{unknown}`").into());
     }
-    // Ten characters from an alphabet without look-alikes: 50 bits, used once, short-lived.
-    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    let mut random = [0u8; 10];
-    getrandom::fill(&mut random)?;
-    let code: String = random
-        .iter()
-        .map(|byte| ALPHABET[usize::from(byte % 32)] as char)
-        .collect();
-    let path = home.join("pairings.json");
-    let mut pairings: Vec<Pairing> = read_list(&path);
-    pairings.retain(|pairing| pairing.expires_at > now());
-    pairings.push(Pairing {
-        code_hash: digest(&code),
-        scope,
-        name,
-        expires_at: now() + minutes * 60_000,
-    });
-    write_list(&path, &pairings)?;
+    let code = credentials::add_pairing(home, scope, &name, minutes)?;
     println!("{}-{}", &code[..5], &code[5..]);
     eprintln!("Valid once, for {minutes} minutes. In the app, or: archipel pair WS_URL CODE");
+    // This command cannot see how the daemon was started, and without a WebSocket the code
+    // has nowhere to be presented.
+    eprintln!("The daemon takes it on its WebSocket: it has to run with --ws ADDR.");
     Ok(())
 }
 
 /// Serves a connection that came with a pairing code: one request, `_archipel/pair`, answered
-/// with a new token. The code stops working the moment it is used.
-async fn serve_pairing(home: PathBuf, mut link: archipel_transport::Link, pairing: Pairing) {
-    while let Some(message) = link.rx.recv().await {
-        let Some(id) = message.get("id") else {
-            continue;
-        };
-        let answer = if message["method"] == "_archipel/pair" {
-            let path = home.join("pairings.json");
-            let mut pairings: Vec<Pairing> = read_list(&path);
-            let before = pairings.len();
-            pairings.retain(|other| other.code_hash != pairing.code_hash);
-            let unused = pairings.len() < before;
-            let name = message["params"]["name"].as_str().unwrap_or(&pairing.name);
-            match (unused, write_list(&path, &pairings)) {
-                (true, Ok(())) => match add_token(&home, name, pairing.scope) {
-                    Ok((token, name)) => {
-                        json!({"result": {"token": token, "scope": pairing.scope, "name": name}})
+/// with a new token. The code stops working the moment it is used, and the connection ends
+/// with the code's time: being let in before that is no leave to exchange it later.
+async fn serve_pairing(home: PathBuf, mut link: Link, pairing: Pairing) {
+    let left = Duration::from_millis(pairing.expires_at.saturating_sub(credentials::now()));
+    let serving = async {
+        while let Some(message) = link.rx.recv().await {
+            let Some(id) = message.get("id") else {
+                continue;
+            };
+            let refusal =
+                |code: i64, message: &str| json!({"error": {"code": code, "message": message}});
+            let answer = if message["method"] == "_archipel/pair" {
+                let name = message["params"]["name"]
+                    .as_str()
+                    .unwrap_or(&pairing.name)
+                    .to_owned();
+                let (home, pairing) = (home.clone(), pairing.clone());
+                // It waits for a lock and writes files: not on a thread that serves others.
+                let exchanged = tokio::task::spawn_blocking(move || {
+                    if !credentials::valid_name(&name) {
+                        return Err((
+                            -32602,
+                            "`name` is 1 to 64 characters, without line breaks".to_owned(),
+                        ));
                     }
-                    Err(error) => json!({"error": {"code": -32603, "message": error.to_string()}}),
-                },
-                _ => json!({"error": {"code": -32003, "message": "this code was already used"}}),
+                    credentials::redeem(&home, &pairing, &name)
+                        .map(|(token, name)| (token, name, pairing.scope))
+                        .map_err(|refused| match refused {
+                            Refused::Spent => (
+                                -32003,
+                                "this code was already used, or its time is over".to_owned(),
+                            ),
+                            Refused::Failed(error) => (-32603, error.to_string()),
+                        })
+                })
+                .await;
+                match exchanged {
+                    Ok(Ok((token, name, scope))) => {
+                        json!({"result": {"token": token, "scope": scope, "name": name}})
+                    }
+                    Ok(Err((code, message))) => refusal(code, &message),
+                    Err(error) => refusal(-32603, &error.to_string()),
+                }
+            } else {
+                refusal(-32003, "this connection can only call `_archipel/pair`")
+            };
+            let mut reply = answer;
+            reply["jsonrpc"] = "2.0".into();
+            reply["id"] = id.clone();
+            let done = reply.get("result").is_some();
+            let _ = link.tx.send(reply).await;
+            if done {
+                return;
             }
-        } else {
-            json!({"error": {"code": -32003, "message": "this connection can only call `_archipel/pair`"}})
-        };
-        let mut reply = answer;
-        reply["jsonrpc"] = "2.0".into();
-        reply["id"] = id.clone();
-        let done = reply.get("result").is_some();
-        let _ = link.tx.send(reply).await;
-        if done {
-            return;
         }
-    }
+    };
+    let _ = tokio::time::timeout(left, serving).await;
 }
 
 #[derive(Debug, Deserialize)]
@@ -355,6 +267,53 @@ struct AgentConfig {
     env: BTreeMap<String, String>,
 }
 
+impl AgentConfig {
+    /// The agent of a daemon whose config names none.
+    fn claude() -> Self {
+        Self {
+            id: "claude".into(),
+            name: None,
+            profile: Some("claude".into()),
+            protocol: None,
+            model: None,
+            idle_seconds: None,
+            command: "claude-agent-acp".into(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+        }
+    }
+
+    /// Refuses a setting that this agent's profile would not use. Left alone, it would look
+    /// as if it had been applied.
+    fn check(&self) -> Result<(), Failure> {
+        let profile = self.profile.as_deref();
+        let given = [
+            ("protocol", self.protocol.is_some(), profile.is_none()),
+            ("model", self.model.is_some(), profile == Some("pi")),
+            (
+                "idleSeconds",
+                self.idle_seconds.is_some(),
+                profile == Some("pi"),
+            ),
+        ];
+        for (setting, set, used) in given {
+            if set && !used {
+                let whose = if setting == "protocol" {
+                    "an agent without a profile"
+                } else {
+                    "the profile `pi`"
+                };
+                return Err(format!(
+                    "agent `{}`: `{setting}` is for {whose}; this one would ignore it",
+                    self.id
+                )
+                .into());
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Where the WebSocket may listen. Nothing here encrypts, so on the network the sessions and
 /// the tokens could be read: an address other machines can reach has to be asked for.
 fn ws_address(text: &str, exposed: bool) -> Result<SocketAddr, Failure> {
@@ -371,20 +330,6 @@ fn ws_address(text: &str, exposed: bool) -> Result<SocketAddr, Failure> {
          --ws-exposed lifts this, for when something in front encrypts the traffic"
     )
     .into())
-}
-
-/// Removes `--name VALUE` from the arguments and returns the value.
-fn option(args: &mut Vec<String>, name: &str) -> Option<String> {
-    let at = args.iter().position(|arg| arg == name)?;
-    args.remove(at);
-    (at < args.len()).then(|| args.remove(at))
-}
-
-/// Removes `--name` from the arguments and says whether it was there.
-fn switch(args: &mut Vec<String>, name: &str) -> bool {
-    let before = args.len();
-    args.retain(|arg| arg != name);
-    args.len() != before
 }
 
 /// What `config.json` says besides the agents.
@@ -429,40 +374,21 @@ fn addons_command(addons: &[Box<dyn Addon>], switches: &BTreeMap<String, bool>) 
     }
 }
 
+/// The agents and settings of this daemon: from `config.json`, with `--fake` in place of its
+/// agents when given.
 fn agents(home: &Path, args: &mut Vec<String>) -> Result<(Vec<AgentSpec>, Settings), Failure> {
     let show_stderr = switch(args, "--agent-stderr");
-    let speed = option(args, "--fake-speed").map_or(Ok(1.0), |text| text.parse::<f64>())?;
-    if let Some(path) = option(args, "--fake") {
-        let transcript = Transcript::parse(&fs::read_to_string(&path)?)?;
-        let fake = AgentSpec {
-            id: transcript.header.agent.clone(),
-            name: format!("Fake ({})", transcript.header.scenario),
-            harness: Some(transcript.header.agent.clone()),
-            launcher: Arc::new(Fake { transcript, speed }),
-        };
-        return Ok((vec![fake], Settings::default()));
+    let speed = value(args, "--fake-speed")?;
+    let fake = value(args, "--fake")?;
+    if speed.is_some() && fake.is_none() {
+        return Err("--fake-speed sets the pace of --fake TRANSCRIPT, which is not given".into());
     }
     let path = home.join("config.json");
     let config = if path.exists() {
         serde_json::from_str::<Config>(&fs::read_to_string(&path)?)
             .map_err(|error| format!("{}: {error}", path.display()))?
     } else {
-        Config {
-            agents: vec![AgentConfig {
-                id: "claude".into(),
-                name: None,
-                profile: Some("claude".into()),
-                protocol: None,
-                model: None,
-                idle_seconds: None,
-                command: "claude-agent-acp".into(),
-                args: Vec::new(),
-                env: BTreeMap::new(),
-            }],
-            retention_days: None,
-            when_open_elsewhere: None,
-            addons: BTreeMap::new(),
-        }
+        Config::default()
     };
     let settings = Settings {
         retention_days: config.retention_days,
@@ -475,10 +401,40 @@ fn agents(home: &Path, args: &mut Vec<String>) -> Result<(Vec<AgentSpec>, Settin
             }
         },
     };
-    let specs: Result<Vec<AgentSpec>, Failure> = config
-        .agents
+    if let Some(path) = fake {
+        let speed = match speed {
+            Some(text) => text
+                .parse::<f64>()
+                .map_err(|_| format!("--fake-speed {text}: not a number"))?,
+            None => 1.0,
+        };
+        let transcript = Transcript::parse(
+            &fs::read_to_string(&path).map_err(|error| format!("--fake {path}: {error}"))?,
+        )?;
+        let fake = AgentSpec {
+            id: transcript.header.agent.clone(),
+            name: format!("Fake ({})", transcript.header.scenario),
+            harness: Some(transcript.header.agent.clone()),
+            launcher: Arc::new(Fake { transcript, speed }),
+        };
+        return Ok((vec![fake], settings));
+    }
+    let listed = config.agents.unwrap_or_else(|| vec![AgentConfig::claude()]);
+    // Agents are known by their id. A second one with the same id would take the first one's
+    // place without a word.
+    let mut ids = BTreeSet::new();
+    if let Some(twice) = listed.iter().find(|agent| !ids.insert(agent.id.as_str())) {
+        return Err(format!(
+            "{}: two agents have the id `{}`; give each its own",
+            path.display(),
+            twice.id
+        )
+        .into());
+    }
+    let specs: Result<Vec<AgentSpec>, Failure> = listed
         .into_iter()
         .map(|agent| {
+            agent.check()?;
             let process = Process {
                 command: agent.command,
                 args: agent.args,
@@ -523,6 +479,35 @@ fn agents(home: &Path, args: &mut Vec<String>) -> Result<(Vec<AgentSpec>, Settin
     Ok((specs?, settings))
 }
 
+/// Makes the daemon's folder if it is not there, for its owner only.
+///
+/// A daemon about to listen also closes a folder that is there and open to others, and says
+/// so: the socket inside gives the power to run commands as the owner, and is only made
+/// owner-only just after it appears. The other commands leave the folder as they find it.
+fn prepare(home: &Path, listening: bool) -> Result<(), Failure> {
+    let failed = |error: io::Error| format!("{}: {error}", home.display());
+    match fs::metadata(home) {
+        Ok(found) => {
+            if listening && found.permissions().mode() & 0o077 != 0 {
+                fs::set_permissions(home, fs::Permissions::from_mode(0o700)).map_err(failed)?;
+                eprintln!(
+                    "archipeld: {} was open to other users; now only its owner may enter",
+                    home.display()
+                );
+            }
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(home)
+                .map_err(failed)?;
+        }
+        Err(error) => return Err(failed(error).into()),
+    }
+    Ok(())
+}
+
 /// The whole program: reads the command line, runs until stopped. `addons` is everything
 /// compiled into this daemon; `config.json` decides which of them run.
 pub async fn main(addons: Vec<Box<dyn Addon>>) -> ExitCode {
@@ -544,29 +529,31 @@ async fn run(mut args: Vec<String>, addons: Vec<Box<dyn Addon>>) -> Result<(), F
         println!("archipeld {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
-    let home = option(&mut args, "--home")
-        .or_else(|| std::env::var("ARCHIPEL_HOME").ok())
-        .map_or_else(
-            || PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".archipel"),
-            PathBuf::from,
-        );
-    let ws_addr = option(&mut args, "--ws");
+    let home = args::home(value(&mut args, "--home")?)?;
+    let ws_addr = value(&mut args, "--ws")?;
     let ws_exposed = switch(&mut args, "--ws-exposed");
-    fs::create_dir_all(&home)?;
-    // Only the owner may enter: the socket inside gives the power to run commands as them.
-    fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
-    match args.first().map(String::as_str) {
-        Some("token") => return token_command(&home, args.split_off(1)),
-        Some("pair") => return pair_command(&home, args.split_off(1)),
+    let command = match args.first().map(String::as_str) {
+        Some(command @ ("token" | "pair" | "addons")) => Some(command.to_owned()),
+        _ => None,
+    };
+    if command.is_some() {
+        args.remove(0);
+    }
+    prepare(&home, command.is_none())?;
+    match command.as_deref() {
+        Some("token") => return token_command(&home, args),
+        Some("pair") => return pair_command(&home, args),
         _ => {}
     }
     let mut origins = Vec::new();
-    while let Some(origin) = option(&mut args, "--ws-origin") {
+    while let Some(origin) = value(&mut args, "--ws-origin")? {
         origins.push(origin);
     }
-    let list_addons = args.first().map(String::as_str) == Some("addons");
-    if list_addons {
-        args.remove(0);
+    if ws_addr.is_none() && (ws_exposed || !origins.is_empty()) {
+        return Err(
+            "--ws-exposed and --ws-origin are about the WebSocket, which is off without --ws ADDR"
+                .into(),
+        );
     }
     let ws_addr = ws_addr
         .map(|addr| ws_address(&addr, ws_exposed))
@@ -583,13 +570,28 @@ async fn run(mut args: Vec<String>, addons: Vec<Box<dyn Addon>>) -> Result<(), F
     {
         return Err(format!("addons: no addon `{unknown}`; `archipeld addons` lists them").into());
     }
-    if list_addons {
+    if command.is_some() {
         addons_command(&addons, &settings.switches);
         return Ok(());
     }
 
     let socket = home.join("daemon.sock");
     let local = LocalServer::bind(&socket)?;
+    // Everything that can refuse the start comes before the first agent or connection.
+    let ws_server = match ws_addr {
+        Some(addr) => {
+            credentials::owner_token(&home)?;
+            let tokens_home = home.clone();
+            let authorize: ws::Authorize<Grant> =
+                Arc::new(move |presented| credentials::grant(&tokens_home, presented));
+            let server = ws::WsServer::bind(addr, authorize)
+                .await
+                .map_err(|error| format!("--ws {addr}: {error}"))?
+                .allow_origins(origins);
+            Some(server)
+        }
+        None => None,
+    };
     let log = home.join("log.sqlite");
     // The file is left as it is: it may be all there is of the user's sessions.
     let store = SqliteStore::open(&log).map_err(|error| {
@@ -601,7 +603,7 @@ async fn run(mut args: Vec<String>, addons: Vec<Box<dyn Addon>>) -> Result<(), F
     let mut builder = Server::builder().store(store);
     builder = builder.act_on_sessions_open_elsewhere(settings.share);
     if let Some(days) = settings.retention_days {
-        builder = builder.retention(Duration::from_secs(days * 86_400));
+        builder = builder.retention(Duration::from_secs(days.saturating_mul(86_400)));
     }
     for agent in agents {
         eprintln!("archipeld: agent `{}` ({})", agent.id, agent.name);
@@ -618,30 +620,29 @@ async fn run(mut args: Vec<String>, addons: Vec<Box<dyn Addon>>) -> Result<(), F
     eprintln!("archipeld: listening on {}", socket.display());
 
     let (links, mut accepted) = mpsc::channel(16);
-    if let Some(addr) = ws_addr {
-        let token_path = home.join("ws-token");
-        if !token_path.exists() {
-            write_private(&token_path, &ws::new_token()?)?;
-        }
-        let tokens_home = home.clone();
-        let authorize: ws::Authorize<Grant> =
-            Arc::new(move |presented| grant(&tokens_home, presented));
-        let ws_server = ws::WsServer::bind(addr, authorize)
-            .await?
-            .allow_origins(origins);
+    if let Some(ws_server) = ws_server {
         eprintln!(
             "archipeld: listening on ws://{} (token in {})",
             ws_server.local_addr()?,
-            token_path.display()
+            home.join("ws-token").display()
         );
         tokio::spawn(ws_server.run(links));
     }
 
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
+    // A closed terminal, or a service manager's way to say stop: the turns are ended and the
+    // log closed as for the others, where the default would be to die with both open.
+    let mut hangup = signal(SignalKind::hangup())?;
     loop {
         tokio::select! {
-            link = local.accept() => server.connect(link?),
+            link = local.accept() => match link {
+                Ok(link) => server.connect(link),
+                Err(error) => {
+                    eprintln!("archipeld: the local socket is lost: {error}");
+                    break;
+                }
+            },
             Some((link, grant)) = accepted.recv() => match grant {
                 Grant::Scope(scope) => server.connect_as(link, scope),
                 Grant::Pair(pairing) => {
@@ -650,16 +651,24 @@ async fn run(mut args: Vec<String>, addons: Vec<Box<dyn Addon>>) -> Result<(), F
             },
             _ = interrupt.recv() => break,
             _ = terminate.recv() => break,
+            _ = hangup.recv() => break,
         }
     }
     eprintln!("archipeld: stopping");
-    server.shutdown().await;
-    Ok(())
+    tokio::select! {
+        () = server.shutdown() => Ok(()),
+        // Asked twice: whoever asks does not want to wait for what the first is waiting on.
+        _ = interrupt.recv() => Err(IMPATIENT.into()),
+        _ = terminate.recv() => Err(IMPATIENT.into()),
+        _ = hangup.recv() => Err(IMPATIENT.into()),
+    }
 }
+
+const IMPATIENT: &str = "stopped at once on a second signal, before the agents had stopped";
 
 #[cfg(test)]
 mod tests {
-    use super::ws_address;
+    use super::*;
 
     #[test]
     fn the_websocket_listens_on_loopback_unless_exposed_is_asked_for() {
@@ -670,5 +679,38 @@ mod tests {
             assert!(ws_address(reachable, true).is_ok(), "{reachable}");
         }
         assert!(ws_address("localhost", false).is_err());
+    }
+
+    async fn soon<T>(wait: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(10), wait)
+            .await
+            .expect("within 10 seconds")
+    }
+
+    #[tokio::test]
+    async fn a_pairing_connection_ends_with_the_time_of_its_code() {
+        let home = std::env::temp_dir().join(format!("archipeld-serve-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(&home).unwrap();
+        let code = credentials::add_pairing(&home, Scope::Observe, "phone", 10).unwrap();
+        let Some(Grant::Pair(mut pairing)) = credentials::grant(&home, &format!("pair:{code}"))
+        else {
+            panic!("the code is good");
+        };
+        // As if the connection had been let in just before the code's time was over.
+        pairing.expires_at = credentials::now() + 300;
+        let (served, mut app) = Link::pair();
+        let serving = tokio::spawn(serve_pairing(home.clone(), served, pairing));
+
+        let other = json!({"jsonrpc": "2.0", "id": 1, "method": "session/new", "params": {}});
+        app.tx.send(other).await.unwrap();
+        let refused = soon(app.rx.recv()).await.expect("an answer");
+        assert_eq!(refused["error"]["code"], json!(-32003));
+
+        // Nothing more is asked. The connection is closed all the same, without a token.
+        assert_eq!(soon(app.rx.recv()).await, None);
+        soon(serving).await.unwrap();
+        assert!(credentials::tokens(&home).unwrap().is_empty());
+        fs::remove_dir_all(&home).unwrap();
     }
 }
