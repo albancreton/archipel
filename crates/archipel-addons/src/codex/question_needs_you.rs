@@ -11,27 +11,46 @@
 //! The cost: a turn that does work while its question is open reads as waiting too.
 
 use super::{is_codex, state_of};
+use crate::by_session::BySession;
 use archipel_addon_api::{
     Addon, Agent, AgentRequest, Answer, Cx, Flow, Info, Keep, Kind, Origin, Update, Verdict,
 };
 use serde_json::{Value, json};
-use std::collections::HashMap;
+
+/// A turn that runs.
+#[derive(Default)]
+struct Turn {
+    /// What the adapter last said: `running`, or `requires_action` while an approval is
+    /// open.
+    state: String,
+    /// The background work the adapter last said.
+    background: Value,
+    /// The open forms.
+    open: Vec<u64>,
+}
+
+impl Turn {
+    /// Whether the adapter says the turn runs. One that waits for an approval reads
+    /// `requires_action` already, and the addon has nothing to say of it.
+    fn only_runs(&self) -> bool {
+        self.state == "running"
+    }
+}
 
 #[derive(Default)]
 pub struct QuestionNeedsYou {
-    /// By session, while its turn runs: the background work the adapter last said.
-    running: HashMap<String, Value>,
-    /// The open forms, each with its session.
-    open: HashMap<u64, String>,
+    /// By session, while its turn runs.
+    turns: BySession<Turn>,
 }
 
 impl QuestionNeedsYou {
-    fn asks(&self, session: &str) -> bool {
-        self.open.values().any(|other| other == session)
-    }
-
     fn state(state: &str, background: &Value) -> Value {
         json!({"sessionUpdate": "state_update", "state": state, "background": background})
+    }
+
+    /// Drops what is kept for `session`.
+    fn forget(&mut self, session: &str) {
+        self.turns.remove(session);
     }
 }
 
@@ -65,23 +84,27 @@ impl Addon for QuestionNeedsYou {
             return Verdict::Pass;
         };
         // A question outside a turn has no turn to keep waiting.
-        let Some(background) = self.running.get(session) else {
+        let Some(turn) = self.turns.get_mut(session) else {
             return Verdict::Pass;
         };
-        if !self.asks(session) {
+        if turn.open.is_empty() && turn.only_runs() {
             // The state first, so that an app sees the form in a turn that waits.
-            cx.append(session, Self::state("requires_action", background));
+            cx.append(session, Self::state("requires_action", &turn.background));
         }
-        self.open.insert(request.id, session.to_owned());
+        turn.open.push(request.id);
         Verdict::Pass
     }
 
     fn answer(&mut self, cx: &mut Cx<'_>, answer: &mut Answer<'_>) -> Flow {
-        if let Some(session) = self.open.remove(&answer.id)
-            && !self.asks(&session)
-            && let Some(background) = self.running.get(&session)
-        {
-            cx.append(&session, Self::state("running", background));
+        let asked = self
+            .turns
+            .iter_mut()
+            .find(|(_, turn)| turn.open.contains(&answer.id));
+        if let Some((session, turn)) = asked {
+            turn.open.retain(|form| *form != answer.id);
+            if turn.open.is_empty() && turn.only_runs() {
+                cx.append(session, Self::state("running", &turn.background));
+            }
         }
         Flow::Pass
     }
@@ -91,30 +114,32 @@ impl Addon for QuestionNeedsYou {
         let Some((state, background)) = state_of(update.update) else {
             return Keep::Yes;
         };
-        if state == "running" {
-            self.running.insert(session.to_owned(), background.clone());
-            if self.asks(session) {
-                update.update["state"] = json!("requires_action");
-            }
-        } else {
+        if state == "idle" {
             // The turn is over, and with it the wait: a late answer starts another.
-            self.running.remove(session);
-            self.open.retain(|_, other| other != session);
+            self.forget(session);
+            return Keep::Yes;
+        }
+        // The turn goes on, also while it waits for an approval: the adapter says
+        // `requires_action` for one, and a form that is open then stays open.
+        let turn = self.turns.entry(&update.agent, session);
+        turn.state = state.to_owned();
+        turn.background = background.clone();
+        if turn.only_runs() && !turn.open.is_empty() {
+            update.update["state"] = json!("requires_action");
         }
         Keep::Yes
     }
 
-    fn stopped(&mut self, _cx: &mut Cx<'_>, _agent: &Agent<'_>, _why: &str) {
-        self.running.clear();
-        self.open.clear();
+    fn stopped(&mut self, _cx: &mut Cx<'_>, agent: &Agent<'_>, _why: &str) {
+        self.turns.stopped(agent);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{codex, update};
+    use super::super::tests::{codex, other_codex, update};
     use super::*;
-    use crate::testing::{NoLog, frames};
+    use crate::testing::{NoLog, frames, update_of};
     use archipel_addon_api::{Effect, Outcome};
 
     fn running(background: Value) -> Value {
@@ -261,21 +286,94 @@ mod tests {
         let mut other = json!({"sessionUpdate": "usage_update", "used": 1});
         addon.update(&mut cx, &mut update(2, "s", &mut other));
         assert!(cx.effects().is_empty());
-        assert!(addon.open.is_empty());
+        assert!(addon.turns.get("s").unwrap().open.is_empty());
+    }
+
+    fn waits_for_an_approval() -> Value {
+        json!({"sessionUpdate": "state_update", "state": "requires_action", "background": []})
     }
 
     #[test]
-    fn an_adapter_that_stopped_has_no_open_question() {
+    fn an_approval_asked_while_the_form_is_open_does_not_end_the_wait() {
         let mut addon = QuestionNeedsYou::default();
         let mut cx = Cx::new(&NoLog, 1);
         addon.update(&mut cx, &mut update(1, "s", &mut running(json!([]))));
         ask(&mut addon, &mut cx, 5, &mut question("s", "async"));
+        // Codex goes on and asks for an approval: the adapter says the state itself.
+        let mut approval = waits_for_an_approval();
+        let before = approval.clone();
+        addon.update(&mut cx, &mut update(2, "s", &mut approval));
+        assert_eq!(approval, before);
+        // The approval is given. The form is still open, so the turn still waits.
+        let mut after = running(json!([]));
+        addon.update(&mut cx, &mut update(3, "s", &mut after));
+        assert_eq!(after["state"], "requires_action");
+        answered(&mut addon, &mut cx, 5);
+        assert_eq!(
+            cx.effects(),
+            [
+                said("requires_action", json!([])),
+                said("running", json!([]))
+            ]
+        );
+    }
+
+    #[test]
+    fn a_form_asked_while_an_approval_is_open_keeps_the_turn_waiting_after_it() {
+        let mut addon = QuestionNeedsYou::default();
+        let mut cx = Cx::new(&NoLog, 1);
+        addon.update(&mut cx, &mut update(1, "s", &mut running(json!([]))));
+        addon.update(&mut cx, &mut update(2, "s", &mut waits_for_an_approval()));
+        // The turn waits already: nothing to say, but the form counts.
+        ask(&mut addon, &mut cx, 5, &mut question("s", "async"));
+        ask(&mut addon, &mut cx, 6, &mut question("s", "async"));
+        // A form answered while the approval is open does not make the turn run.
+        answered(&mut addon, &mut cx, 6);
+        assert!(cx.effects().is_empty());
+        let mut after = running(json!([]));
+        addon.update(&mut cx, &mut update(3, "s", &mut after));
+        assert_eq!(after["state"], "requires_action");
+        answered(&mut addon, &mut cx, 5);
+        assert_eq!(cx.effects(), [said("running", json!([]))]);
+    }
+
+    #[test]
+    fn an_adapter_that_stopped_has_no_open_question_and_another_agents_keeps_its_own() {
+        let mut addon = QuestionNeedsYou::default();
+        let mut cx = Cx::new(&NoLog, 1);
+        addon.update(&mut cx, &mut update(1, "s", &mut running(json!([]))));
+        ask(&mut addon, &mut cx, 5, &mut question("s", "async"));
+        // A second Codex agent, with a question of its own open.
+        let other = other_codex();
+        let mut theirs = running(json!([]));
+        addon.update(&mut cx, &mut update_of(other, 2, "t", &mut theirs));
+        ask(&mut addon, &mut cx, 6, &mut question("t", "async"));
+        assert_eq!(cx.effects().len(), 2);
+
         addon.stopped(&mut cx, &codex(), "exited");
         answered(&mut addon, &mut cx, 5);
-        assert_eq!(cx.effects().len(), 1);
+        assert_eq!(cx.effects().len(), 2);
         let mut next = running(json!([]));
-        addon.update(&mut cx, &mut update(2, "s", &mut next));
+        addon.update(&mut cx, &mut update(3, "s", &mut next));
         assert_eq!(next["state"], "running");
+        // The other agent's turn still waits, until its own form is answered.
+        let mut still = running(json!([]));
+        addon.update(&mut cx, &mut update_of(other, 4, "t", &mut still));
+        assert_eq!(still["state"], "requires_action");
+        answered(&mut addon, &mut cx, 6);
+        assert_eq!(cx.effects().len(), 3);
+    }
+
+    #[test]
+    fn a_forgotten_session_has_no_turn_and_no_open_question() {
+        let mut addon = QuestionNeedsYou::default();
+        let mut cx = Cx::new(&NoLog, 1);
+        addon.update(&mut cx, &mut update(1, "s", &mut running(json!([]))));
+        ask(&mut addon, &mut cx, 5, &mut question("s", "async"));
+        addon.forget("s");
+        answered(&mut addon, &mut cx, 5);
+        assert_eq!(cx.effects().len(), 1);
+        assert!(addon.turns.get("s").is_none());
     }
 
     #[test]

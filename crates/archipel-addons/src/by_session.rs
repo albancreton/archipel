@@ -57,6 +57,12 @@ impl<T> BySession<T> {
             .map(|(session, (_, value))| (session.as_str(), value))
     }
 
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&str, &mut T)> {
+        self.sessions
+            .iter_mut()
+            .map(|(session, (_, value))| (session.as_str(), value))
+    }
+
     /// The adapter of `agent` stopped: takes out what was kept for its sessions, and
     /// leaves every other agent's. The sessions come back in the order of their ids.
     pub fn stopped(&mut self, agent: &Agent<'_>) -> Vec<(String, T)> {
@@ -97,12 +103,15 @@ mod tests {
         if let Some(value) = kept.get_mut("c") {
             *value += 1;
         }
+        for (_, value) in kept.iter_mut() {
+            *value *= 10;
+        }
         assert_eq!(
             kept.stopped(&one),
-            [("a".to_owned(), 4), ("b".to_owned(), 1)]
+            [("a".to_owned(), 40), ("b".to_owned(), 10)]
         );
-        assert_eq!(kept.iter().collect::<Vec<_>>(), [("c", &4)]);
-        assert_eq!(kept.remove("c"), Some(4));
+        assert_eq!(kept.iter().collect::<Vec<_>>(), [("c", &40)]);
+        assert_eq!(kept.remove("c"), Some(40));
         assert_eq!(kept.get("c"), None);
         assert!(kept.stopped(&two).is_empty());
     }

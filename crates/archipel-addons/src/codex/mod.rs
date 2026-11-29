@@ -36,6 +36,11 @@ pub(crate) mod tests {
         agent("codex", None, Some("@agentclientprotocol/codex-acp"))
     }
 
+    /// A second agent of the same adapter.
+    pub fn other_codex() -> Agent<'static> {
+        agent("codex-2", None, Some("@agentclientprotocol/codex-acp"))
+    }
+
     /// An update of `session` from Codex's adapter.
     pub fn update<'a>(id: u64, session: &'a str, body: &'a mut Value) -> Update<'a> {
         update_of(codex(), id, session, body)
