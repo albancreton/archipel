@@ -408,6 +408,31 @@ pub struct ToApp<'a> {
     pub params: &'a mut Value,
 }
 
+/// Why the daemon no longer has a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Removal {
+    /// An app deleted it with `session/delete`, and the harness agreed.
+    Deleted,
+    /// Nobody touched it for longer than the daemon keeps sessions. The harness still has
+    /// it, and it comes back with an empty log when an app opens it.
+    Pruned,
+    /// The daemon was loading it from the harness (adopting or forking it) and that failed,
+    /// so the daemon dropped the part it had.
+    Forgotten,
+}
+
+/// A session the daemon has dropped from its memory and from its log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemovedSession<'a> {
+    /// The session. Never a subagent's: those go with the session they belong to.
+    pub session_id: &'a str,
+    /// The sessions of its subagents, which were in its log and went with it.
+    pub subagents: &'a [String],
+    /// The agent that ran it.
+    pub agent: Agent<'a>,
+    pub why: Removal,
+}
+
 /// A session, as the daemon's log knows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionInfo {
@@ -775,6 +800,18 @@ pub trait Addon: Send + 'static {
     /// request that waited on it has failed, including this addon's own. The next request
     /// for the agent starts a new adapter, beginning with `initialize`.
     fn stopped(&mut self, _cx: &mut Cx<'_>, _agent: &Agent<'_>, _why: &str) {}
+
+    /// The daemon no longer has a session: it was deleted, pruned, or dropped after a load
+    /// that failed ([`Removal`]). This is where an addon forgets what it kept about the
+    /// session and its subagents.
+    ///
+    /// Called for every addon, first layer first, whatever [`Addon::applies`] says. By then
+    /// the session is gone from the log, so [`Cx::session`] no longer knows it and what is
+    /// sent for it is dropped. Its open questions have been answered as cancelled, this
+    /// addon's own in [`Addon::reply`], and what addons held for it has ended as when an
+    /// adapter stops. Not called for a session that only stops being live: it is still
+    /// there.
+    fn session_removed(&mut self, _cx: &mut Cx<'_>, _session: &RemovedSession<'_>) {}
 }
 
 #[cfg(test)]

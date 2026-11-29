@@ -104,7 +104,8 @@ In the other direction, an app reaches an addon with a call of a method under `_
 | Call or hook | What it is for |
 |---|---|
 | `cx.wake(after)`, then hook `timer` | To be called after a time. This is how an addon puts a time limit on something it holds, or acts on a turn that runs too long |
-| Hook `stopped` | An adapter stopped. By then every request that waited on it has failed, the addon's own included |
+| Hook `stopped` | An adapter stopped. By then every request that waited on it has failed, the addon's own included. The hook is given the adapter that stopped, with the name, version and capabilities it had |
+| Hook `session_removed` | The daemon no longer has a session: an app deleted it, it was pruned, or loading it from the harness failed. The hook gets the session's id, those of its subagents, its agent and which of the three it was. Every addon is called, whatever `applies` says. This is where an addon forgets what it kept about the session. By then the session's open questions have been answered as cancelled and what addons held for it has ended |
 | `cx.last_update(session, kind)`, `cx.updates(session)` | Read a session's log |
 | `cx.session(session)` | The session's agent, folder, title and turn state |
 
@@ -123,7 +124,7 @@ The first addon added is nearest the app, the last nearest the adapter. A messag
 - The daemon handles one message at a time on one task and calls the hooks from there. A hook returns quickly and does not block. An addon that has to wait holds the message and releases it from a later hook.
 - What an addon asks for through `Cx` happens when its hook returns, before the message it was looking at moves on. So a request it sends from the `request` hook reaches the adapter before the request it was looking at.
 - The daemon puts no time limit on a hold. A held message that is never released stays held, unless its adapter stops: then held requests and responses fail, a held answer is recorded as cancelled, and the rest is dropped. An addon that wants a limit sets a timer.
-- An addon keeps no state that must survive a restart. What it needs to know about a session it reads from the log.
+- An addon keeps no state that must survive a restart. What it needs to know about a session it reads from the log. What it keeps about a session in memory it drops in `session_removed`, and what it keeps about an adapter's turns in `stopped`.
 - What an addon sends goes to the adapter of the message it is looking at. For a method call or a notification under `_x/` that is the adapter of the session the params name, or the first agent.
 - Ids are `<scope>.<name>`: `acp.` for any adapter, `claude.`, `pi.`, `antigravity.`, `codex.` for one harness, anything else for a consumer's own.
 - While `initialize` itself passes the hooks, the adapter's name, version and capabilities are not known yet, so an addon that limits itself by those does not see it.

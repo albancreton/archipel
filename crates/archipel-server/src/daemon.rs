@@ -159,6 +159,9 @@ pub(crate) struct Daemon {
     app_calls: HashMap<(u64, u64), String>,
     /// The app a replay is being sent to right now, and what its session said meanwhile.
     replaying: Option<Replaying>,
+    /// Sessions the harness has deleted while the daemon's copy could not be removed. A
+    /// second `session/delete` only has the copy left to remove.
+    undeleted: BTreeSet<String>,
 }
 
 /// A replay on its way to an app. What the session says while it is being sent goes to
@@ -555,6 +558,8 @@ struct Session {
     /// The session's history is being loaded from the harness. Until that is done its log is
     /// incomplete, so apps that want it wait.
     adopting: bool,
+    /// The session is a copy the daemon asked the harness to make (`session/fork`).
+    forked: bool,
     /// App requests held back until the session is live again.
     queued: Vec<(u64, Value)>,
     /// Attached apps.
@@ -631,6 +636,7 @@ impl Daemon {
             asked: HashMap::new(),
             app_calls: HashMap::new(),
             replaying: None,
+            undeleted: BTreeSet::new(),
         }
     }
 
@@ -1449,6 +1455,7 @@ impl Daemon {
                         live: false,
                         resuming: true,
                         adopting: true,
+                        forked: false,
                         queued: vec![(client, message.clone())],
                         subscribers: BTreeSet::new(),
                         pending: IndexMap::new(),
@@ -1464,13 +1471,131 @@ impl Daemon {
         None
     }
 
-    /// Forgets a session entirely: memory and store.
-    fn forget(&mut self, root: &str) {
-        self.sessions.remove(root);
+    /// Forgets a session entirely: store and memory. Whoever waited on it is told, and so
+    /// is every addon.
+    ///
+    /// # Errors
+    /// When the store cannot remove it. Nothing is forgotten then: a session that is still
+    /// in the store would come back in the next list.
+    fn forget(&mut self, root: &str, why: addon::Removal) -> Result<(), StoreError> {
+        let stored = self.store.session(root).ok().flatten();
+        self.store.delete_session(root)?;
+        self.undeleted.remove(root);
+        let session = self.sessions.remove(root);
+        let agent_id = match (&session, stored) {
+            (Some(session), _) => session.record.agent_id.clone(),
+            (None, Some(record)) => record.agent_id,
+            // Neither in memory nor in the store: there was nothing to forget.
+            (None, None) => return Ok(()),
+        };
+        let subagents: Vec<String> = self
+            .roots
+            .iter()
+            .filter(|(id, of)| *of == root && *id != root)
+            .map(|(id, _)| id.clone())
+            .collect();
         self.roots.retain(|_, of| of != root);
         self.requests.retain(|_, of| of != root);
-        if let Err(error) = self.store.delete_session(root) {
+        let gone = "the session was removed";
+        if let Some(session) = session {
+            // An addon that asked the user something is told; an adapter is too.
+            for (_, pending) in session.pending {
+                let outcome = cancelled(&pending.ask.method);
+                self.deliver(&agent_id, &pending.ask.asker, &outcome);
+            }
+            for (client, message) in session.queued {
+                if let Some(id) = message.get("id") {
+                    self.refuse(client, id, wire::INVALID_PARAMS, gone);
+                }
+            }
+        }
+        // What addons held for the session ends with it.
+        let of_session = |params: &Value| {
+            text(params, "/sessionId")
+                .is_some_and(|id| id == root || subagents.iter().any(|sub| sub == id))
+        };
+        let held: Vec<u64> = self
+            .held
+            .iter()
+            .filter(|(_, held)| match &held.what {
+                HeldWhat::Request(sent) | HeldWhat::Response(sent, _) => of_session(&sent.params),
+                HeldWhat::Ask(ask) => of_session(&ask.params),
+                HeldWhat::Answer(answered) => of_session(&answered.ask.params),
+                HeldWhat::OneWay(message) => match &message.what {
+                    What::Update(session_id) => {
+                        session_id == root || subagents.iter().any(|sub| sub == session_id)
+                    }
+                    _ => of_session(&message.body),
+                },
+                HeldWhat::Method(_) | HeldWhat::Edge(_) => false,
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in held {
+            match self.held.remove(&id).map(|held| (held.agent, held.what)) {
+                Some((agent, HeldWhat::Request(sent) | HeldWhat::Response(sent, _))) => {
+                    self.fail(&agent, sent.call, gone);
+                }
+                Some((agent, HeldWhat::Ask(ask))) => {
+                    self.deliver(&agent, &ask.asker, &cancelled(&ask.method));
+                }
+                Some((agent, HeldWhat::Answer(answered))) => {
+                    let outcome = cancelled(&answered.ask.method);
+                    self.deliver(&agent, &answered.ask.asker, &outcome);
+                }
+                _ => {}
+            }
+        }
+        for index in 0..self.addons.len() {
+            self.hook(index, &agent_id, false, |addon, cx, agent| {
+                let removed = addon::RemovedSession {
+                    session_id: root,
+                    subagents: &subagents,
+                    agent,
+                    why,
+                };
+                addon.session_removed(cx, &removed);
+            });
+        }
+        Ok(())
+    }
+
+    /// A session that was being loaded from its harness could not be: the part the daemon
+    /// has is dropped, so that no half-empty log is taken for the session.
+    fn load_failed(&mut self, root: &str) {
+        let Some(session) = self.sessions.get(root) else {
+            return;
+        };
+        let (forked, record) = (session.forked, session.record.clone());
+        if let Err(error) = self.forget(root, addon::Removal::Forgotten) {
             eprintln!("archipel: {error}");
+            return;
+        }
+        if forked {
+            // The app that asked for the copy was given its id. The copy is gone again.
+            self.tell_removed(root);
+        } else {
+            // Still the harness's own, as it was listed: it can be opened again.
+            let known = HarnessSession {
+                agent: record.agent_id,
+                cwd: record.cwd,
+                title: record.title,
+            };
+            self.harness.insert(root.to_owned(), known);
+        }
+    }
+
+    /// Tells every app that a session is gone.
+    fn tell_removed(&mut self, session_id: &str) {
+        let message = wire::notification(
+            ext::NOTIFICATION_SESSIONS_REMOVED,
+            json!(ext::SessionsRemovedNotification {
+                session_id: session_id.to_owned(),
+            }),
+        );
+        let clients: Vec<u64> = self.clients.keys().copied().collect();
+        for client in clients {
+            self.send(client, message.clone());
         }
     }
 
@@ -1489,13 +1614,20 @@ impl Daemon {
             .filter(|record| record.updated_at < limit)
             .map(|record| record.session_id)
             .filter(|id| {
-                self.sessions
-                    .get(id)
-                    .is_none_or(|session| !session.live && session.subscribers.is_empty())
+                // One that is in use stays: live, watched, or being woken for a request.
+                self.sessions.get(id).is_none_or(|session| {
+                    !session.live
+                        && !session.resuming
+                        && session.subscribers.is_empty()
+                        && session.queued.is_empty()
+                        && session.pending.is_empty()
+                })
             })
             .collect();
         for root in old {
-            self.forget(&root);
+            if let Err(error) = self.forget(&root, addon::Removal::Pruned) {
+                eprintln!("archipel: session {root} could not be removed: {error}");
+            }
         }
     }
 
@@ -1829,6 +1961,13 @@ impl Daemon {
         let session = text(message, "/params/sessionId")
             .unwrap_or_default()
             .to_owned();
+        if self.undeleted.contains(&session) {
+            // The harness has deleted it already. Only the daemon's copy is left.
+            return match self.removed(&session) {
+                Ok(()) => self.reply(client, &id, json!({})),
+                Err(error) => self.refuse_unstored(client, &id, &error),
+            };
+        }
         if self.refused_as_held(client, &id, &session) {
             return;
         }
@@ -1851,7 +1990,11 @@ impl Daemon {
     }
 
     /// A session is gone at its harness: drop it here and tell every app.
-    fn removed(&mut self, session_id: &str) {
+    ///
+    /// # Errors
+    /// When the store cannot remove it. No app is told then, since the session is still
+    /// listed.
+    fn removed(&mut self, session_id: &str) -> Result<(), StoreError> {
         self.harness.remove(session_id);
         // Only a whole session has a log of its own; a subagent's is part of its root's.
         if self
@@ -1859,19 +2002,11 @@ impl Daemon {
             .get(session_id)
             .is_some_and(|root| root != session_id)
         {
-            return;
+            return Ok(());
         }
-        self.forget(session_id);
-        let message = wire::notification(
-            ext::NOTIFICATION_SESSIONS_REMOVED,
-            json!(ext::SessionsRemovedNotification {
-                session_id: session_id.to_owned(),
-            }),
-        );
-        let clients: Vec<u64> = self.clients.keys().copied().collect();
-        for client in clients {
-            self.send(client, message.clone());
-        }
+        self.forget(session_id, addon::Removal::Deleted)?;
+        self.tell_removed(session_id);
+        Ok(())
     }
 
     /// Another process of the harness that has the session open, if the agent can tell.
@@ -2022,7 +2157,7 @@ impl Daemon {
 
     /// [`Daemon::offer`], giving up on an adapter that does not take the message. A message
     /// that is dropped without a word would leave a turn waiting for good.
-    fn to_adapter(&mut self, agent_id: &str, message: Value) -> bool {
+    fn tell_adapter(&mut self, agent_id: &str, message: Value) -> bool {
         let taken = self.offer(agent_id, message);
         if !taken {
             self.give_up(agent_id);
@@ -2304,6 +2439,7 @@ impl Daemon {
                 live: false,
                 resuming: false,
                 adopting: false,
+                forked: false,
                 queued: Vec::new(),
                 subscribers: BTreeSet::new(),
                 pending: IndexMap::new(),
@@ -3058,7 +3194,7 @@ impl Daemon {
                     let adopting = std::mem::take(&mut session.adopting);
                     let queued = std::mem::take(&mut session.queued);
                     if adopting {
-                        self.forget(&root);
+                        self.load_failed(&root);
                     }
                     for (client, message) in queued {
                         if let Some(id) = message.get("id") {
@@ -3139,7 +3275,7 @@ impl Daemon {
             // One under `_x/` was for the addons.
             (What::Notification(method), _) => {
                 if !method.starts_with("_x/") {
-                    self.to_adapter(agent_id, wire::notification(&method, message.body));
+                    self.tell_adapter(agent_id, wire::notification(&method, message.body));
                 }
             }
             (What::Update(session_id), _) => {
@@ -3324,7 +3460,7 @@ impl Daemon {
     fn deliver(&mut self, agent_id: &str, asker: &Asker, outcome: &addon::Outcome) {
         match *asker {
             Asker::Adapter(ref id) => {
-                self.to_adapter(agent_id, wire::relay(id, &outcome.to_json()));
+                self.tell_adapter(agent_id, wire::relay(id, &outcome.to_json()));
             }
             Asker::Addon { addon, id } => {
                 self.hook(addon, agent_id, false, |addon, cx, _| {
@@ -3434,6 +3570,7 @@ impl Daemon {
                         live: false,
                         resuming: true,
                         adopting: true,
+                        forked: true,
                         queued: Vec::new(),
                         subscribers: BTreeSet::from([client]),
                         pending: IndexMap::new(),
@@ -3479,6 +3616,7 @@ impl Daemon {
                         live: true,
                         resuming: false,
                         adopting: false,
+                        forked: false,
                         queued: Vec::new(),
                         subscribers: BTreeSet::from([client]),
                         pending: IndexMap::new(),
@@ -3514,7 +3652,7 @@ impl Daemon {
                 } else {
                     if adopting {
                         // Nothing usable was loaded: do not keep a half-empty log.
-                        self.forget(&root);
+                        self.load_failed(&root);
                     }
                     for (client, message) in queued {
                         if let Some(id) = message.get("id") {
@@ -3528,8 +3666,20 @@ impl Daemon {
                 id,
                 session,
             } => {
-                if response.get("error").is_none() {
-                    self.removed(&session);
+                if response.get("error").is_none()
+                    && let Err(error) = self.removed(&session)
+                {
+                    // The harness has deleted it and the daemon's copy is still there. Saying
+                    // "deleted" would be untrue: the session is in the next list. The app is
+                    // told, and deleting it again removes the copy.
+                    self.undeleted.insert(session.clone());
+                    if let Some(kept) = self.sessions.get_mut(&session) {
+                        kept.live = false;
+                    }
+                    let why = format!(
+                        "the agent deleted the session, but the daemon's copy of it could not be removed; delete it again to remove the copy: {error}"
+                    );
+                    return self.refuse(client, &id, ext::ERROR_STORAGE, &why);
                 }
                 self.send(client, wire::relay(&id, response));
             }

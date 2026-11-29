@@ -614,3 +614,57 @@ async fn a_cancel_the_adapter_cannot_take_ends_the_turn_instead_of_being_lost() 
     assert_eq!(resolved["params"]["resolvedBy"], "daemon");
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_session_whose_copy_cannot_be_removed_is_not_reported_as_deleted() {
+    let (launched, mut adapters) = mpsc::unbounded_channel();
+    let broken = Arc::new(AtomicBool::new(false));
+    let store = Unreliable {
+        inner: MemoryStore::default(),
+        broken: broken.clone(),
+    };
+    let server = Server::builder()
+        .agent(agent("claude", None, launched))
+        .store(store)
+        .start();
+    let (mut app, theirs) = Link::pair();
+    server.connect(theirs);
+    let mut adapter = session(&mut app, &mut adapters).await;
+    let logged = json!({"loggedOnly": true});
+
+    // The harness deletes the session, and the daemon then cannot remove its own copy.
+    broken.store(true, Ordering::SeqCst);
+    ask(&app, 2, "session/delete", json!({"sessionId": "s1"})).await;
+    let asked = next(&mut adapter).await;
+    assert_eq!(asked["method"], "session/delete");
+    answer(&adapter, &asked, json!({})).await;
+    let (failed, before) = response(&mut app, 2).await;
+    assert_eq!(failed["error"]["code"], ext::ERROR_STORAGE, "{failed}");
+    assert!(
+        before
+            .iter()
+            .all(|message| message["method"] != ext::NOTIFICATION_SESSIONS_REMOVED),
+        "no app is told it is gone: {before:?}"
+    );
+    // The session is still listed, which is what the app was told.
+    ask(&app, 3, ext::METHOD_SESSIONS_LIST, logged.clone()).await;
+    let (listed, _) = response(&mut app, 3).await;
+    assert_eq!(listed["result"]["sessions"][0]["sessionId"], "s1");
+
+    // Deleting it again removes the copy. The harness, which no longer has the session and
+    // would refuse, is not asked.
+    broken.store(false, Ordering::SeqCst);
+    ask(&app, 4, "session/delete", json!({"sessionId": "s1"})).await;
+    let (deleted, before) = response(&mut app, 4).await;
+    assert_eq!(deleted["result"], json!({}), "{deleted}");
+    assert!(
+        before
+            .iter()
+            .any(|message| message["method"] == ext::NOTIFICATION_SESSIONS_REMOVED)
+    );
+    assert!(adapter.rx.try_recv().is_err(), "the harness was not asked");
+    ask(&app, 5, ext::METHOD_SESSIONS_LIST, logged).await;
+    let (listed, _) = response(&mut app, 5).await;
+    assert_eq!(listed["result"]["sessions"], json!([]));
+    server.shutdown().await;
+}
