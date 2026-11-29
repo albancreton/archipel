@@ -5,18 +5,10 @@ mod common;
 use archipel_schema::ext;
 use archipel_server::{Scope, Server};
 use archipel_transport::Link;
-use common::{agent, answer, ask, next, response, started, update};
+use common::{agent, answer, ask, closed, launched, next, response, started, update};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::sync::mpsc;
-
-/// The next adapter the daemon starts, which must come soon.
-async fn launched(adapters: &mut mpsc::UnboundedReceiver<Link>) -> Link {
-    tokio::time::timeout(Duration::from_secs(10), adapters.recv())
-        .await
-        .expect("an adapter is started within 10 seconds")
-        .expect("the launcher is there")
-}
 
 /// The daemon has handled everything this app sent before.
 async fn settled(app: &mut Link, id: u64) {
@@ -140,10 +132,7 @@ async fn an_adapter_that_never_answers_initialize_is_given_up_on() {
     ask(&app, 3, ext::METHOD_AGENTS_LIST, json!({})).await;
     let (agents, _) = response(&mut app, 3).await;
     assert_eq!(agents["result"]["agents"][0]["readiness"], "error");
-    assert!(
-        silent.rx.recv().await.is_none(),
-        "the adapter was let go of"
-    );
+    assert!(closed(&mut silent).await, "the adapter was let go of");
 
     // The next request tries again, and an adapter that answers in time is kept.
     ask(&app, 4, "session/new", json!({"cwd": "/work"})).await;

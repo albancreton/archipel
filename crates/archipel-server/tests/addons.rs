@@ -1942,7 +1942,7 @@ async fn an_addon_that_knows_its_agent_by_the_adapters_name_is_told_when_it_stop
     // not be recognised as the one this is for.
     drop(adapter);
     ask(&app, 2, "session/prompt", prompt("again")).await;
-    let mut adapter = adapters.recv().await.unwrap();
+    let mut adapter = common::launched(&mut adapters).await;
     assert_eq!(next(&mut adapter).await["method"], "initialize");
     let traced = trace.lock().unwrap().clone();
     assert_eq!(

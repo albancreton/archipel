@@ -1111,6 +1111,13 @@ mod tests {
         bare.reply(&mut cx, 1, &Outcome::Result(json!({})));
         bare.timer(&mut cx, 1);
         bare.stopped(&mut cx, &agent, "why");
+        let removed = RemovedSession {
+            session_id: "s",
+            subagents: &[],
+            agent,
+            why: Removal::Deleted,
+        };
+        bare.session_removed(&mut cx, &removed);
         assert_eq!(cx.effects(), [], "and asks for nothing");
         assert_eq!(value, json!({}), "and changes nothing");
     }

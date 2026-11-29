@@ -584,7 +584,7 @@ async fn an_answer_the_adapter_cannot_take_is_not_recorded_as_given() {
     for _ in 0..ROOM {
         assert_eq!(next(&mut adapter).await["method"], "session/set_title");
     }
-    assert!(adapter.rx.recv().await.is_none(), "and was then let go of");
+    assert!(common::closed(&mut adapter).await, "and was then let go of");
 
     // A replay says the same.
     let (mut other, theirs) = Link::pair();
