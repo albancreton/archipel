@@ -15,7 +15,7 @@ mod registry;
 pub mod v1;
 
 use archipel_core::transcript::Transcript;
-use archipel_transport::{Link, lines};
+use archipel_transport::{Closed, Link, MAX_MESSAGE, watched_lines};
 use serde_json::{Value, json};
 use std::{
     any::Any,
@@ -28,13 +28,39 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::Notify;
+use tokio::sync::{Notify, oneshot, watch};
 
 /// A started adapter.
 pub struct Running {
     pub link: Link,
-    /// Whatever keeps the adapter alive. Dropping it stops the adapter.
+    /// Whatever keeps the adapter alive. Dropping it stops the adapter. For an adapter that
+    /// is a program ([`Process`]) it is a [`Lifeline`], which can also say why the adapter
+    /// stopped by itself.
     pub guard: Option<Box<dyn Any + Send>>,
+}
+
+/// What keeps an adapter process alive: the [`Running::guard`] of a [`Process`]. Dropping it
+/// stops the adapter. While it is kept, it says why the adapter's link closed, when that
+/// was not asked for.
+pub struct Lifeline {
+    _stop: oneshot::Sender<()>,
+    why: watch::Receiver<Option<String>>,
+}
+
+impl Lifeline {
+    /// Waits until the adapter has stopped by itself or its link has failed, and says why:
+    /// how the program ended and the last it printed on stderr, or what was wrong with
+    /// what it sent. `None` when the adapter was stopped by dropping this.
+    ///
+    /// A link closes a moment before its reason is known, since the program has to be seen
+    /// to end and its last words read. Whoever reports the closing waits for this, briefly.
+    pub fn ended(&self) -> impl Future<Output = Option<String>> + Send + 'static {
+        let mut why = self.why.clone();
+        async move {
+            let known = why.wait_for(Option::is_some).await;
+            known.ok().and_then(|why| why.clone())
+        }
+    }
 }
 
 /// Starts an adapter.
@@ -178,27 +204,67 @@ impl Process {
             let said = said.clone();
             tokio::spawn(async move { keep_last_words(stderr, &said).await })
         });
-        let (guard, dropped) = tokio::sync::oneshot::channel::<()>();
+        let (stop, dropped) = oneshot::channel::<()>();
+        let (reason, why) = watch::channel(None);
+        let (link, ends) = watched_lines(stdout, stdin);
         let name = self.command.clone();
         let counted = Counted::new();
         tokio::spawn(async move {
             // Dropped last, when nothing of the adapter is left: see `processes_ended`.
             let _counted = counted;
             let group = Group(child.id());
-            tokio::select! {
-                status = child.wait() => {
+            let mut reading = ends.reading;
+            let mut dropped = dropped;
+            // What was wrong with the link, if it closed for another reason than the
+            // program ending.
+            let mut fault = None;
+            let ended = loop {
+                tokio::select! {
+                    status = child.wait() => break Some(status),
+                    _ = &mut dropped => break None,
+                    closed = &mut reading, if fault.is_none() => {
+                        fault = Some(match closed {
+                            Ok(Closed::TooLong) => format!(
+                                "{name} sent a message of more than {MAX_MESSAGE} bytes, so its link was closed"
+                            ),
+                            Ok(Closed::Failed(error)) => {
+                                format!("what {name} sends could not be read: {error}")
+                            }
+                            // It closed its output, which a program does when it ends, or
+                            // the daemon let go of the link. Either shows above.
+                            _ => String::new(),
+                        });
+                        if fault.as_deref().is_some_and(|fault| !fault.is_empty()) {
+                            reason.send_replace(fault.clone());
+                        }
+                    }
+                }
+            };
+            match ended {
+                Some(status) => {
                     // It stopped by itself. Say why, if it left a reason.
                     if let Some(listening) = listening {
                         let _ = tokio::time::timeout(Duration::from_millis(200), listening).await;
                     }
-                    if let Ok(status) = status
-                        && !status.success()
-                    {
-                        let said = said.lock().map(|said| said.clone()).unwrap_or_default();
-                        report(last_words(&name, &status.to_string(), &said));
+                    let (well, how) = match status {
+                        Ok(status) => (status.success(), status.to_string()),
+                        Err(error) => (false, error.to_string()),
+                    };
+                    let said = said.lock().map(|said| said.clone()).unwrap_or_default();
+                    let words = last_words(&name, &how, &said);
+                    if !well {
+                        report(words.clone());
                     }
+                    reason.send_if_modified(|why| {
+                        // A fault of the link is the earlier and the truer reason.
+                        let first = why.is_none();
+                        if first {
+                            *why = Some(words);
+                        }
+                        first
+                    });
                 }
-                _ = dropped => {
+                None => {
                     group.signal(false);
                     let _ = tokio::time::timeout(GRACE, child.wait()).await;
                 }
@@ -206,8 +272,8 @@ impl Process {
             // Dropping `group` kills whatever is left of it, here or when the runtime ends.
         });
         Ok(Running {
-            link: lines(stdout, stdin),
-            guard: Some(Box::new(guard)),
+            link,
+            guard: Some(Box::new(Lifeline { _stop: stop, why })),
         })
     }
 }
@@ -378,6 +444,46 @@ mod tests {
             .unwrap();
         assert!(reason.contains("exit status: 3"), "{reason}");
         assert!(reason.ends_with("starting\nno such model"), "{reason}");
+    }
+
+    /// The guard of a started adapter, which says why it stopped.
+    fn lifeline(running: &Running) -> &Lifeline {
+        let guard = running.guard.as_ref().expect("a guard");
+        guard.downcast_ref().expect("a process has a lifeline")
+    }
+
+    #[tokio::test]
+    async fn the_lifeline_of_an_adapter_says_why_it_stopped_or_why_its_link_closed() {
+        let quiet: Report = Arc::new(|_| {});
+        let soon = |ended| tokio::time::timeout(Duration::from_secs(10), ended);
+
+        // It ended by itself, badly or well: the status and its last words.
+        let running = shell("echo no such model >&2; exit 3")
+            .start(quiet.clone())
+            .unwrap();
+        let why = soon(lifeline(&running).ended()).await.unwrap().unwrap();
+        assert!(why.contains("exit status: 3"), "{why}");
+        assert!(why.ends_with("no such model"), "{why}");
+        let running = shell("exit 0").start(quiet.clone()).unwrap();
+        let why = soon(lifeline(&running).ended()).await.unwrap().unwrap();
+        assert!(why.contains("exit status: 0"), "{why}");
+
+        // It runs on, and sent a line no link takes: that is why the link closed.
+        let endless = format!(
+            "head -c {} /dev/zero | tr '\\0' a; sleep 300",
+            MAX_MESSAGE + 1
+        );
+        let mut running = shell(&endless).start(quiet.clone()).unwrap();
+        let why = soon(lifeline(&running).ended()).await.unwrap().unwrap();
+        assert!(why.contains("sent a message of more than"), "{why}");
+        let closed = tokio::time::timeout(Duration::from_secs(10), running.link.rx.recv());
+        assert_eq!(closed.await.unwrap(), None);
+
+        // One that was stopped has no reason of its own.
+        let running = shell("sleep 300").start(quiet).unwrap();
+        let ended = lifeline(&running).ended();
+        drop(running);
+        assert_eq!(soon(ended).await.unwrap(), None);
     }
 
     #[tokio::test]

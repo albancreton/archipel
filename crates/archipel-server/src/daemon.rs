@@ -91,6 +91,11 @@ const MAX_WAITING: usize = 1024;
 /// gives up on it.
 const REPLAY_STALL: Duration = Duration::from_secs(60);
 
+/// How long the daemon waits, once an adapter's link has closed, for the launcher to say
+/// why. A program's output closes a moment before the program is seen to have ended and
+/// its last words are read.
+const LAST_WORDS: Duration = Duration::from_secs(1);
+
 pub(crate) enum Event {
     ClientOpened {
         client: u64,
@@ -112,6 +117,8 @@ pub(crate) enum Event {
     AgentClosed {
         agent: String,
         generation: u64,
+        /// Why, when the launcher can say: how the program ended and its last words.
+        why: Option<String>,
     },
     /// An adapter has had its time to answer `initialize`.
     StartOverdue {
@@ -744,8 +751,13 @@ impl Daemon {
                     generation,
                     message,
                 } => self.agent_message(&agent, generation, message),
-                Event::AgentClosed { agent, generation } => {
-                    self.agent_stopped(&agent, generation, "the agent process stopped");
+                Event::AgentClosed {
+                    agent,
+                    generation,
+                    why,
+                } => {
+                    let why = why.as_deref().unwrap_or("the agent process stopped");
+                    self.agent_stopped(&agent, generation, why);
                 }
                 // Whoever asked waits for this task to end, which is when the store is closed.
                 Event::Shutdown => return,
@@ -2983,6 +2995,13 @@ impl Daemon {
         let generation = self.generations;
         let Link { tx, mut rx } = running.link;
         let (events, name) = (self.events.clone(), agent_id.to_owned());
+        // An adapter that is a program can say why it stopped, which is what a user needs
+        // to read when it stops as it starts: a missing login, a model it does not know.
+        let last_words = running
+            .guard
+            .as_ref()
+            .and_then(|guard| guard.downcast_ref::<archipel_agents::Lifeline>())
+            .map(archipel_agents::Lifeline::ended);
         tokio::spawn(async move {
             while let Some(message) = rx.recv().await {
                 let event = Event::FromAgent {
@@ -2994,12 +3013,16 @@ impl Daemon {
                     return;
                 }
             }
-            let _ = events
-                .send(Event::AgentClosed {
-                    agent: name,
-                    generation,
-                })
-                .await;
+            let why = match last_words {
+                Some(said) => tokio::time::timeout(LAST_WORDS, said).await.ok().flatten(),
+                None => None,
+            };
+            let closed = Event::AgentClosed {
+                agent: name,
+                generation,
+                why,
+            };
+            let _ = events.send(closed).await;
         });
         // An adapter that starts and then says nothing would keep everything that needs it
         // waiting. It gets this long to answer `initialize`.

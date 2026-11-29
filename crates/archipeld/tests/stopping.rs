@@ -1,6 +1,7 @@
-//! How the daemon program ends: its adapters get their time to end, a second signal does not
-//! wait for them, a daemon whose own work has ended does not go on listening, and an
-//! adapter that does not answer when started is given up after the time the config says.
+//! How the daemon program and its adapters end: the adapters get their time to end, a second
+//! signal does not wait for them, a daemon whose own work has ended does not go on
+//! listening, an adapter that does not answer when started is given up after the time the
+//! config says, and one that ends as it starts tells the app why.
 
 use archipel_server::{
     Addon,
@@ -280,6 +281,42 @@ async fn an_adapter_that_does_not_answer_is_given_up_after_the_time_in_the_confi
         !refused.status.success() && said.contains("startTimeoutSeconds"),
         "{said}"
     );
+}
+
+/// An adapter that cannot start, and says why the way programs do.
+const BROKEN: &str = r#"echo "starting" >&2; echo "no such model: gpt-9" >&2; exit 3"#;
+
+/// An adapter that ends as it starts leaves its reason on stderr. The app that needed it
+/// gets that reason, and so does whoever asks how the agents are: not only "the agent
+/// process stopped", with the reason in a terminal nobody may be reading.
+#[tokio::test]
+async fn an_adapter_that_ends_as_it_starts_tells_the_app_why() {
+    for (name, extra) in [
+        ("direct", json!({"protocol": 2})),
+        ("translated", json!({})),
+    ] {
+        let daemon = Daemon::start(&format!("broken-{name}"), BROKEN, extra, json!({})).await;
+        let mut link = daemon.wake().await;
+        let hello = soon(link.rx.recv()).await.expect("an answer");
+        assert!(hello["result"].is_object(), "{name}: {hello}");
+
+        let new =
+            json!({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/"}});
+        link.tx.send(new).await.unwrap();
+        let refused = soon(link.rx.recv()).await.expect("an answer");
+        let why = refused["error"]["message"].as_str().unwrap_or_default();
+        assert!(why.contains("exit status: 3"), "{name}: {refused}");
+        assert!(why.ends_with("no such model: gpt-9"), "{name}: {refused}");
+
+        let agents =
+            json!({"jsonrpc": "2.0", "id": 3, "method": "_archipel/agents/list", "params": {}});
+        link.tx.send(agents).await.unwrap();
+        let listed = soon(link.rx.recv()).await.expect("an answer");
+        let agent = &listed["result"]["agents"][0];
+        assert_eq!(agent["readiness"], "error", "{name}: {listed}");
+        let detail = agent["detail"].as_str().unwrap_or_default();
+        assert!(detail.contains("no such model: gpt-9"), "{name}: {listed}");
+    }
 }
 
 /// Panics when an app calls `_x/test/fail`.

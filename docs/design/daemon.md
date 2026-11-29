@@ -255,7 +255,7 @@ The requirement: a product such as T3 Code can add checkpoints or handoffs witho
 
 Two mechanisms, both independent of the server's language. Done; see `docs/research/16`.
 
-**Namespaced content.** Update kinds `x.<namespace>.<name>` and methods `_x/<namespace>/<name>`. The server stores, sequences, replays and fans them out without understanding the payload. An extension's update carries its own state rule (`_meta.archipel.state`, in the form of ACP's rules), so every client's reducer places and updates the item correctly without knowing the extension. A UI that has no component for a kind skips it or shows a generic fallback.
+**Namespaced content.** Update kinds `x.<namespace>.<name>` and methods `_x/<namespace>/<name>`. The server stores, sequences, replays and fans them out without understanding the payload. An extension's update carries its own state rule (`_meta.archipel.state`, in the form of ACP's rules), so every client's reducer places and updates the item correctly without knowing the extension. Only a kind that starts with `x.` may carry its own rule: on any other kind the reducers ignore it, so no update can use one to change ACP's own items. A UI that has no component for a kind skips it or shows a generic fallback.
 
 **Extension peers.** An extension is a separate process that connects to the server like an app, with the `extend` scope, and registers its namespace (`_archipel/extension/register`). It can:
 
