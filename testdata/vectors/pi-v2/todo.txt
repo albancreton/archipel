@@ -1,6 +1,7 @@
 # pi-v2/todo
 # prompt: Create three tasks with your task tools (TaskCreate): alpha, beta, gamma. Then mark alpha completed with TaskUpdate. Reply with exactly: done.
 
+[assistant] pi v1.6.0⏎---⏎⏎## Skills⏎- /Users/dev/.pi/agent/skills/chrome-devtools/SKILL.md⏎
 [user] Create three tasks with your task tools (TaskCreate): alpha, beta, gamma. Then mark alpha completed with TaskUpdate. Reply with exactly: done.
 [thought] The user is asking to use a task tool (TaskCreate/TaskUpdate), but these don't exist in my toolset. There is a `subagent` tool, but no TaskCreate. Should I search for tools with tool_search? The instr… (+101 chars)
 [tool other completed] tool_search

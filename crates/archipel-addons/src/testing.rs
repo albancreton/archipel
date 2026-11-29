@@ -49,6 +49,27 @@ pub fn frames(set: &str, scenario: &str) -> Vec<Value> {
         .collect()
 }
 
+/// The names of the recorded sessions of `set`.
+pub fn scenarios(set: &str) -> Vec<String> {
+    let folder = format!(
+        "{}/../../testdata/transcripts/{set}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let mut names: Vec<String> = std::fs::read_dir(&folder)
+        .unwrap_or_else(|error| panic!("{folder}: {error}"))
+        .filter_map(|entry| {
+            entry
+                .ok()?
+                .file_name()
+                .to_str()?
+                .strip_suffix(".ndjson")
+                .map(str::to_owned)
+        })
+        .collect();
+    names.sort();
+    names
+}
+
 /// The updates of a recorded session of `set`, with the session each is for.
 pub fn recorded_of(set: &str, scenario: &str) -> Vec<(String, Value)> {
     frames(set, scenario)

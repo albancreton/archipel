@@ -1,6 +1,7 @@
 # pi-v2/web
 # prompt: Search the web for the current stable Node.js LTS version, then answer in one short sentence.
 
+[assistant] pi v1.6.0⏎---⏎⏎## Skills⏎- /Users/dev/.pi/agent/skills/chrome-devtools/SKILL.md⏎
 [user] Search the web for the current stable Node.js LTS version, then answer in one short sentence.
 [thought] The user is asking for the latest stable Node.js LTS version. I should use the web_search tool, but according to the system prompt, it's not included in the pre-loaded tools. It says to use tool_searc… (+60 chars)
 [tool other completed] tool_search

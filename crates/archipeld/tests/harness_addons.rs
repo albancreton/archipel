@@ -1,6 +1,6 @@
-//! The daemon program with recorded sessions of Antigravity and the addons it ships for
-//! them: what an app is sent when the agent keeps steps, starts a subagent, runs a command
-//! and asks a question.
+//! The daemon program with recorded sessions of Antigravity and Pi and the addons it ships
+//! for them: what an app is sent when Antigravity keeps steps, starts a subagent, runs a
+//! command and asks a question, and that what Pi says about itself does not reach it.
 
 use archipel_transport::{Link, local};
 use serde_json::{Value, json};
@@ -311,4 +311,31 @@ async fn a_declined_question_ends_the_turn() {
     );
     let calls = seen.of_kind("tool_call_update");
     assert_eq!(calls.last().unwrap().1["status"], "cancelled");
+}
+
+#[tokio::test]
+async fn what_pi_says_about_itself_does_not_reach_an_app() {
+    let seen = play("pi-v2/files", accept()).await;
+    let mut calls = std::collections::HashSet::new();
+    for (_, update) in seen.updates() {
+        let text = update["content"]["text"].as_str().unwrap_or_default();
+        assert!(!text.starts_with("pi v"), "the startup banner: {update}");
+        assert!(update.pointer("/_meta/piAcp").is_none(), "{update}");
+        if update["sessionUpdate"] == "tool_call_update"
+            && calls.insert(update["toolCallId"].to_string())
+        {
+            assert!(
+                update["name"].is_string(),
+                "a tool call without a name: {update}"
+            );
+        }
+    }
+    assert!(calls.len() >= 3, "it read, searched and edited: {calls:?}");
+    // The recording itself has all three, so the addons had something to do.
+    let recorded = fs::read_to_string(recording("pi-v2/files")).unwrap();
+    assert!(
+        recorded.contains("\"text\":\"pi v"),
+        "no banner in the recording"
+    );
+    assert!(recorded.contains("piAcp"));
 }

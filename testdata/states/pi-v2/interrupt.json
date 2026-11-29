@@ -2,9 +2,20 @@
   "sessions": {
     "01a205cd-5aa3-750e-ae61-31f9b04ee511": {
       "collections": {
-        "userMessage": {
+        "agentMessage": {
           "m1": {
             "messageId": "m1",
+            "content": [
+              {
+                "type": "text",
+                "text": "pi v1.6.0\n---\n\n## Skills\n- /Users/dev/.pi/agent/skills/chrome-devtools/SKILL.md\n"
+              }
+            ]
+          }
+        },
+        "userMessage": {
+          "m2": {
+            "messageId": "m2",
             "content": [
               {
                 "type": "text",
@@ -14,8 +25,8 @@
           }
         },
         "agentThought": {
-          "m2": {
-            "messageId": "m2",
+          "m3": {
+            "messageId": "m3",
             "content": [
               {
                 "type": "text",
@@ -49,8 +60,7 @@
                 "type": "terminal",
                 "terminalId": "call_f3c14f0a71bd75b804128737"
               }
-            ],
-            "name": "bash"
+            ]
           }
         }
       },
@@ -736,18 +746,28 @@
           "stopReason": "cancelled"
         },
         "sessionInfo": {
+          "_meta": {
+            "piAcp": {
+              "queueDepth": 0,
+              "running": false
+            }
+          },
           "title": "Run this exact local command: node -e \"console.log('interrupt fixture tool start",
           "updatedAt": "2026-11-23T00:27:54.515Z"
         }
       },
       "timeline": [
         {
-          "target": "userMessage",
+          "target": "agentMessage",
           "id": "m1"
         },
         {
-          "target": "agentThought",
+          "target": "userMessage",
           "id": "m2"
+        },
+        {
+          "target": "agentThought",
+          "id": "m3"
         },
         {
           "target": "terminal",

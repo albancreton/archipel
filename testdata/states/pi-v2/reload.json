@@ -51,7 +51,6 @@
               "durationMs": 3,
               "timestamp": 1795399171272
             },
-            "name": "read",
             "content": [
               {
                 "type": "content",
@@ -256,7 +255,6 @@
               "durationMs": 1701,
               "timestamp": 1795399175791
             },
-            "name": "subagent",
             "content": [
               {
                 "type": "content",
@@ -311,7 +309,13 @@
       },
       "values": {
         "sessionInfo": {
-          "title": "Remember the codeword PAPAYA. Then read package.json and tell me its name field"
+          "title": "Remember the codeword PAPAYA. Then read package.json and tell me its name field",
+          "_meta": {
+            "piAcp": {
+              "queueDepth": 0,
+              "running": false
+            }
+          }
         },
         "state": {
           "state": "idle",

@@ -6,7 +6,8 @@
 //!
 //! The daemon speaks ACP v2. [`v1::Acp`] stands in front of an adapter that may speak v1
 //! instead, and translates if it does. [`pi::Pi`] is the Pi profile: that translation, plus one
-//! `pi-acp` process per session.
+//! `pi-acp` process per session. What a harness says in a way of its own is not put right
+//! here but by addons (`crates/archipel-addons`).
 
 pub mod fake;
 pub mod pi;

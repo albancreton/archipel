@@ -179,9 +179,12 @@ A platform-specific fault is handled inside the addon: `applies` gets the operat
 |---|---|---|---|---|
 | `acp.restore-settings` | fix | Any adapter that advertises `session.options` (Claude's does) | Adds the session's last logged settings to the `session/resume` that wakes it, model first | The `configOptions` field on `session/resume` is stable in ACP, and then this moves into the core; or adapters restore settings themselves |
 | `pi.check-setting-values` | fix | Pi | Refuses a value that a setting does not offer, with error -32602 | `pi-acp` refuses it |
+| `pi.own-notices` | fix | Pi | Drops Pi's startup banner and its notices about queued messages, which `pi-acp` sends as assistant text, and starts a new message after one | `pi-acp` sends neither as an assistant message |
+| `pi.tool-names` | fix | Pi | Gives a tool call its tool's name, which `pi-acp` puts in the title | `pi-acp` speaks ACP v2 and sends the name |
+| `pi.queue-data` | fix | Pi | Takes the state of Pi's message queue (`_meta.piAcp`) out of the updates of a session's title, and drops one that then says nothing | `pi-acp` sends `session_info_update` only for the title |
 | `antigravity.steps-as-plan` | fix | Antigravity | Turns each use of the agent's `update_steps` tool into a plan with entries, and drops the tool call | The adapter sends the steps as an ACP plan |
 | `antigravity.subagent-item` | fix | Antigravity | Turns the agent's `invoke_subagent` tool call into a subagent session with its task. The subagent counts as running until the turn ends: the adapter says nothing more about it | The adapter announces subagents as ACP sessions |
 | `antigravity.command-terminal` | fix | Antigravity | Makes a terminal from a command's result, with only what the command printed and its exit code, and points the tool call at it. The output still arrives when the command ends | The adapter sends a command's output as an ACP terminal |
 | `antigravity.question-form` | fix | Antigravity | Asks the agent's question as a form when the turn would end, keeps the turn in `requires_action`, and sends the answer as the next message | The adapter asks with `elicitation/create` |
 
-The first two were checked against the real harnesses, on and off: `docs/research/24-addons.md`. The Antigravity ones were checked the same way, and through the daemon program with recorded sessions (`crates/archipeld/tests/harness_addons.rs`).
+The first two were checked against the real harnesses, on and off: `docs/research/24-addons.md`. The Pi and Antigravity ones: `docs/research/42-a-harness-is-a-launcher-and-addons.md`.

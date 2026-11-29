@@ -2,9 +2,29 @@
   "sessions": {
     "01a205cc-9e34-7389-9a92-ecb2178f07c2": {
       "collections": {
-        "userMessage": {
+        "agentMessage": {
           "m1": {
             "messageId": "m1",
+            "content": [
+              {
+                "type": "text",
+                "text": "pi v1.6.0\n---\n\n## Skills\n- /Users/dev/.pi/agent/skills/chrome-devtools/SKILL.md\n"
+              }
+            ]
+          },
+          "m4": {
+            "messageId": "m4",
+            "content": [
+              {
+                "type": "text",
+                "text": "fixture simple ok"
+              }
+            ]
+          }
+        },
+        "userMessage": {
+          "m2": {
+            "messageId": "m2",
             "content": [
               {
                 "type": "text",
@@ -14,23 +34,12 @@
           }
         },
         "agentThought": {
-          "m2": {
-            "messageId": "m2",
-            "content": [
-              {
-                "type": "text",
-                "text": "The user wants to confirm that I'm working. I should reply with the specified text as-is.\n"
-              }
-            ]
-          }
-        },
-        "agentMessage": {
           "m3": {
             "messageId": "m3",
             "content": [
               {
                 "type": "text",
-                "text": "fixture simple ok"
+                "text": "The user wants to confirm that I'm working. I should reply with the specified text as-is.\n"
               }
             ]
           }
@@ -718,22 +727,32 @@
           "stopReason": "end_turn"
         },
         "sessionInfo": {
+          "_meta": {
+            "piAcp": {
+              "queueDepth": 0,
+              "running": false
+            }
+          },
           "title": "Respond with the following text: fixture simple ok",
           "updatedAt": "2026-11-23T00:27:06.268Z"
         }
       },
       "timeline": [
         {
-          "target": "userMessage",
+          "target": "agentMessage",
           "id": "m1"
         },
         {
-          "target": "agentThought",
+          "target": "userMessage",
           "id": "m2"
         },
         {
-          "target": "agentMessage",
+          "target": "agentThought",
           "id": "m3"
+        },
+        {
+          "target": "agentMessage",
+          "id": "m4"
         }
       ],
       "requests": {},

@@ -350,7 +350,9 @@
   "turn.message_while_busy": {
     "secondMessageAccepted": "ok",
     "secondMessageAnswered": true,
-    "userMessagesShown": 2
+    "userMessagesShown": 2,
+    "queueNoticesAsTheAgentsWords": false,
+    "queueDataOnTheTitle": false
   },
   "shell.output_streams": {
     "approvalAsked": true,
@@ -362,7 +364,9 @@
     "outputBeforeTheCommandEndedUnaided": false,
     "allOutputAtTheEndUnaided": false,
     "onlyTheCommandsOutputUnaided": true,
-    "terminalItemsUnaided": 0
+    "terminalItemsUnaided": 0,
+    "everyToolCallHasAName": true,
+    "everyToolCallHasANameUnaided": true
   },
   "reasoning.arrives": {
     "reasoningItems": true

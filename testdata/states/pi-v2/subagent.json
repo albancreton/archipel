@@ -2,9 +2,29 @@
   "sessions": {
     "01a205cc-fe52-767d-9ba2-08d3a6da8c1a": {
       "collections": {
-        "userMessage": {
+        "agentMessage": {
           "m1": {
             "messageId": "m1",
+            "content": [
+              {
+                "type": "text",
+                "text": "pi v1.6.0\n---\n\n## Skills\n- /Users/dev/.pi/agent/skills/chrome-devtools/SKILL.md\n"
+              }
+            ]
+          },
+          "m5": {
+            "messageId": "m5",
+            "content": [
+              {
+                "type": "text",
+                "text": "acp-probe"
+              }
+            ]
+          }
+        },
+        "userMessage": {
+          "m2": {
+            "messageId": "m2",
             "content": [
               {
                 "type": "text",
@@ -14,8 +34,8 @@
           }
         },
         "agentThought": {
-          "m2": {
-            "messageId": "m2",
+          "m3": {
+            "messageId": "m3",
             "content": [
               {
                 "type": "text",
@@ -23,8 +43,8 @@
               }
             ]
           },
-          "m3": {
-            "messageId": "m3",
+          "m4": {
+            "messageId": "m4",
             "content": [
               {
                 "type": "text",
@@ -43,7 +63,6 @@
               "agent": "worker",
               "task": "Read the file package.json in the current working directory (/private/tmp/claude-501/-work-t3code/dcaa0ec8-03b9-47a6-bdbe-90e81d7a6b80/scratchpad/acp/work) and reply with exactly its \"name\" field value — nothing else. If package.json does not exist or has no name field, reply with exactly that fact in one short sentence."
             },
-            "name": "subagent",
             "content": [
               {
                 "type": "content",
@@ -431,17 +450,6 @@
                 ]
               }
             }
-          }
-        },
-        "agentMessage": {
-          "m4": {
-            "messageId": "m4",
-            "content": [
-              {
-                "type": "text",
-                "text": "acp-probe"
-              }
-            ]
           }
         }
       },
@@ -1127,18 +1135,28 @@
           "stopReason": "end_turn"
         },
         "sessionInfo": {
+          "_meta": {
+            "piAcp": {
+              "queueDepth": 0,
+              "running": false
+            }
+          },
           "title": "Spawn one subagent whose only task is to read package.json and reply with its na",
           "updatedAt": "2026-11-23T00:27:30.882Z"
         }
       },
       "timeline": [
         {
-          "target": "userMessage",
+          "target": "agentMessage",
           "id": "m1"
         },
         {
-          "target": "agentThought",
+          "target": "userMessage",
           "id": "m2"
+        },
+        {
+          "target": "agentThought",
+          "id": "m3"
         },
         {
           "target": "toolCall",
@@ -1146,11 +1164,11 @@
         },
         {
           "target": "agentThought",
-          "id": "m3"
+          "id": "m4"
         },
         {
           "target": "agentMessage",
-          "id": "m4"
+          "id": "m5"
         }
       ],
       "requests": {},

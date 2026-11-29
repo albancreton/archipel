@@ -4,14 +4,12 @@
 //! of working:
 //!
 //! **The protocol.** `pi-acp` speaks ACP v1. The translation is the one every v1 adapter gets
-//! ([`crate::v1`]), with what is particular to Pi added here:
+//! ([`crate::v1`]). One thing Pi lacks is added here: there is no way to choose the model
+//! when a session is made, so the configured model is selected right after.
 //!
-//! | `pi-acp` | What the daemon sees |
-//! |---|---|
-//! | startup banner and "Queued message" as assistant text | dropped |
-//! | the tool's name as the title of a tool call | the tool call's `name` |
-//! | `_meta.piAcp` (queue depth, running flag) | dropped; the turn state comes from the prompts |
-//! | no way to choose the model when a session is made | the configured model, selected right after |
+//! What `pi-acp` says in its own way (its banner and queue notices as assistant text, the
+//! tool's name as a tool call's title, its queue's state on the session's title) is not
+//! touched here. Those are addons: `crates/archipel-addons/src/pi`.
 //!
 //! **Processes.** One `pi-acp` (and its `pi`) serves one session. This module starts one per
 //! session, stops those that have been idle for a while, and starts them again with
@@ -489,7 +487,7 @@ impl Translator {
                 if known.loading && !known.replaying {
                     return; // the replay of a reload nobody asked to see
                 }
-                for update in translate(known, update, &self.config.ids) {
+                for update in known.turns.translate(update, &self.config.ids) {
                     self.emit(session, update);
                 }
             }
@@ -733,54 +731,4 @@ impl Translator {
         welcome["authMethods"] = json!([]);
         welcome
     }
-}
-
-/// Turns one v1 update into the v2 updates that say the same, without what is Pi's own noise.
-fn translate(session: &mut Session, update: &Value, ids: &Ids) -> Vec<Value> {
-    let kind = text(update, "/sessionUpdate").unwrap_or_default();
-    match kind {
-        "agent_message_chunk" | "agent_thought_chunk" => {
-            let piece = text(update, "/content/text").unwrap_or_default();
-            // Outside a turn Pi only prints its startup banner. Inside one, "Queued message"
-            // is its own announcement, not something the model said.
-            let outside_a_turn = session.turns.outstanding == 0 && !session.loading;
-            if outside_a_turn || is_queue_notice(piece) {
-                // What follows a notice is a new message, not more of the one before it.
-                session.turns.break_stream();
-                return Vec::new();
-            }
-            session.turns.translate(update, ids)
-        }
-        "tool_call" => {
-            session.turns.break_stream();
-            // Pi puts the tool's name in the title, except for commands, where the title is
-            // the command.
-            let name = match text(update, "/kind") {
-                Some("execute") => Some("bash".to_owned()),
-                _ => text(update, "/title").map(str::to_owned),
-            };
-            v1::tool_call(&session.turns.cwd, update, name)
-        }
-        "session_info_update" => {
-            // `_meta.piAcp` carries the queue depth and a running flag. The turn state is
-            // reported from the prompts themselves, so only a title is worth passing on.
-            let mut info = update.clone();
-            if let Some(object) = info.as_object_mut() {
-                object.remove("_meta");
-            }
-            if info.get("title").is_some() {
-                vec![info]
-            } else {
-                Vec::new()
-            }
-        }
-        // Pi's "thinking level" mode stays reachable as a config option.
-        _ => session.turns.translate(update, ids),
-    }
-}
-
-/// Pi announces its prompt queue as assistant text: "Queued message (position 1)." and
-/// "Starting queued message. (0 remaining)".
-fn is_queue_notice(text: &str) -> bool {
-    text.starts_with("Queued message (position") || text.starts_with("Starting queued message")
 }

@@ -2,9 +2,29 @@
   "sessions": {
     "01a205cc-e7d7-7440-b273-79acb5fd856b": {
       "collections": {
-        "userMessage": {
+        "agentMessage": {
           "m1": {
             "messageId": "m1",
+            "content": [
+              {
+                "type": "text",
+                "text": "pi v1.6.0\n---\n\n## Skills\n- /Users/dev/.pi/agent/skills/chrome-devtools/SKILL.md\n"
+              }
+            ]
+          },
+          "m6": {
+            "messageId": "m6",
+            "content": [
+              {
+                "type": "text",
+                "text": "done."
+              }
+            ]
+          }
+        },
+        "userMessage": {
+          "m2": {
+            "messageId": "m2",
             "content": [
               {
                 "type": "text",
@@ -14,8 +34,8 @@
           }
         },
         "agentThought": {
-          "m2": {
-            "messageId": "m2",
+          "m3": {
+            "messageId": "m3",
             "content": [
               {
                 "type": "text",
@@ -23,8 +43,8 @@
               }
             ]
           },
-          "m3": {
-            "messageId": "m3",
+          "m4": {
+            "messageId": "m4",
             "content": [
               {
                 "type": "text",
@@ -32,8 +52,8 @@
               }
             ]
           },
-          "m4": {
-            "messageId": "m4",
+          "m5": {
+            "messageId": "m5",
             "content": [
               {
                 "type": "text",
@@ -56,7 +76,6 @@
             "rawInput": {
               "path": "package.json"
             },
-            "name": "read",
             "content": [
               {
                 "type": "content",
@@ -86,8 +105,7 @@
                 "type": "terminal",
                 "terminalId": "call_393a03c4da475e1c6957510c"
               }
-            ],
-            "name": "bash"
+            ]
           },
           "call_54c05773d64e5a1296d62136": {
             "toolCallId": "call_54c05773d64e5a1296d62136",
@@ -109,7 +127,6 @@
                 }
               ]
             },
-            "name": "edit",
             "content": [
               {
                 "type": "diff",
@@ -140,17 +157,6 @@
               "exitCode": 0,
               "signal": null
             }
-          }
-        },
-        "agentMessage": {
-          "m5": {
-            "messageId": "m5",
-            "content": [
-              {
-                "type": "text",
-                "text": "done."
-              }
-            ]
           }
         }
       },
@@ -836,18 +842,28 @@
           "stopReason": "end_turn"
         },
         "sessionInfo": {
+          "_meta": {
+            "piAcp": {
+              "queueDepth": 0,
+              "running": false
+            }
+          },
           "title": "Read package.json, then use the Grep tool to search for the word strict in this ",
           "updatedAt": "2026-11-23T00:27:25.123Z"
         }
       },
       "timeline": [
         {
-          "target": "userMessage",
+          "target": "agentMessage",
           "id": "m1"
         },
         {
-          "target": "agentThought",
+          "target": "userMessage",
           "id": "m2"
+        },
+        {
+          "target": "agentThought",
+          "id": "m3"
         },
         {
           "target": "toolCall",
@@ -863,7 +879,7 @@
         },
         {
           "target": "agentThought",
-          "id": "m3"
+          "id": "m4"
         },
         {
           "target": "toolCall",
@@ -871,11 +887,11 @@
         },
         {
           "target": "agentThought",
-          "id": "m4"
+          "id": "m5"
         },
         {
           "target": "agentMessage",
-          "id": "m5"
+          "id": "m6"
         }
       ],
       "requests": {},

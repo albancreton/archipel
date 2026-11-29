@@ -107,6 +107,7 @@ Node 22.18 or later runs the TypeScript sources directly; there is no build step
 ## If you change the library itself
 
 - **A fix for something a harness, an adapter or ACP gets wrong is an addon, never a change to the daemon's core.** So is an optional feature. Only bugs of this library are fixed in the core. `docs/design/addons.md` has the interface; `crates/archipel-addons` has the shipped ones, one file each.
+- **A harness is a launcher and a folder of addons.** The launcher starts its processes (`crates/archipel-agents`; the generic one does for most, Pi and Claude have their own). Everything the harness says in a way of its own is put right by addons in `crates/archipel-addons/src/<harness>/`, not in the launcher (`docs/research/42`).
 - The Rust core, the TypeScript SDK and the Swift SDK hold the same state for the same messages. `testdata/states` is the reference all three are tested against. After changing the schema run `just gen` (or the two commands under `gen` in the `justfile`).
 - An example that no test runs goes stale without anyone noticing. Add the test with the example, and say in the table above how far it is checked.
 - Decisions and their reasons are written down in `docs/research/NN-*.md`, and commits say why. Start with `docs/research/19-where-things-stand.md`, then `docs/design/daemon.md`.

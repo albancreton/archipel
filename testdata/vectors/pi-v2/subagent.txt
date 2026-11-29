@@ -1,6 +1,7 @@
 # pi-v2/subagent
 # prompt: Spawn one subagent whose only task is to read package.json and reply with its name field. Wait for it to finish, then reply with exactly what it said.
 
+[assistant] pi v1.6.0⏎---⏎⏎## Skills⏎- /Users/dev/.pi/agent/skills/chrome-devtools/SKILL.md⏎
 [user] Spawn one subagent whose only task is to read package.json and reply with its name field. Wait for it to finish, then reply with exactly what it said.
 [thought] The user is asking to launch one subagent, have it read the name field of package.json, and then return exactly that content.⏎
 [tool other completed] subagent

@@ -21,6 +21,9 @@ pub fn all() -> Vec<Box<dyn Addon>> {
     vec![
         Box::new(acp::restore_settings::RestoreSettings),
         Box::new(pi::check_setting_values::CheckSettingValues),
+        Box::new(pi::own_notices::OwnNotices::default()),
+        Box::new(pi::tool_names::ToolNames::default()),
+        Box::new(pi::queue_data::QueueData),
         Box::new(antigravity::steps_as_plan::StepsAsPlan::default()),
         Box::new(antigravity::subagent_item::SubagentItem::default()),
         Box::new(antigravity::command_terminal::CommandTerminal),

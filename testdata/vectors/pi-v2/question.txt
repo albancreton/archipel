@@ -1,6 +1,7 @@
 # pi-v2/question
 # prompt: Use the AskUserQuestion tool to ask me one question: which colour I prefer, with options Red and Blue. Then reply with exactly the option I chose.
 
+[assistant] pi v1.6.0⏎---⏎⏎## Skills⏎- /Users/dev/.pi/agent/skills/chrome-devtools/SKILL.md⏎
 [user] Use the AskUserQuestion tool to ask me one question: which colour I prefer, with options Red and Blue. Then reply with exactly the option I chose.
 [thought] The AskUserQuestion tool isn't in my list. Maybe it's not provided. Should I try tool_search to find it? It's probably an interactive tool that's supposed to display UI. Let me search.⏎
 [tool other completed] tool_search

@@ -2,9 +2,29 @@
   "sessions": {
     "01a205ce-238a-73c0-9ce1-02edf315f104": {
       "collections": {
-        "userMessage": {
+        "agentMessage": {
           "m1": {
             "messageId": "m1",
+            "content": [
+              {
+                "type": "text",
+                "text": "pi v1.6.0\n---\n\n## Skills\n- /Users/dev/.pi/agent/skills/chrome-devtools/SKILL.md\n"
+              }
+            ]
+          },
+          "m5": {
+            "messageId": "m5",
+            "content": [
+              {
+                "type": "text",
+                "text": "I don't have an AskUserQuestion tool available in this session — my tool search only turned up an unrelated browser tool. So I'll ask in plain text instead:\n\n**Which colour do you prefer?**\n- Red\n- Blue\n\nOnce you reply, I'll respond with exactly the option you chose."
+              }
+            ]
+          }
+        },
+        "userMessage": {
+          "m2": {
+            "messageId": "m2",
             "content": [
               {
                 "type": "text",
@@ -14,8 +34,8 @@
           }
         },
         "agentThought": {
-          "m2": {
-            "messageId": "m2",
+          "m3": {
+            "messageId": "m3",
             "content": [
               {
                 "type": "text",
@@ -23,8 +43,8 @@
               }
             ]
           },
-          "m3": {
-            "messageId": "m3",
+          "m4": {
+            "messageId": "m4",
             "content": [
               {
                 "type": "text",
@@ -42,7 +62,6 @@
             "rawInput": {
               "query": "AskUserQuestion ask user question"
             },
-            "name": "tool_search",
             "content": [
               {
                 "type": "content",
@@ -65,17 +84,6 @@
                 ]
               }
             }
-          }
-        },
-        "agentMessage": {
-          "m4": {
-            "messageId": "m4",
-            "content": [
-              {
-                "type": "text",
-                "text": "I don't have an AskUserQuestion tool available in this session — my tool search only turned up an unrelated browser tool. So I'll ask in plain text instead:\n\n**Which colour do you prefer?**\n- Red\n- Blue\n\nOnce you reply, I'll respond with exactly the option you chose."
-              }
-            ]
           }
         }
       },
@@ -761,18 +769,28 @@
           "stopReason": "end_turn"
         },
         "sessionInfo": {
+          "_meta": {
+            "piAcp": {
+              "queueDepth": 0,
+              "running": false
+            }
+          },
           "title": "Use the AskUserQuestion tool to ask me one question: which colour I prefer, with",
           "updatedAt": "2026-11-23T00:28:45.935Z"
         }
       },
       "timeline": [
         {
-          "target": "userMessage",
+          "target": "agentMessage",
           "id": "m1"
         },
         {
-          "target": "agentThought",
+          "target": "userMessage",
           "id": "m2"
+        },
+        {
+          "target": "agentThought",
+          "id": "m3"
         },
         {
           "target": "toolCall",
@@ -780,11 +798,11 @@
         },
         {
           "target": "agentThought",
-          "id": "m3"
+          "id": "m4"
         },
         {
           "target": "agentMessage",
-          "id": "m4"
+          "id": "m5"
         }
       ],
       "requests": {},

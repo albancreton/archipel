@@ -682,22 +682,31 @@ export const scenarios: Scenario[] = [
   },
   {
     name: "turn.message_while_busy",
-    about: "What happens to a message sent while a turn runs?",
+    about: "What happens to a message sent while a turn runs? Does anything the harness says about its queue reach the app as the agent's words?",
     agents: ["claude", "pi", "antigravity"],
     cost: "turn",
     async run(t) {
-      const session = await t.session(await t.app());
-      let second: Promise<string> | null = null;
-      await turn(session, "Count from 1 to 60, one number per line, nothing else.", (now) => {
-        if (!second && count(now, "agentMessage") > 0) {
-          second = attempt(now.prompt("When you are done counting, reply with the single word MARMOT."));
-        }
-      });
-      t.must("the second message was sent while the first turn ran", second !== null);
-      t.fact("secondMessageAccepted", second ? await second : null);
-      await within(120_000, "the reply to the second message", session.until(() => session.turnState === "idle" && /MARMOT/i.test(said(session)))).catch(() => {});
-      t.fact("secondMessageAnswered", /MARMOT/i.test(said(session)));
-      t.fact("userMessagesShown", count(session, "userMessage"));
+      const look = async (suffix: string) => {
+        const session = await t.session(await t.app());
+        let second: Promise<string> | null = null;
+        let queueDataOnTheTitle = false;
+        await turn(session, "Count from 1 to 60, one number per line, nothing else.", (now) => {
+          if (!second && count(now, "agentMessage") > 0) {
+            second = attempt(now.prompt("When you are done counting, reply with the single word MARMOT."));
+          }
+          const info = now.state.values.get("sessionInfo") as JsonObject | undefined;
+          if ((info?.["_meta"] as JsonObject | undefined)?.["piAcp"] !== undefined) queueDataOnTheTitle = true;
+        });
+        t.must("the second message was sent while the first turn ran", second !== null);
+        t.fact(`secondMessageAccepted${suffix}`, second ? await second : null);
+        await within(120_000, "the reply to the second message", session.until(() => session.turnState === "idle" && /MARMOT/i.test(said(session)))).catch(() => {});
+        t.fact(`secondMessageAnswered${suffix}`, /MARMOT/i.test(said(session)));
+        t.fact(`userMessagesShown${suffix}`, count(session, "userMessage"));
+        t.fact(`queueNoticesAsTheAgentsWords${suffix}`, /Queued message \(position|Starting queued message/.test(said(session)));
+        t.fact(`queueDataOnTheTitle${suffix}`, queueDataOnTheTitle);
+      };
+      await look("");
+      if (t.id === "pi") await unaided(t, ["pi.own-notices", "pi.queue-data"], () => look("Unaided"));
     },
   },
   {
@@ -729,9 +738,13 @@ export const scenarios: Scenario[] = [
         t.fact(`allOutputAtTheEnd${suffix}`, ticks(session).some((terminal) => terminal.text.includes("tick 8")));
         t.fact(`onlyTheCommandsOutput${suffix}`, ticks(session).every((terminal) => !/exited with code/i.test(terminal.text)));
         t.fact(`terminalItems${suffix}`, count(session, "terminal"));
+        const tools = [...(session.state.collections.get("toolCall")?.values() ?? [])] as JsonObject[];
+        t.fact(`everyToolCallHasAName${suffix}`, tools.length > 0 && tools.every((tool) => typeof tool["name"] === "string" && tool["name"] !== ""));
       };
       await look("");
-      if (t.id === "antigravity") await unaided(t, ["antigravity.command-terminal"], () => look("Unaided"));
+      // Antigravity's output as a terminal, and the name of Pi's tool, are addons.
+      const addon = { antigravity: "antigravity.command-terminal", pi: "pi.tool-names" }[t.id];
+      if (addon) await unaided(t, [addon], () => look("Unaided"));
     },
   },
   {

@@ -73,15 +73,8 @@ async fn recorded_pi_sessions_come_out_as_acp_v2() {
         }
         for message in &daemon.received {
             let update = &message["params"]["update"];
-            let text = update["content"]["text"].as_str().unwrap_or_default();
-            assert!(
-                !text.starts_with("pi v"),
-                "{name}: the startup banner got through"
-            );
-            assert!(
-                !text.starts_with("Queued message"),
-                "{name}: a queue notice got through"
-            );
+            // Pi's banner, its queue notices and `_meta.piAcp` are still in here: taking them
+            // out is the work of the addons in `crates/archipel-addons/src/pi`, tested there.
             if update["sessionUpdate"]
                 .as_str()
                 .is_some_and(|kind| kind.ends_with("_chunk"))
@@ -93,7 +86,6 @@ async fn recorded_pi_sessions_come_out_as_acp_v2() {
                 );
             }
             assert!(update.pointer("/_meta/terminal_output").is_none(), "{name}");
-            assert!(update.pointer("/_meta/piAcp").is_none(), "{name}");
         }
 
         let path = testdata().join(format!("transcripts/pi-v2/{name}.ndjson"));

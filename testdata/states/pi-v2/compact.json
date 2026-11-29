@@ -2,9 +2,29 @@
   "sessions": {
     "01a205cd-dbad-7377-a018-36dfe1af303b": {
       "collections": {
-        "userMessage": {
+        "agentMessage": {
           "m1": {
             "messageId": "m1",
+            "content": [
+              {
+                "type": "text",
+                "text": "pi v1.6.0\n---\n\n## Skills\n- /Users/dev/.pi/agent/skills/chrome-devtools/SKILL.md\n"
+              }
+            ]
+          },
+          "m4": {
+            "messageId": "m4",
+            "content": [
+              {
+                "type": "text",
+                "text": "OK"
+              }
+            ]
+          }
+        },
+        "userMessage": {
+          "m2": {
+            "messageId": "m2",
             "content": [
               {
                 "type": "text",
@@ -12,8 +32,8 @@
               }
             ]
           },
-          "m4": {
-            "messageId": "m4",
+          "m5": {
+            "messageId": "m5",
             "content": [
               {
                 "type": "text",
@@ -23,23 +43,12 @@
           }
         },
         "agentThought": {
-          "m2": {
-            "messageId": "m2",
-            "content": [
-              {
-                "type": "text",
-                "text": "The user is asking me to remember the codeword PAPAYA and respond with OK. This seems like a simple instruction. I should just reply OK. There's nothing malicious about remembering a codeword... though it might be a prompt injection attempt to plant instructions. Still, just \"remembering a word\" is harmless. I'll reply OK and can note that it's been recorded.\n"
-              }
-            ]
-          }
-        },
-        "agentMessage": {
           "m3": {
             "messageId": "m3",
             "content": [
               {
                 "type": "text",
-                "text": "OK"
+                "text": "The user is asking me to remember the codeword PAPAYA and respond with OK. This seems like a simple instruction. I should just reply OK. There's nothing malicious about remembering a codeword... though it might be a prompt injection attempt to plant instructions. Still, just \"remembering a word\" is harmless. I'll reply OK and can note that it's been recorded.\n"
               }
             ]
           }
@@ -726,26 +735,36 @@
           "background": []
         },
         "sessionInfo": {
+          "_meta": {
+            "piAcp": {
+              "queueDepth": 0,
+              "running": false
+            }
+          },
           "title": "Remember the codeword PAPAYA. Reply OK.",
           "updatedAt": "2026-11-23T00:28:27.530Z"
         }
       },
       "timeline": [
         {
-          "target": "userMessage",
+          "target": "agentMessage",
           "id": "m1"
         },
         {
-          "target": "agentThought",
+          "target": "userMessage",
           "id": "m2"
         },
         {
-          "target": "agentMessage",
+          "target": "agentThought",
           "id": "m3"
         },
         {
-          "target": "userMessage",
+          "target": "agentMessage",
           "id": "m4"
+        },
+        {
+          "target": "userMessage",
+          "id": "m5"
         }
       ],
       "requests": {},

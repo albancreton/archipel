@@ -2,9 +2,38 @@
   "sessions": {
     "01a205ce-4ccb-70aa-b0c6-721b390cbf42": {
       "collections": {
-        "userMessage": {
+        "agentMessage": {
           "m1": {
             "messageId": "m1",
+            "content": [
+              {
+                "type": "text",
+                "text": "pi v1.6.0\n---\n\n## Skills\n- /Users/dev/.pi/agent/skills/chrome-devtools/SKILL.md\n"
+              }
+            ]
+          },
+          "m7": {
+            "messageId": "m7",
+            "content": [
+              {
+                "type": "text",
+                "text": "The dedicated web-search tool isn't available in this session, so I'll check nodejs.org directly via the browser."
+              }
+            ]
+          },
+          "m10": {
+            "messageId": "m10",
+            "content": [
+              {
+                "type": "text",
+                "text": "The current stable Node.js LTS version is **v26.13.1** (per the nodejs.org download page)."
+              }
+            ]
+          }
+        },
+        "userMessage": {
+          "m2": {
+            "messageId": "m2",
             "content": [
               {
                 "type": "text",
@@ -14,21 +43,12 @@
           }
         },
         "agentThought": {
-          "m2": {
-            "messageId": "m2",
-            "content": [
-              {
-                "type": "text",
-                "text": "The user is asking for the latest stable Node.js LTS version. I should use the web_search tool, but according to the system prompt, it's not included in the pre-loaded tools. It says to use tool_search to load it. First, let me try tool_search for web_search.\n"
-              }
-            ]
-          },
           "m3": {
             "messageId": "m3",
             "content": [
               {
                 "type": "text",
-                "text": "It was the wrong tool. I'll search again specifically for web_search.\n"
+                "text": "The user is asking for the latest stable Node.js LTS version. I should use the web_search tool, but according to the system prompt, it's not included in the pre-loaded tools. It says to use tool_search to load it. First, let me try tool_search for web_search.\n"
               }
             ]
           },
@@ -37,7 +57,7 @@
             "content": [
               {
                 "type": "text",
-                "text": "Can't find the web_search tool. The chrome-devtools skill is available, and the chrome devtools MCP server can be used for browsing. However, it's not necessarily the case that the network is blocked... Actually, this environment may be blocking direct access to the internet. The skill instructs to use the chrome devtools tools for browsing. Let me read the skill first, then open a page like nodejs.org via the browser.\n\nFirst, let me try reading the skill file.\n"
+                "text": "It was the wrong tool. I'll search again specifically for web_search.\n"
               }
             ]
           },
@@ -46,12 +66,21 @@
             "content": [
               {
                 "type": "text",
+                "text": "Can't find the web_search tool. The chrome-devtools skill is available, and the chrome devtools MCP server can be used for browsing. However, it's not necessarily the case that the network is blocked... Actually, this environment may be blocking direct access to the internet. The skill instructs to use the chrome devtools tools for browsing. Let me read the skill first, then open a page like nodejs.org via the browser.\n\nFirst, let me try reading the skill file.\n"
+              }
+            ]
+          },
+          "m6": {
+            "messageId": "m6",
+            "content": [
+              {
+                "type": "text",
                 "text": "The Web_search tool is not available via tool_search. So, I'll open https://nodejs.org/en/download (or https://nodejs.org/api/releases... actually, the easiest is: fetch the page with new_page and take a snapshot). Node.js's main page displays the current LTS version. Alright, let's open https://nodejs.org/en/download.\n"
               }
             ]
           },
-          "m7": {
-            "messageId": "m7",
+          "m8": {
+            "messageId": "m8",
             "content": [
               {
                 "type": "text",
@@ -59,8 +88,8 @@
               }
             ]
           },
-          "m8": {
-            "messageId": "m8",
+          "m9": {
+            "messageId": "m9",
             "content": [
               {
                 "type": "text",
@@ -78,7 +107,6 @@
             "rawInput": {
               "query": "web search"
             },
-            "name": "tool_search",
             "content": [
               {
                 "type": "content",
@@ -111,7 +139,6 @@
               "query": "search the web for news and facts web_search",
               "limit": 16
             },
-            "name": "tool_search",
             "content": [
               {
                 "type": "content",
@@ -146,7 +173,6 @@
             "rawInput": {
               "path": "/Users/dev/.pi/agent/skills/chrome-devtools/SKILL.md"
             },
-            "name": "read",
             "content": [
               {
                 "type": "content",
@@ -174,7 +200,6 @@
             "rawInput": {
               "url": "https://nodejs.org/en/download"
             },
-            "name": "mcp__chrome_devtools__new_page",
             "content": [
               {
                 "type": "content",
@@ -211,7 +236,6 @@
             "kind": "other",
             "status": "completed",
             "rawInput": {},
-            "name": "mcp__chrome_devtools__take_snapshot",
             "content": [
               {
                 "type": "content",
@@ -241,26 +265,6 @@
                 ]
               }
             }
-          }
-        },
-        "agentMessage": {
-          "m6": {
-            "messageId": "m6",
-            "content": [
-              {
-                "type": "text",
-                "text": "The dedicated web-search tool isn't available in this session, so I'll check nodejs.org directly via the browser."
-              }
-            ]
-          },
-          "m9": {
-            "messageId": "m9",
-            "content": [
-              {
-                "type": "text",
-                "text": "The current stable Node.js LTS version is **v26.13.1** (per the nodejs.org download page)."
-              }
-            ]
           }
         }
       },
@@ -946,22 +950,24 @@
           "stopReason": "end_turn"
         },
         "sessionInfo": {
+          "_meta": {
+            "piAcp": {
+              "queueDepth": 0,
+              "running": false
+            }
+          },
           "title": "Search the web for the current stable Node.js LTS version, then answer in one sh",
           "updatedAt": "2026-11-23T00:28:56.497Z"
         }
       },
       "timeline": [
         {
-          "target": "userMessage",
+          "target": "agentMessage",
           "id": "m1"
         },
         {
-          "target": "agentThought",
+          "target": "userMessage",
           "id": "m2"
-        },
-        {
-          "target": "toolCall",
-          "id": "call_45941b49c9affe3561130aae"
         },
         {
           "target": "agentThought",
@@ -969,7 +975,7 @@
         },
         {
           "target": "toolCall",
-          "id": "call_651a462ba289de3953f6db27"
+          "id": "call_45941b49c9affe3561130aae"
         },
         {
           "target": "agentThought",
@@ -977,15 +983,23 @@
         },
         {
           "target": "toolCall",
-          "id": "call_07a69e8a75654d8a0d9ee1f3"
+          "id": "call_651a462ba289de3953f6db27"
         },
         {
           "target": "agentThought",
           "id": "m5"
         },
         {
-          "target": "agentMessage",
+          "target": "toolCall",
+          "id": "call_07a69e8a75654d8a0d9ee1f3"
+        },
+        {
+          "target": "agentThought",
           "id": "m6"
+        },
+        {
+          "target": "agentMessage",
+          "id": "m7"
         },
         {
           "target": "toolCall",
@@ -993,7 +1007,7 @@
         },
         {
           "target": "agentThought",
-          "id": "m7"
+          "id": "m8"
         },
         {
           "target": "toolCall",
@@ -1001,11 +1015,11 @@
         },
         {
           "target": "agentThought",
-          "id": "m8"
+          "id": "m9"
         },
         {
           "target": "agentMessage",
-          "id": "m9"
+          "id": "m10"
         }
       ],
       "requests": {},

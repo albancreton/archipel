@@ -122,13 +122,28 @@
   "turn.message_while_busy": {
     "secondMessageAccepted": "ok",
     "secondMessageAnswered": true,
-    "userMessagesShown": 2
+    "userMessagesShown": 2,
+    "queueNoticesAsTheAgentsWords": false,
+    "queueDataOnTheTitle": false,
+    "secondMessageAcceptedUnaided": "ok",
+    "secondMessageAnsweredUnaided": true,
+    "userMessagesShownUnaided": 2,
+    "queueNoticesAsTheAgentsWordsUnaided": true,
+    "queueDataOnTheTitleUnaided": true
   },
   "shell.output_streams": {
     "approvalAsked": false,
     "outputBeforeTheCommandEnded": true,
     "allOutputAtTheEnd": true,
-    "terminalItems": 1
+    "terminalItems": 1,
+    "onlyTheCommandsOutput": true,
+    "everyToolCallHasAName": true,
+    "approvalAskedUnaided": false,
+    "outputBeforeTheCommandEndedUnaided": true,
+    "allOutputAtTheEndUnaided": true,
+    "onlyTheCommandsOutputUnaided": true,
+    "terminalItemsUnaided": 1,
+    "everyToolCallHasANameUnaided": false
   },
   "reasoning.arrives": {
     "reasoningItems": true

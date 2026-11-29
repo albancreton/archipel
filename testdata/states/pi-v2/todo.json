@@ -2,9 +2,29 @@
   "sessions": {
     "01a205ce-3786-7162-be41-b6ec88b40d9e": {
       "collections": {
-        "userMessage": {
+        "agentMessage": {
           "m1": {
             "messageId": "m1",
+            "content": [
+              {
+                "type": "text",
+                "text": "pi v1.6.0\n---\n\n## Skills\n- /Users/dev/.pi/agent/skills/chrome-devtools/SKILL.md\n"
+              }
+            ]
+          },
+          "m5": {
+            "messageId": "m5",
+            "content": [
+              {
+                "type": "text",
+                "text": "I don't have TaskCreate or TaskUpdate tools available — I searched the tool registry and only standard tools (bash, read, edit, write, subagent, web search, and Chrome DevTools MCP tools) exist in this environment. There's no task-management tool to create or update tasks.\n\nIf you want, I can emulate this (e.g., track tasks in a JSON file, or delegate work to subagents), but I can't call TaskCreate/TaskUpdate, so I can't reply with \"done.\""
+              }
+            ]
+          }
+        },
+        "userMessage": {
+          "m2": {
+            "messageId": "m2",
             "content": [
               {
                 "type": "text",
@@ -14,8 +34,8 @@
           }
         },
         "agentThought": {
-          "m2": {
-            "messageId": "m2",
+          "m3": {
+            "messageId": "m3",
             "content": [
               {
                 "type": "text",
@@ -23,8 +43,8 @@
               }
             ]
           },
-          "m3": {
-            "messageId": "m3",
+          "m4": {
+            "messageId": "m4",
             "content": [
               {
                 "type": "text",
@@ -42,7 +62,6 @@
             "rawInput": {
               "query": "TaskCreate TaskUpdate task tools"
             },
-            "name": "tool_search",
             "content": [
               {
                 "type": "content",
@@ -68,17 +87,6 @@
                 ]
               }
             }
-          }
-        },
-        "agentMessage": {
-          "m4": {
-            "messageId": "m4",
-            "content": [
-              {
-                "type": "text",
-                "text": "I don't have TaskCreate or TaskUpdate tools available — I searched the tool registry and only standard tools (bash, read, edit, write, subagent, web search, and Chrome DevTools MCP tools) exist in this environment. There's no task-management tool to create or update tasks.\n\nIf you want, I can emulate this (e.g., track tasks in a JSON file, or delegate work to subagents), but I can't call TaskCreate/TaskUpdate, so I can't reply with \"done.\""
-              }
-            ]
           }
         }
       },
@@ -764,18 +772,28 @@
           "stopReason": "end_turn"
         },
         "sessionInfo": {
+          "_meta": {
+            "piAcp": {
+              "queueDepth": 0,
+              "running": false
+            }
+          },
           "title": "Create three tasks with your task tools (TaskCreate): alpha, beta, gamma. Then m",
           "updatedAt": "2026-11-23T00:28:51.053Z"
         }
       },
       "timeline": [
         {
-          "target": "userMessage",
+          "target": "agentMessage",
           "id": "m1"
         },
         {
-          "target": "agentThought",
+          "target": "userMessage",
           "id": "m2"
+        },
+        {
+          "target": "agentThought",
+          "id": "m3"
         },
         {
           "target": "toolCall",
@@ -783,11 +801,11 @@
         },
         {
           "target": "agentThought",
-          "id": "m3"
+          "id": "m4"
         },
         {
           "target": "agentMessage",
-          "id": "m4"
+          "id": "m5"
         }
       ],
       "requests": {},

@@ -2,9 +2,47 @@
   "sessions": {
     "01a205cd-69e2-721f-ad27-8fe67cb1fc90": {
       "collections": {
-        "userMessage": {
+        "agentMessage": {
           "m1": {
             "messageId": "m1",
+            "content": [
+              {
+                "type": "text",
+                "text": "pi v1.6.0\n---\n\n## Skills\n- /Users/dev/.pi/agent/skills/chrome-devtools/SKILL.md\n"
+              }
+            ]
+          },
+          "m5": {
+            "messageId": "m5",
+            "content": [
+              {
+                "type": "text",
+                "text": "Queued message (position 1)."
+              }
+            ]
+          },
+          "m7": {
+            "messageId": "m7",
+            "content": [
+              {
+                "type": "text",
+                "text": "DONE_AStarting queued message. (0 remaining)"
+              }
+            ]
+          },
+          "m9": {
+            "messageId": "m9",
+            "content": [
+              {
+                "type": "text",
+                "text": "DONE_A — STEERED"
+              }
+            ]
+          }
+        },
+        "userMessage": {
+          "m2": {
+            "messageId": "m2",
             "content": [
               {
                 "type": "text",
@@ -12,8 +50,8 @@
               }
             ]
           },
-          "m3": {
-            "messageId": "m3",
+          "m4": {
+            "messageId": "m4",
             "content": [
               {
                 "type": "text",
@@ -23,8 +61,8 @@
           }
         },
         "agentThought": {
-          "m2": {
-            "messageId": "m2",
+          "m3": {
+            "messageId": "m3",
             "content": [
               {
                 "type": "text",
@@ -32,8 +70,8 @@
               }
             ]
           },
-          "m4": {
-            "messageId": "m4",
+          "m6": {
+            "messageId": "m6",
             "content": [
               {
                 "type": "text",
@@ -41,8 +79,8 @@
               }
             ]
           },
-          "m6": {
-            "messageId": "m6",
+          "m8": {
+            "messageId": "m8",
             "content": [
               {
                 "type": "text",
@@ -75,27 +113,6 @@
               {
                 "type": "terminal",
                 "terminalId": "call_c5b0c59a28cb501c11019034"
-              }
-            ],
-            "name": "bash"
-          }
-        },
-        "agentMessage": {
-          "m5": {
-            "messageId": "m5",
-            "content": [
-              {
-                "type": "text",
-                "text": "DONE_A"
-              }
-            ]
-          },
-          "m7": {
-            "messageId": "m7",
-            "content": [
-              {
-                "type": "text",
-                "text": "DONE_A — STEERED"
               }
             ]
           }
@@ -783,18 +800,28 @@
           "stopReason": "end_turn"
         },
         "sessionInfo": {
+          "_meta": {
+            "piAcp": {
+              "queueDepth": 0,
+              "running": false
+            }
+          },
           "title": "Run this exact command: node -e \"setTimeout(() => console.log('A'), 10000)\" then",
           "updatedAt": "2026-11-23T00:27:58.413Z"
         }
       },
       "timeline": [
         {
-          "target": "userMessage",
+          "target": "agentMessage",
           "id": "m1"
         },
         {
-          "target": "agentThought",
+          "target": "userMessage",
           "id": "m2"
+        },
+        {
+          "target": "agentThought",
+          "id": "m3"
         },
         {
           "target": "terminal",
@@ -806,10 +833,6 @@
         },
         {
           "target": "userMessage",
-          "id": "m3"
-        },
-        {
-          "target": "agentThought",
           "id": "m4"
         },
         {
@@ -823,6 +846,14 @@
         {
           "target": "agentMessage",
           "id": "m7"
+        },
+        {
+          "target": "agentThought",
+          "id": "m8"
+        },
+        {
+          "target": "agentMessage",
+          "id": "m9"
         }
       ],
       "requests": {},

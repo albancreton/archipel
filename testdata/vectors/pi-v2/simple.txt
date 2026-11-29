@@ -1,6 +1,7 @@
 # pi-v2/simple
 # prompt: Respond with the following text: fixture simple ok
 
+[assistant] pi v1.6.0⏎---⏎⏎## Skills⏎- /Users/dev/.pi/agent/skills/chrome-devtools/SKILL.md⏎
 [user] Respond with the following text: fixture simple ok
 [thought] The user wants to confirm that I'm working. I should reply with the specified text as-is.⏎
 [assistant] fixture simple ok

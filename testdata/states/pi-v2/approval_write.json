@@ -2,9 +2,29 @@
   "sessions": {
     "01a205cc-a8f7-710f-8c05-54ab9b5ebcab": {
       "collections": {
-        "userMessage": {
+        "agentMessage": {
           "m1": {
             "messageId": "m1",
+            "content": [
+              {
+                "type": "text",
+                "text": "pi v1.6.0\n---\n\n## Skills\n- /Users/dev/.pi/agent/skills/chrome-devtools/SKILL.md\n"
+              }
+            ]
+          },
+          "m5": {
+            "messageId": "m5",
+            "content": [
+              {
+                "type": "text",
+                "text": "done."
+              }
+            ]
+          }
+        },
+        "userMessage": {
+          "m2": {
+            "messageId": "m2",
             "content": [
               {
                 "type": "text",
@@ -14,8 +34,8 @@
           }
         },
         "agentThought": {
-          "m2": {
-            "messageId": "m2",
+          "m3": {
+            "messageId": "m3",
             "content": [
               {
                 "type": "text",
@@ -23,8 +43,8 @@
               }
             ]
           },
-          "m3": {
-            "messageId": "m3",
+          "m4": {
+            "messageId": "m4",
             "content": [
               {
                 "type": "text",
@@ -57,18 +77,6 @@
               {
                 "type": "terminal",
                 "terminalId": "call_14559c516b8c2366b7c2ab08"
-              }
-            ],
-            "name": "bash"
-          }
-        },
-        "agentMessage": {
-          "m4": {
-            "messageId": "m4",
-            "content": [
-              {
-                "type": "text",
-                "text": "done."
               }
             ]
           }
@@ -756,18 +764,28 @@
           "stopReason": "end_turn"
         },
         "sessionInfo": {
+          "_meta": {
+            "piAcp": {
+              "queueDepth": 0,
+              "running": false
+            }
+          },
           "title": "Run this exact shell command: printf 'approval fixture' > probe-write.txt Then r",
           "updatedAt": "2026-11-23T00:27:09.036Z"
         }
       },
       "timeline": [
         {
-          "target": "userMessage",
+          "target": "agentMessage",
           "id": "m1"
         },
         {
-          "target": "agentThought",
+          "target": "userMessage",
           "id": "m2"
+        },
+        {
+          "target": "agentThought",
+          "id": "m3"
         },
         {
           "target": "terminal",
@@ -779,11 +797,11 @@
         },
         {
           "target": "agentThought",
-          "id": "m3"
+          "id": "m4"
         },
         {
           "target": "agentMessage",
-          "id": "m4"
+          "id": "m5"
         }
       ],
       "requests": {},

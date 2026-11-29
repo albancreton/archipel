@@ -1,6 +1,7 @@
 # pi-v2/approval_write
 # prompt: Run this exact shell command: printf 'approval fixture' > probe-write.txt  Then reply with exactly: done.
 
+[assistant] pi v1.6.0⏎---⏎⏎## Skills⏎- /Users/dev/.pi/agent/skills/chrome-devtools/SKILL.md⏎
 [user] Run this exact shell command: printf 'approval fixture' > probe-write.txt  Then reply with exactly: done.
 [thought] The user is asking to run the command and respond with exactly "done."⏎
 [tool execute completed] printf 'approval fixture' > probe-write.txt

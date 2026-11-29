@@ -71,7 +71,7 @@ No profile was written. Nothing Antigravity does needed code of its own to work.
 
 ## What Antigravity does its own way
 
-Seen in the recordings. The translation repairs none of it. Questions, steps, subagents and command output have since got an addon each.
+Seen in the recordings. The translation repairs none of it. Questions, steps, subagents and command output have since got an addon each (`42-a-harness-is-a-launcher-and-addons.md`).
 
 - **A question is not a request.** Asked to use its question tool, it sends an `ask_question` tool call, writes the question and its choices as text, and ends the turn. The answer is the next prompt. The tool call stays `pending` for good. Offering `elicitation` in the greeting was tried once and changed nothing that could be seen.
 - **Steps are a tool call.** In plan mode it keeps its list with `update_steps` (`steps` with `title` and `status`) and writes the plan as a Markdown file in its own folder. v1 has a `plan` update; it does not use it. So no `plan` item appears.
