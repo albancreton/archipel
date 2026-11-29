@@ -56,16 +56,22 @@ archipeld: the archipel daemon
   archipeld [--home DIR] addons
   archipeld --version
 
-  --home DIR         where the daemon keeps its files (default: $ARCHIPEL_HOME or ~/.archipel).
+  --home DIR         where the daemon keeps its files (default: $ARCHIPEL_HOME or ~/.archipel;
+                     with neither of those nor HOME set, it has to be given).
                      Only its owner may enter it: a directory open to others is closed to them
                      when the daemon starts, and the daemon says so
                        daemon.sock   the local socket apps connect to. One daemon runs on a
                                      home: it holds daemon.sock.lock for as long as it lives
-                       log.sqlite    the session log
-                       config.json   the agents (optional)
+                       log.sqlite    the session log. A newer archipeld brings it up to its
+                                     own version, and an older one then does not start on it
+                       config.json   the agents and settings (optional)
                        ws-token      the owner's WebSocket token (written when --ws is used
-                                     and the file is not there; remove it to get a new one)
+                                     and the file is not there; remove it to get a new one).
+                                     With --ws the daemon does not start on a file that
+                                     holds no token
                        tokens.json   further WebSocket tokens, made with `archipeld token add`
+                       pairings.json one-time codes made with `archipeld pair`
+                       credentials.lock  held while one of the three files above is changed
   --ws ADDR          also listen for WebSocket clients, e.g. 127.0.0.1:7890. Off by default.
                      The WebSocket is not encrypted, so ADDR must be a loopback address. From
                      another machine, reach the daemon through SSH instead: nothing to set up
@@ -89,7 +95,7 @@ exits with a failure and the reason, instead of listening on with nothing behind
 Tokens: a WebSocket client presents a token. `ws-token` is the owner's and may do everything.
 Other tokens may do what their scope says: observe (list and read), interact (also prompt,
 answer, create), extend (also act as an extension), admin (also delete sessions). Only their
-hashes are stored.
+hashes are stored. An observe connection starts no agent: it reads what is in the log.
   pair         prints a one-time code. The app exchanges it for its own token (`archipel pair`),
                over the WebSocket: the daemon has to run with --ws.
   token add    prints a token to copy by hand.
@@ -100,7 +106,9 @@ config.json:
                \"args\": [], \"env\": {}}],
    \"retentionDays\": 30}
 Without it, or without `agents` in it, one agent `claude` is started as `claude-agent-acp`
-from PATH. Each agent has an id of its own.
+from PATH. Each agent has an id of its own. The daemon does not start on a config it cannot
+mean: a key it does not know, an id used twice, a key the agent's profile would not use.
+Adapters run in a process group of their own, so that what they start stops with them.
 Pi: {\"id\": \"pi\", \"profile\": \"pi\", \"command\": \"pi-acp\", \"model\": \"provider/model\",
      \"idleSeconds\": 600}. One pi process runs per session and is stopped when idle.
 Any other ACP adapter: {\"id\": \"name\", \"command\": \"its-program\"}, with no profile. It may

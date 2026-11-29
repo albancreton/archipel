@@ -51,7 +51,8 @@ without starting any agent.
   archipel --version
 
 Where the daemon is:
-  --home DIR       the daemon's directory (default: $ARCHIPEL_HOME or ~/.archipel)
+  --home DIR       the daemon's directory (default: $ARCHIPEL_HOME or ~/.archipel; with
+                   neither of those nor HOME set, it has to be given)
   --socket PATH    its local socket (default: HOME/daemon.sock)
   --ws URL         a WebSocket address instead, with --token TOKEN or --token-file PATH
   --via COMMAND    a command that reaches a daemon elsewhere, for example
