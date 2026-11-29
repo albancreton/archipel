@@ -22,9 +22,13 @@ use std::{
     collections::BTreeMap,
     io,
     process::Stdio,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
+use tokio::sync::Notify;
 
 /// A started adapter.
 pub struct Running {
@@ -96,7 +100,51 @@ impl Launcher for Process {
 type Report = Arc<dyn Fn(String) + Send + Sync>;
 
 /// How long a stopped adapter has to end by itself before it is killed.
-const GRACE: Duration = Duration::from_secs(2);
+pub const GRACE: Duration = Duration::from_secs(2);
+
+/// The adapter processes of this program that have not ended yet, stopped or not.
+static PROCESSES: AtomicUsize = AtomicUsize::new(0);
+static PROCESS_ENDED: Notify = Notify::const_new();
+
+/// One adapter process, counted from its start until it has ended or been killed.
+struct Counted;
+
+impl Counted {
+    fn new() -> Self {
+        PROCESSES.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        PROCESSES.fetch_sub(1, Ordering::SeqCst);
+        PROCESS_ENDED.notify_waiters();
+    }
+}
+
+/// Waits until none of the adapter processes this program started ([`Process`]) is left:
+/// each has ended by itself, or was stopped and has ended or been killed after [`GRACE`].
+///
+/// For a program that is about to exit. A stopped adapter is asked to end and killed only
+/// after [`GRACE`], by a task: a program that exits right after it stopped its daemon ends
+/// that task, and the adapter is killed at once, with no time to end what it was doing.
+/// Waiting for this first, for a little longer than [`GRACE`] at most, gives it that time.
+///
+/// It counts every adapter process of the program, so with two daemons in one program it
+/// waits for the adapters of both.
+pub async fn processes_ended() {
+    loop {
+        let ended = PROCESS_ENDED.notified();
+        tokio::pin!(ended);
+        // Listening before the count is read, so that an end in between is not missed.
+        ended.as_mut().enable();
+        if PROCESSES.load(Ordering::SeqCst) == 0 {
+            return;
+        }
+        ended.await;
+    }
+}
 
 /// How much of what an adapter last printed on stderr is kept, to say why it stopped.
 const LAST_WORDS: usize = 2048;
@@ -132,7 +180,10 @@ impl Process {
         });
         let (guard, dropped) = tokio::sync::oneshot::channel::<()>();
         let name = self.command.clone();
+        let counted = Counted::new();
         tokio::spawn(async move {
+            // Dropped last, when nothing of the adapter is left: see `processes_ended`.
+            let _counted = counted;
             let group = Group(child.id());
             tokio::select! {
                 status = child.wait() => {

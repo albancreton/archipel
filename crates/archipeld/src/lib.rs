@@ -22,7 +22,7 @@ use archipel_agents::{AgentSpec, Fake, Process, claude, pi::Pi, v1::Acp};
 use archipel_client::args::{self, switch, value};
 use archipel_core::transcript::Transcript;
 use archipel_server::{
-    Addon, Scope, Server, SqliteStore,
+    Addon, Ended, Scope, Server, SqliteStore,
     addon::{Info, Kind},
 };
 use archipel_transport::{Link, local::LocalServer, ws};
@@ -81,7 +81,10 @@ archipeld: the archipel daemon
   --agent-stderr     show what adapters print on stderr
 
 The daemon stops, ending its turns and closing its log, on SIGINT (Ctrl-C), SIGTERM and SIGHUP.
-A second signal stops it at once.
+Its adapters are asked to end and have two seconds for it before they are killed, each with
+everything it started. A second signal stops the daemon at once.
+If the daemon's own work ends without being asked to (a fault in an addon), the program
+exits with a failure and the reason, instead of listening on with nothing behind it.
 
 Tokens: a WebSocket client presents a token. `ws-token` is the owner's and may do everything.
 Other tokens may do what their scope says: observe (list and read), interact (also prompt,
@@ -110,6 +113,8 @@ and an adapter: a fix for something a harness gets wrong (on unless switched off
 (off unless switched on). `archipeld addons` lists them, with what each is for.
 retentionDays: remove sessions from the log when unused for that long (default: never). The
 harness keeps its own copy; a removed session stays listed and is loaded again when opened.
+startTimeoutSeconds: how long an adapter may take to answer when it is started (default: 60).
+One that takes longer is stopped, and what waited for it fails with that reason.
 ";
 
 use credentials::Failure;
@@ -120,6 +125,8 @@ struct Config {
     /// Absent: the one agent a daemon without a config has.
     agents: Option<Vec<AgentConfig>>,
     retention_days: Option<u64>,
+    /// How long an adapter may take to answer `initialize`. Absent: a minute.
+    start_timeout_seconds: Option<u64>,
     /// `block` (the default) or `allow`: what to do with a session that another process of
     /// the harness has open.
     when_open_elsewhere: Option<String>,
@@ -336,6 +343,7 @@ fn ws_address(text: &str, exposed: bool) -> Result<SocketAddr, Failure> {
 #[derive(Default)]
 struct Settings {
     retention_days: Option<u64>,
+    start_timeout: Option<Duration>,
     share: bool,
     /// From `addons` in the config.
     switches: BTreeMap<String, bool>,
@@ -390,8 +398,17 @@ fn agents(home: &Path, args: &mut Vec<String>) -> Result<(Vec<AgentSpec>, Settin
     } else {
         Config::default()
     };
+    // No time at all would stop every adapter as it starts.
+    if config.start_timeout_seconds == Some(0) {
+        return Err(format!(
+            "{}: startTimeoutSeconds is 0, which no agent could meet; leave it out for a minute",
+            path.display()
+        )
+        .into());
+    }
     let settings = Settings {
         retention_days: config.retention_days,
+        start_timeout: config.start_timeout_seconds.map(Duration::from_secs),
         switches: config.addons,
         share: match config.when_open_elsewhere.as_deref() {
             None | Some("block") => false,
@@ -520,7 +537,18 @@ pub async fn main(addons: Vec<Box<dyn Addon>>) -> ExitCode {
     }
 }
 
-async fn run(mut args: Vec<String>, addons: Vec<Box<dyn Addon>>) -> Result<(), Failure> {
+/// [`main`] with the command line given (without the program's name) and the failure
+/// returned instead of printed: for a program that reads its own command line first, and
+/// for tests. It installs the handlers of SIGINT, SIGTERM and SIGHUP for the whole process.
+///
+/// # Errors
+/// When the command line or the config cannot be meant, when the daemon cannot start, when
+/// it ends without having been asked to (a panic in an addon, with what the panic said),
+/// or when a second signal stops it before its agents have stopped.
+pub async fn run(
+    mut args: Vec<String>,
+    addons: Vec<Box<dyn Addon>>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if switch(&mut args, "--help") || switch(&mut args, "-h") {
         print!("{USAGE}");
         return Ok(());
@@ -605,6 +633,9 @@ async fn run(mut args: Vec<String>, addons: Vec<Box<dyn Addon>>) -> Result<(), F
     if let Some(days) = settings.retention_days {
         builder = builder.retention(Duration::from_secs(days.saturating_mul(86_400)));
     }
+    if let Some(limit) = settings.start_timeout {
+        builder = builder.start_timeout(limit);
+    }
     for agent in agents {
         eprintln!("archipeld: agent `{}` ({})", agent.id, agent.name);
         builder = builder.agent(agent);
@@ -649,14 +680,33 @@ async fn run(mut args: Vec<String>, addons: Vec<Box<dyn Addon>>) -> Result<(), F
                     tokio::spawn(serve_pairing(home.clone(), link, pairing));
                 }
             },
+            // The daemon's task is gone. Listening on would take connections nothing can
+            // serve, in a process a service manager takes for a healthy one: it ends, with
+            // the reason, and whoever watches it can start it again.
+            how = server.ended() => {
+                let why = match how {
+                    Ended::Panicked(said) => format!("it panicked: {said}"),
+                    Ended::Shutdown => "its runtime stopped it".to_owned(),
+                };
+                let stopped = format!(
+                    "the daemon ended without being asked to; {why}. Sessions and their log are as they were at that moment"
+                );
+                // Its adapters are stopped by now. They get their time to end as below.
+                wait_for_adapters().await;
+                return Err(stopped.into());
+            }
             _ = interrupt.recv() => break,
             _ = terminate.recv() => break,
             _ = hangup.recv() => break,
         }
     }
     eprintln!("archipeld: stopping");
+    let stopping = async {
+        server.shutdown().await;
+        wait_for_adapters().await;
+    };
     tokio::select! {
-        () = server.shutdown() => Ok(()),
+        () = stopping => Ok(()),
         // Asked twice: whoever asks does not want to wait for what the first is waiting on.
         _ = interrupt.recv() => Err(IMPATIENT.into()),
         _ = terminate.recv() => Err(IMPATIENT.into()),
@@ -665,6 +715,15 @@ async fn run(mut args: Vec<String>, addons: Vec<Box<dyn Addon>>) -> Result<(), F
 }
 
 const IMPATIENT: &str = "stopped at once on a second signal, before the agents had stopped";
+
+/// Gives the adapters the daemon has stopped the time they are allowed to end by themselves.
+/// When this program exits, what is left of them is killed: without the wait that would be
+/// at once, in the middle of whatever a harness does when it is asked to end. The wait ends
+/// as soon as the last adapter has, and a little after their time otherwise.
+async fn wait_for_adapters() {
+    let limit = archipel_agents::GRACE + Duration::from_secs(1);
+    let _ = tokio::time::timeout(limit, archipel_agents::processes_ended()).await;
+}
 
 #[cfg(test)]
 mod tests {
