@@ -58,9 +58,20 @@ async fn archipeld(home: &Path, args: &[&str]) -> String {
 }
 
 async fn call(link: &mut archipel_transport::Link, method: &str, params: Value) -> Value {
-    let request = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
     link.tx.send(request).await.unwrap();
-    link.rx.recv().await.expect("an answer")
+    // The answer to this request, whatever else the daemon says meanwhile.
+    loop {
+        let message = tokio::time::timeout(std::time::Duration::from_secs(10), link.rx.recv())
+            .await
+            .expect("an answer within 10 seconds")
+            .expect("the connection is open");
+        if message.get("method").is_none() && message["id"] == json!(id) {
+            return message;
+        }
+    }
 }
 
 fn home(name: &str) -> PathBuf {
@@ -90,6 +101,11 @@ async fn an_app_pairs_with_a_one_time_code_and_gets_a_token_of_its_own() {
     // The pairing connection can do one thing only.
     let refused = call(&mut pairing, "_archipel/sessions/list", json!({})).await;
     assert_eq!(refused["error"]["code"], json!(-32003));
+    // The name it asks for is shown to the owner later: not any length, not any characters.
+    for name in ["x".repeat(5000), "two\nlines".to_owned()] {
+        let refused = call(&mut pairing, "_archipel/pair", json!({"name": name})).await;
+        assert_eq!(refused["error"]["code"], json!(-32602), "{refused}");
+    }
     let paired = call(&mut pairing, "_archipel/pair", json!({})).await;
     let token = paired["result"]["token"]
         .as_str()

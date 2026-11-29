@@ -139,6 +139,7 @@ version = "0.2.0"
 dependencies = [
  "archipel-addons",
  "archipel-agents",
+ "archipel-client",
  "archipel-core",
  "archipel-server",
  "archipel-transport",
