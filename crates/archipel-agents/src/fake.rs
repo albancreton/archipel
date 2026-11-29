@@ -6,18 +6,28 @@
 //!
 //! Like a real harness, it also knows its session from before: `session/list` reports the
 //! recorded session, and `session/resume` with `replayFrom` sends the recorded updates again.
+//! Those are answered whenever they come, also between two of the agent's messages when the
+//! replay keeps the recorded pace.
 
 use archipel_core::{state::Direction, transcript::Transcript};
 use archipel_transport::Link;
 use serde_json::{Value, json};
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, VecDeque},
+    time::Duration,
+};
 
 /// Replays `transcript` over `link` until the recording ends and the daemon goes away.
 ///
 /// `speed` scales the recorded pauses between the agent's messages: 1.0 is the recorded pace,
 /// 0.0 sends everything at once.
 pub async fn replay(transcript: Transcript, speed: f64, link: Link) {
-    let mut fake = Fake { transcript, link };
+    let mut fake = Fake {
+        transcript,
+        link,
+        early: VecDeque::new(),
+        forks: 0,
+    };
     // Recorded request id -> the id the daemon really used.
     let mut ids: HashMap<String, Value> = HashMap::new();
     let mut last_sent_at: Option<u64> = None;
@@ -41,7 +51,11 @@ pub async fn replay(transcript: Transcript, speed: f64, link: Link) {
                     && let Some(previous) = last_sent_at
                 {
                     let pause = frame.t.saturating_sub(previous) as f64 / speed;
-                    tokio::time::sleep(Duration::from_millis(pause as u64)).await;
+                    let awaited = fake.next_from_client(at);
+                    let pause = Duration::from_millis(pause as u64);
+                    if fake.pause(pause, awaited.as_deref()).await.is_none() {
+                        return;
+                    }
                 }
                 last_sent_at = Some(frame.t);
                 let mut message = frame.m.clone();
@@ -63,6 +77,10 @@ pub async fn replay(transcript: Transcript, speed: f64, link: Link) {
 struct Fake {
     transcript: Transcript,
     link: Link,
+    /// What the daemon sent during a pause and that waits for its place in the recording.
+    early: VecDeque<Value>,
+    /// How many copies of the recorded session were made.
+    forks: usize,
 }
 
 impl Fake {
@@ -72,7 +90,10 @@ impl Fake {
     /// the module text, anything else fails. Returns `None` when the daemon is gone.
     async fn wait_for(&mut self, method: Option<&str>, has_id: bool) -> Option<Value> {
         loop {
-            let message = self.link.rx.recv().await?;
+            let message = match self.early.pop_front() {
+                Some(message) => message,
+                None => self.link.rx.recv().await?,
+            };
             let got_method = message.get("method").and_then(Value::as_str);
             if got_method == method && message.get("id").is_some() == has_id {
                 return Some(message);
@@ -80,31 +101,7 @@ impl Fake {
             let (Some(got), Some(id)) = (got_method, message.get("id")) else {
                 continue;
             };
-            let result = match got {
-                "session/list" => Some(json!({"sessions": self.recorded_session()})),
-                // A copy of the recorded session under a new id.
-                "session/fork" => self.setup().map(|mut setup| {
-                    setup["sessionId"] =
-                        format!("{}-fork", setup["sessionId"].as_str().unwrap_or_default()).into();
-                    setup
-                }),
-                // ACP v1's `session/load` always replays; v2's `session/resume` only when asked.
-                "session/resume" | "session/load" => {
-                    if got == "session/load" || message["params"].get("replayFrom").is_some() {
-                        let asked = message["params"]["sessionId"].clone();
-                        let mut updates = self.recorded_updates(&asked);
-                        if got == "session/load" {
-                            updates.pop(); // v1 has no marker for the end of a replay
-                        }
-                        for update in updates {
-                            self.link.tx.send(update).await.ok()?;
-                        }
-                    }
-                    Some(self.setup().unwrap_or_else(|| json!({})))
-                }
-                _ => None,
-            };
-            let reply = match result {
+            let reply = match self.aside(got, &message).await? {
                 Some(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
                 None => json!({"jsonrpc": "2.0", "id": id, "error": {
                     "code": -32603,
@@ -113,6 +110,76 @@ impl Fake {
             };
             self.link.tx.send(reply).await.ok()?;
         }
+    }
+
+    /// Waits as long as the recording did between two of the agent's messages. A request the
+    /// fake answers at any time is answered now, as a real harness would in the middle of a
+    /// turn. Anything else, and what the recording itself waits for next (`awaited`), is
+    /// kept for its place in the recording. Returns `None` when the daemon is gone.
+    async fn pause(&mut self, pause: Duration, awaited: Option<&str>) -> Option<()> {
+        let over = tokio::time::sleep(pause);
+        tokio::pin!(over);
+        loop {
+            let message = tokio::select! {
+                () = &mut over => return Some(()),
+                message = self.link.rx.recv() => message?,
+            };
+            let method = message.get("method").and_then(Value::as_str);
+            let answer = match (method, message.get("id")) {
+                (Some(got), Some(id)) if Some(got) != awaited => self
+                    .aside(got, &message)
+                    .await?
+                    .map(|result| json!({"jsonrpc": "2.0", "id": id, "result": result})),
+                _ => None,
+            };
+            match answer {
+                Some(answer) => self.link.tx.send(answer).await.ok()?,
+                None => self.early.push_back(message),
+            }
+        }
+    }
+
+    /// The method of the next message the recording has from the client, from frame `at` on.
+    fn next_from_client(&self, at: usize) -> Option<String> {
+        let next = self.transcript.frames[at..]
+            .iter()
+            .find(|frame| frame.dir == Direction::Out)?;
+        Some(next.m.get("method")?.as_str()?.to_owned())
+    }
+
+    /// The result of a request that is answered whenever it comes: listing, copying and
+    /// reopening the recorded session. The inner `None` is for any other request, and for
+    /// one of these that the recording cannot answer; the outer one says the daemon is gone.
+    async fn aside(&mut self, got: &str, message: &Value) -> Option<Option<Value>> {
+        Some(match got {
+            "session/list" => Some(json!({"sessions": self.recorded_session()})),
+            // A copy of the recorded session under a new id, and another id the next time.
+            "session/fork" => self.setup().map(|mut setup| {
+                self.forks += 1;
+                let recorded = setup["sessionId"].as_str().unwrap_or_default();
+                setup["sessionId"] = match self.forks {
+                    1 => format!("{recorded}-fork"),
+                    nth => format!("{recorded}-fork-{nth}"),
+                }
+                .into();
+                setup
+            }),
+            // ACP v1's `session/load` always replays; v2's `session/resume` only when asked.
+            "session/resume" | "session/load" => {
+                if got == "session/load" || message["params"].get("replayFrom").is_some() {
+                    let asked = message["params"]["sessionId"].clone();
+                    let mut updates = self.recorded_updates(&asked);
+                    if got == "session/load" {
+                        updates.pop(); // v1 has no marker for the end of a replay
+                    }
+                    for update in updates {
+                        self.link.tx.send(update).await.ok()?;
+                    }
+                }
+                Some(self.setup().unwrap_or_else(|| json!({})))
+            }
+            _ => None,
+        })
     }
 
     /// The result of the recorded `session/new`.

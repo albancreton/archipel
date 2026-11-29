@@ -15,8 +15,11 @@ serde_json = "1.0.154"
 similar = "3.2.1"
 tokio = { version = "1.54.1", features = ["rt", "process", "io-util", "io-std", "sync", "time", "macros"] }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", features = ["process"] }
+
 [lints]
 workspace = true
 
 [dev-dependencies]
-tokio = { version = "1.54.1", features = ["rt-multi-thread"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "test-util"] }

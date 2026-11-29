@@ -57,6 +57,7 @@ dependencies = [
  "archipel-transport",
  "base64",
  "getrandom",
+ "rustix",
  "serde_json",
  "similar",
  "tokio",

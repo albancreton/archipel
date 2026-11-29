@@ -17,22 +17,31 @@
 //! | modes (`session/set_mode`, `current_mode_update`) | a `mode` config option, unless the adapter has one |
 //! | a request refused with "authentication required" | the same, and `auth/status_update` |
 //! | `session/load`, which always replays | `session/resume`, replaying only when asked |
-//! | a permission request with `toolCall` | the same with the tool call under `subject` |
+//! | a permission request with `toolCall` | the same with the tool call under `subject`, translated like a `tool_call` |
 //! | settings are set one at a time, in a session | also taken with `session/new` and `session/resume`, and set once the session is up |
 //! | no way to ask for the settings without a session | `session/options` answers with those the last new session started with, once there was one |
+//! | `session/fork` answers in the v1 shape | answers like `session/new` |
 //!
 //! The parts of the translation are public, so that a profile for one harness (see
 //! [`crate::pi`]) can add what is particular to it and reuse the rest.
+//!
+//! Nothing the adapter says is dropped for want of room: the translation waits for the
+//! daemon (`Outbox`). It cannot wait for an adapter that stops reading, so it gives that
+//! adapter up, and the daemon sees its link close.
 
 use crate::{Elsewhere, Launcher, Running};
 use archipel_transport::Link;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde_json::{Map, Value, json};
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     io,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
 };
+use tokio::sync::mpsc;
 
 /// Makes ids for messages. The default is random; tests use a counter.
 pub type Ids = Arc<dyn Fn() -> String + Send + Sync>;
@@ -41,8 +50,58 @@ pub type Ids = Arc<dyn Fn() -> String + Send + Sync>;
 #[must_use]
 pub fn random_id() -> String {
     let mut bytes = [0u8; 12];
-    let _ = getrandom::fill(&mut bytes);
+    if getrandom::fill(&mut bytes).is_err() {
+        bytes = unlike_the_last();
+    }
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Stands in for random bytes when the system gives none: the time and a count, so that two
+/// ids still differ.
+fn unlike_the_last() -> [u8; 12] {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos() as u64);
+    let mut bytes = [0u8; 12];
+    bytes[..8].copy_from_slice(&now.to_be_bytes());
+    bytes[8..].copy_from_slice(&COUNT.fetch_add(1, Ordering::Relaxed).to_be_bytes());
+    bytes
+}
+
+/// What a translator has to tell the daemon, in order, until the daemon's queue has room.
+///
+/// Nothing said to the daemon may be lost: an update, an answer or the end of a replay that
+/// goes missing leaves a session stuck with no error anywhere. So a translator writes here,
+/// and its loop hands everything over before it reads on. The daemon never waits on an
+/// adapter, so waiting for it cannot lock the two together.
+#[derive(Default)]
+pub(crate) struct Outbox(VecDeque<Value>);
+
+impl Outbox {
+    pub(crate) fn push(&mut self, message: Value) {
+        self.0.push_back(message);
+    }
+
+    /// Hands everything over, waiting for room. False when the daemon is gone.
+    pub(crate) async fn flush(&mut self, daemon: &mpsc::Sender<Value>) -> bool {
+        while let Some(message) = self.0.pop_front() {
+            if daemon.send(message).await.is_err() {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Puts a message in an adapter's queue. False when the queue is full or the adapter gone.
+///
+/// A translator cannot wait here as it does for the daemon: an adapter that does not read
+/// may itself be waiting for the translator to read. The caller gives the adapter up
+/// instead, which the daemon sees and reports as the agent having stopped.
+#[must_use]
+pub(crate) fn offer(adapter: &mpsc::Sender<Value>, message: Value) -> bool {
+    adapter.try_send(message).is_ok()
 }
 
 pub(crate) fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
@@ -176,26 +235,58 @@ pub fn config_options(options: Option<&Value>) -> Value {
         .collect()
 }
 
-/// A v1 permission request in the v2 shape: the tool call moves under `subject`.
+/// A v1 permission request in the v2 shape, for a session whose directory is not known. See
+/// [`permission_in`].
 #[must_use]
-pub fn permission(mut params: Value) -> Value {
+pub fn permission(params: Value) -> Value {
+    permission_in("", params).0
+}
+
+/// A v1 permission request in the v2 shape: the tool call moves under `subject`, translated
+/// as [`tool_call`] translates one that comes as an update, so that an approval shows the
+/// same diff as the tool call it is about. `cwd` is the session's directory.
+///
+/// Also returns the updates to send before the request: the terminals the tool call names,
+/// which in v2 are items of their own.
+#[must_use]
+pub fn permission_in(cwd: &str, mut params: Value) -> (Value, Vec<Value>) {
+    let mut before = Vec::new();
     if let Some(object) = params.as_object_mut()
-        && let Some(tool_call) = object.remove("toolCall")
+        && let Some(asked) = object.remove("toolCall")
     {
+        let mut subject = asked.clone();
+        let translated = match asked.is_object() {
+            true => tool_call(cwd, &asked, None),
+            false => Vec::new(),
+        };
+        for update in translated {
+            if update["sessionUpdate"] == "tool_call_update" {
+                subject = update;
+            } else {
+                before.push(update);
+            }
+        }
+        // The subject is a tool call, not an update about one. (Taken out this way, the
+        // other keys stay in the order the adapter wrote them.)
+        if let Value::Object(fields) = subject {
+            let kept = fields.into_iter().filter(|(key, _)| key != "sessionUpdate");
+            subject = Value::Object(kept.collect());
+        }
         object.insert(
             "title".to_owned(),
-            tool_call.get("title").cloned().unwrap_or(Value::Null),
+            subject.get("title").cloned().unwrap_or(Value::Null),
         );
         object.insert(
             "subject".to_owned(),
-            json!({"type": "tool_call", "toolCall": tool_call}),
+            json!({"type": "tool_call", "toolCall": subject}),
         );
     }
-    params
+    (params, before)
 }
 
 /// A v1 `tool_call` or `tool_call_update` as v2 updates. `name` is the tool's name, when the
-/// caller knows it: v1 has no field for it.
+/// caller knows it: v1 has no field for it. Nothing in this crate knows it any more (naming
+/// Pi's tools became an addon); the parameter stays for profiles written outside it.
 #[must_use]
 pub fn tool_call(cwd: &str, update: &Value, name: Option<String>) -> Vec<Value> {
     let mut updates = Vec::new();
@@ -267,9 +358,15 @@ pub fn diff(block: &Value, cwd: &str) -> Value {
     };
     let old = block.get("oldText").and_then(Value::as_str);
     let new = text(block, "/newText").unwrap_or_default();
+    // The header is the one Claude's adapter writes: the path as it is on both sides, and a
+    // new file said the way git says it.
+    let (from, new_file) = match old {
+        Some(_) => (path.as_str(), ""),
+        None => ("/dev/null", "new file mode 100644\n"),
+    };
     let patch = similar::TextDiff::from_lines(old.unwrap_or_default(), new)
         .unified_diff()
-        .header(&path, &path)
+        .header(from, &path)
         .to_string();
     json!({
         "type": "diff",
@@ -278,7 +375,10 @@ pub fn diff(block: &Value, cwd: &str) -> Value {
             "path": path,
             "fileType": "text",
         }],
-        "patch": {"format": "git_patch", "text": format!("diff --git {path} {path}\n{patch}")},
+        "patch": {
+            "format": "git_patch",
+            "text": format!("diff --git {path} {path}\n{new_file}{patch}"),
+        },
     })
 }
 
@@ -548,7 +648,8 @@ async fn run(mut daemon: Link, mut adapter: Link, known_v1: bool, ids: Ids) {
     }
     // Whatever either side says before the adapter has answered waits for the answer.
     let (mut early_daemon, mut early_adapter) = (Vec::new(), Vec::new());
-    let welcome = loop {
+    let mut refused_in_v2 = None;
+    let mut welcome = loop {
         tokio::select! {
             message = adapter.rx.recv() => {
                 let Some(message) = message else { return };
@@ -558,6 +659,7 @@ async fn run(mut daemon: Link, mut adapter: Link, known_v1: bool, ids: Ids) {
                     // It would not be greeted in v2. An adapter that only knows v1 may
                     // refuse the version or the shape of the request, so ask once more.
                     greeted_in_v1 = true;
+                    refused_in_v2 = text(&message, "/error/message").map(str::to_owned);
                     let again = json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": hello()});
                     if adapter.tx.send(again).await.is_err() {
                         return;
@@ -572,6 +674,15 @@ async fn run(mut daemon: Link, mut adapter: Link, known_v1: bool, ids: Ids) {
             }
         }
     };
+    // Refused both ways. A v2 adapter had a reason of its own the first time, and what it
+    // says to a v1 greeting may only be that it does not know v1. So both are told.
+    if let Some(first) = refused_in_v2
+        && let Some(second) = text(&welcome, "/error/message").map(str::to_owned)
+        && first != second
+    {
+        welcome["error"]["message"] =
+            format!("{second} (greeted in ACP v2 before that, it said: {first})").into();
+    }
     let version = welcome
         .pointer("/result/protocolVersion")
         .and_then(Value::as_u64);
@@ -593,11 +704,14 @@ async fn run(mut daemon: Link, mut adapter: Link, known_v1: bool, ids: Ids) {
         return pass(daemon, adapter).await;
     }
     let mut translator = Translator {
-        daemon: daemon.tx,
+        out: Outbox::default(),
         adapter: adapter.tx,
+        stuck: false,
         welcome: welcome.get("result").cloned().unwrap_or(Value::Null),
         ids,
         sessions: HashMap::new(),
+        up: HashSet::new(),
+        held: HashMap::new(),
         calls: HashMap::new(),
         asks: HashMap::new(),
         next: 0,
@@ -612,6 +726,15 @@ async fn run(mut daemon: Link, mut adapter: Link, known_v1: bool, ids: Ids) {
         translator.daemon_message(message);
     }
     loop {
+        // Everything said so far reaches the daemon before anything more is read.
+        if !translator.out.flush(&daemon.tx).await {
+            return;
+        }
+        if translator.stuck {
+            // Dropping the daemon's link is how the daemon learns of it.
+            eprintln!("archipel: an adapter takes nothing more of what it is sent; given up");
+            return;
+        }
         tokio::select! {
             message = daemon.rx.recv() => match message {
                 Some(message) => translator.daemon_message(message),
@@ -679,6 +802,18 @@ enum Call {
         setup: Setup,
         mode: Option<Value>,
     },
+    /// `session/fork`: the answer names a new session, which is up from then on.
+    Fork {
+        id: Value,
+        cwd: String,
+    },
+    /// `session/close` or `session/delete`: once it worked, the session is not up any more.
+    Gone {
+        id: Value,
+        session: String,
+        /// `session/delete`: the daemon forgets the session, so nothing more is said of it.
+        deleted: bool,
+    },
     /// The answer goes back to the daemon unchanged.
     Relay {
         id: Value,
@@ -707,12 +842,22 @@ fn sent_settings(params: &Value) -> VecDeque<Value> {
 
 /// One v1 adapter with all its sessions.
 struct Translator {
-    daemon: tokio::sync::mpsc::Sender<Value>,
-    adapter: tokio::sync::mpsc::Sender<Value>,
+    /// What the daemon is told next.
+    out: Outbox,
+    adapter: mpsc::Sender<Value>,
+    /// The adapter did not take a message: it is given up.
+    stuck: bool,
     /// The adapter's `initialize` result.
     welcome: Value,
     ids: Ids,
+    /// What is kept about each session the adapter was heard or asked about.
     sessions: HashMap<String, Session>,
+    /// The sessions the adapter has open: made, forked or reopened here, and not closed
+    /// since. A `session/resume` for one of these has nothing to do.
+    up: HashSet<String>,
+    /// `session/resume` requests for a session that is being reopened already. Each is
+    /// looked at again when that is done, well or not.
+    held: HashMap<String, Vec<Value>>,
     calls: HashMap<u64, Call>,
     /// Requests passed from the adapter to the daemon: our id, and the adapter's.
     asks: HashMap<String, Value>,
@@ -725,13 +870,21 @@ struct Translator {
 }
 
 impl Translator {
-    fn send(&self, message: Value) {
-        let _ = self.daemon.try_send(message);
+    /// Tells the daemon.
+    fn send(&mut self, message: Value) {
+        self.out.push(message);
     }
 
-    fn emit(&self, session: &str, updates: Vec<Value>) {
+    fn emit(&mut self, session: &str, updates: Vec<Value>) {
         for one in updates {
             self.send(update(session, one));
+        }
+    }
+
+    /// Tells the adapter.
+    fn tell(&mut self, message: Value) {
+        if !offer(&self.adapter, message) {
+            self.stuck = true;
         }
     }
 
@@ -742,9 +895,7 @@ impl Translator {
     fn call(&mut self, call: Call, method: &str, params: Value) {
         self.next += 1;
         self.calls.insert(self.next, call);
-        let _ = self.adapter.try_send(
-            json!({"jsonrpc": "2.0", "id": self.next, "method": method, "params": params}),
-        );
+        self.tell(json!({"jsonrpc": "2.0", "id": self.next, "method": method, "params": params}));
     }
 
     fn can(&self, pointer: &str) -> bool {
@@ -756,9 +907,9 @@ impl Translator {
     /// The v1 request that sets one config option, and the mode asked for when the request is
     /// `session/set_mode`. `entry` has `configId` and `value`, as `session/set_config_option`
     /// and the entries of a setup request both do.
-    fn setter(&mut self, session: &str, entry: &Value) -> (&'static str, Value, Option<Value>) {
-        let known = self.sessions.entry(session.to_owned()).or_default();
-        if entry["configId"] == "mode" && known.sets_mode() {
+    fn setter(&self, session: &str, entry: &Value) -> (&'static str, Value, Option<Value>) {
+        let sets_mode = self.sessions.get(session).is_some_and(Session::sets_mode);
+        if entry["configId"] == "mode" && sets_mode {
             let mode = entry["value"].clone();
             let params = json!({"sessionId": session, "modeId": mode});
             return ("session/set_mode", params, Some(mode));
@@ -779,14 +930,14 @@ impl Translator {
     /// setting (the model) may decide what another can be.
     fn settle(&mut self, mut setup: Setup) {
         while let Some(entry) = setup.settings.pop_front() {
-            let known = self.sessions.entry(setup.session.clone()).or_default();
-            if known.wants(&entry) {
+            let known = self.sessions.get(&setup.session);
+            if known.is_some_and(|known| known.wants(&entry)) {
                 let (method, params, mode) = self.setter(&setup.session, &entry);
                 return self.call(Call::Apply { setup, mode }, method, params);
             }
         }
-        let known = self.sessions.entry(setup.session.clone()).or_default();
-        let options = known.config_options();
+        let known = self.sessions.get(&setup.session);
+        let options = known.map_or_else(|| json!([]), Session::config_options);
         if setup.new {
             return self.send(result(
                 &setup.id,
@@ -801,6 +952,7 @@ impl Translator {
         updates.push(json!({"sessionUpdate": "state_update", "state": "idle", "background": []}));
         self.emit(&setup.session, updates);
         self.send(result(&setup.id, json!({ "configOptions": options })));
+        self.reopened(&setup.session);
     }
 
     /// Whether settings sent with the session's setup are being set. What the adapter says
@@ -809,6 +961,24 @@ impl Translator {
         self.calls
             .values()
             .any(|call| matches!(call, Call::Apply { setup, .. } if setup.session == session))
+    }
+
+    /// Whether a `session/resume` for the session is under way: the adapter has not answered
+    /// it, or the settings sent with it are being set.
+    fn reopening(&self, session: &str) -> bool {
+        self.calls.values().any(|call| match call {
+            Call::Load { session: other, .. } => other == session,
+            Call::Apply { setup, .. } => !setup.new && setup.session == session,
+            _ => false,
+        })
+    }
+
+    /// A `session/resume` is over, well or not. Those that waited for it are looked at now:
+    /// the session is up and they have nothing to do, or it is not and they try themselves.
+    fn reopened(&mut self, session: &str) {
+        for message in self.held.remove(session).unwrap_or_default() {
+            self.daemon_message(message);
+        }
     }
 
     /// The session whose `session/load` replay is not to be passed on, if `session` is one.
@@ -824,7 +994,10 @@ impl Translator {
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         let session = text(&params, "/sessionId").map(str::to_owned);
         match (method.as_deref(), id) {
-            (Some("initialize"), Some(id)) => self.send(result(&id, self.welcome())),
+            (Some("initialize"), Some(id)) => {
+                let welcome = self.welcome();
+                self.send(result(&id, welcome));
+            }
             (Some("session/new"), Some(id)) => {
                 let cwd = text(&params, "/cwd").unwrap_or_default().to_owned();
                 let mut params = params;
@@ -841,10 +1014,28 @@ impl Translator {
                 let Some(session) = session else {
                     return self.send(failure(&id, "expected a sessionId"));
                 };
+                if self.reopening(&session) {
+                    // One at a time: whether this one has anything to do is known then.
+                    self.held.entry(session).or_default().push(message);
+                    return;
+                }
                 let replayed = params.get("replayFrom").is_some();
+                if !replayed && self.up.contains(&session) {
+                    // It is already up, with the settings it was given since.
+                    return self.send(result(&id, json!({})));
+                }
+                let method =
+                    if !replayed && self.can("/agentCapabilities/sessionCapabilities/resume") {
+                        "session/resume"
+                    } else if self.can("/agentCapabilities/loadSession") {
+                        "session/load"
+                    } else {
+                        return self.send(failure(&id, "the adapter cannot reopen a session"));
+                    };
                 let settings = sent_settings(&params);
                 let cwd = text(&params, "/cwd").unwrap_or_default().to_owned();
-                let known = self.sessions.contains_key(&session);
+                // Kept from now on: what the adapter replays is translated as this session's.
+                // It counts as up only once the adapter has said so (see `Call::Load`).
                 self.sessions
                     .entry(session.clone())
                     .or_insert_with(|| Session::new(cwd.clone()));
@@ -852,28 +1043,13 @@ impl Translator {
                 if let Some(servers) = params.get("mcpServers") {
                     asked["mcpServers"] = servers.clone();
                 }
-                if !replayed && known {
-                    // It is already up, with the settings it was given since.
-                    self.send(result(&id, json!({})));
-                } else if !replayed && self.can("/agentCapabilities/sessionCapabilities/resume") {
-                    let call = Call::Load {
-                        id,
-                        session,
-                        replayed,
-                        settings,
-                    };
-                    self.call(call, "session/resume", asked);
-                } else if self.can("/agentCapabilities/loadSession") {
-                    let call = Call::Load {
-                        id,
-                        session,
-                        replayed,
-                        settings,
-                    };
-                    self.call(call, "session/load", asked);
-                } else {
-                    self.send(failure(&id, "the adapter cannot reopen a session"));
-                }
+                let call = Call::Load {
+                    id,
+                    session,
+                    replayed,
+                    settings,
+                };
+                self.call(call, method, asked);
             }
             (Some("session/prompt"), Some(id)) => {
                 let Some(session) = session else {
@@ -921,16 +1097,30 @@ impl Translator {
             {
                 self.send(result(&id, json!({"sessions": []})));
             }
+            (Some("session/fork"), Some(id)) => {
+                let cwd = text(&params, "/cwd").unwrap_or_default().to_owned();
+                self.call(Call::Fork { id, cwd }, "session/fork", params);
+            }
+            (Some(method @ ("session/close" | "session/delete")), Some(id)) => {
+                let deleted = method == "session/delete";
+                let call = match session {
+                    Some(session) => Call::Gone {
+                        id,
+                        session,
+                        deleted,
+                    },
+                    None => Call::Relay { id },
+                };
+                self.call(call, method, params);
+            }
             // Not a method the translation knows: pass it on and let the adapter decide.
             (Some(method), Some(id)) => self.call(Call::Relay { id }, method, params),
             // A notification, such as `session/cancel`: the same in v1.
-            (Some(_), None) => {
-                let _ = self.adapter.try_send(message);
-            }
+            (Some(_), None) => self.tell(message),
             // The daemon answers a request that the adapter made.
             (None, Some(id)) => {
                 if let Some(theirs) = id.as_str().and_then(|id| self.asks.remove(id)) {
-                    let _ = self.adapter.try_send(relay(&theirs, &message));
+                    self.tell(relay(&theirs, &message));
                 }
             }
             (None, None) => {}
@@ -951,14 +1141,19 @@ impl Translator {
                 else {
                     return;
                 };
-                if self.hidden_replay(session) {
-                    return; // the replay of a reload nobody asked to see
+                let about_settings = matches!(
+                    text(update, "/sessionUpdate"),
+                    Some("config_option_update" | "current_mode_update")
+                );
+                // The replay of a reload nobody asked to see is not passed on, and neither
+                // is what the adapter says of the settings while they are being set. Both
+                // times the settings are still taken in: the answer will carry them.
+                let hidden = self.hidden_replay(session);
+                if hidden && !about_settings {
+                    return;
                 }
-                let quiet = self.settling(session)
-                    && matches!(
-                        text(update, "/sessionUpdate"),
-                        Some("config_option_update" | "current_mode_update")
-                    );
+                let quiet = hidden || (about_settings && self.settling(session));
+                // The adapter may speak about a session before it has answered `session/new`.
                 let entry = self.sessions.entry(session.to_owned()).or_default();
                 let updates = entry.translate(update, &self.ids);
                 if !quiet {
@@ -970,7 +1165,13 @@ impl Translator {
                 let ask = format!("v1-ask-{}", self.next);
                 self.asks.insert(ask.clone(), id.clone());
                 let params = match method {
-                    "session/request_permission" => permission(params),
+                    "session/request_permission" => {
+                        let session = text(&params, "/sessionId").unwrap_or_default().to_owned();
+                        let cwd = self.sessions.get(&session).map(|known| known.cwd.clone());
+                        let (params, before) = permission_in(&cwd.unwrap_or_default(), params);
+                        self.emit(&session, before);
+                        params
+                    }
                     _ => params,
                 };
                 self.send(json!({"jsonrpc": "2.0", "id": ask, "method": method, "params": params}));
@@ -1003,6 +1204,7 @@ impl Translator {
                 let entry = self.sessions.entry(session.to_owned()).or_default();
                 entry.cwd = cwd;
                 self.defaults = Some(entry.settings(answer.unwrap_or(&Value::Null)));
+                self.up.insert(session.to_owned());
                 self.settle(Setup {
                     id,
                     session: session.to_owned(),
@@ -1012,16 +1214,22 @@ impl Translator {
                 });
             }
             Call::Prompt { session } => {
-                let updates = match self.sessions.get_mut(&session) {
-                    Some(entry) => entry.turn_ended(response),
-                    None => return,
+                let Some(entry) = self.sessions.get_mut(&session) else {
+                    return;
                 };
+                let updates = entry.turn_ended(response);
+                // A prompt for a session that was never up leaves nothing behind.
+                if entry.outstanding == 0 && !self.up.contains(&session) {
+                    self.sessions.remove(&session);
+                }
                 self.emit(&session, updates);
             }
             Call::Config { id, session } => match answer {
                 Some(answer) => {
-                    let entry = self.sessions.entry(session).or_default();
-                    let options = entry.settings(answer);
+                    let options = match self.sessions.get_mut(&session) {
+                        Some(entry) => entry.settings(answer),
+                        None => config_options(answer.get("configOptions")),
+                    };
                     self.send(result(&id, json!({ "configOptions": options })));
                 }
                 None => self.send(relay(&id, response)),
@@ -1030,9 +1238,13 @@ impl Translator {
                 if answer.is_none() {
                     return self.send(relay(&id, response));
                 }
-                let entry = self.sessions.entry(session).or_default();
-                entry.mode_set(&mode);
-                let options = entry.config_options();
+                let options = match self.sessions.get_mut(&session) {
+                    Some(entry) => {
+                        entry.mode_set(&mode);
+                        entry.config_options()
+                    }
+                    None => json!([]),
+                };
                 self.send(result(&id, json!({ "configOptions": options })));
             }
             Call::Load {
@@ -1042,11 +1254,17 @@ impl Translator {
                 settings,
             } => {
                 let Some(answer) = answer else {
-                    return self.send(relay(&id, response));
+                    // It is not open, whatever was kept to translate its replay.
+                    if !self.up.contains(&session) {
+                        self.sessions.remove(&session);
+                    }
+                    self.send(relay(&id, response));
+                    return self.reopened(&session);
                 };
                 let entry = self.sessions.entry(session.clone()).or_default();
                 entry.break_stream();
                 entry.settings(answer);
+                self.up.insert(session.clone());
                 self.settle(Setup {
                     id,
                     session,
@@ -1057,8 +1275,9 @@ impl Translator {
             }
             Call::Apply { setup, mode } => {
                 // A setting the adapter will not take is skipped, as ACP asks.
-                if let Some(answer) = answer {
-                    let entry = self.sessions.entry(setup.session.clone()).or_default();
+                if let Some(answer) = answer
+                    && let Some(entry) = self.sessions.get_mut(&setup.session)
+                {
                     match mode {
                         Some(mode) => entry.mode_set(&mode),
                         None => {
@@ -1068,7 +1287,57 @@ impl Translator {
                 }
                 self.settle(setup);
             }
+            Call::Fork { id, cwd } => {
+                let Some(answer) = answer else {
+                    return self.send(relay(&id, response));
+                };
+                let Some(session) = text(answer, "/sessionId").map(str::to_owned) else {
+                    return self.send(relay(&id, response));
+                };
+                // The copy is a session like one made with `session/new`, and its answer
+                // is said the same way: the settings in the v2 shape, modes among them.
+                let entry = self.sessions.entry(session.clone()).or_default();
+                entry.cwd = cwd;
+                let options = entry.settings(answer);
+                self.up.insert(session);
+                let mut answer = answer.clone();
+                answer["configOptions"] = options;
+                if let Some(answer) = answer.as_object_mut() {
+                    answer.remove("modes");
+                }
+                self.send(result(&id, answer));
+            }
+            Call::Gone {
+                id,
+                session,
+                deleted,
+            } => {
+                if answer.is_some() {
+                    self.up.remove(&session);
+                    // A turn that was running will not be heard of again.
+                    if let Some(mut entry) = self.sessions.remove(&session)
+                        && !deleted
+                    {
+                        let updates = entry.interrupted("the session was closed");
+                        self.emit(&session, updates);
+                    }
+                }
+                self.send(relay(&id, response));
+            }
             Call::Relay { id } => self.send(relay(&id, response)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_differ_even_when_the_system_gives_no_random_bytes() {
+        let ids: HashSet<[u8; 12]> = (0..1000).map(|_| unlike_the_last()).collect();
+        assert_eq!(ids.len(), 1000);
+        assert_ne!(random_id(), random_id());
+        assert_eq!(random_id().len(), 24);
     }
 }
