@@ -1,0 +1,10 @@
+# antigravity-v2/failing_command
+# prompt: Run this exact shell command: ls /definitely-not-a-real-path-xyz  Then reply with one short sentence saying what happened.
+
+[user] Run this exact shell command: ls /definitely-not-a-real-path-xyz  Then reply with one short sentence saying what happened.
+[thought] Executing target directory query on non-existent path to capture standard error output. Initial hypothesis assumes command termination with a non-zero exit code due to missing path resolution.⏎⏎
+[tool execute completed] ls /definitely-not-a-real-path-xyz
+    = Created At: 2026-11-28T09:05:52-08:00⏎Completed At: 2026-11-28T09:05:53-08:00⏎Command exited with code 1.⏎⏎There were sandbox errors that may or may not be related to the failure. If you think the fai… (+224 chars)
+[assistant] The command failed with exit code 1 because `/definitely-not-a-real-path-xyz` does not exist (`ls: /definitely-not-a-real-path-xyz: No such file or directory`).
+-- state: idle end_turn background=0
+-- title: Executing Nonexistent Path Shell Command

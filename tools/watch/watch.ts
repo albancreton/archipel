@@ -25,7 +25,8 @@ import { changelogBetween, differences, matches, newer, noSchemaChanges, schemaC
 
 interface Source {
   id: string;
-  registry: "npm" | "crates";
+  /** `installed`: in no registry. `package` is then a program on this machine, asked with `--version`. */
+  registry: "npm" | "crates" | "installed";
   package: string;
   /** The version the library is built and tested with. */
   current: string;
@@ -38,6 +39,10 @@ interface Source {
   schema?: string;
   /** The agent in conformance/config.json that runs this adapter: its `initialize` answer is compared. */
   probe?: string;
+  /** For `installed`: the arguments that start the program as an ACP adapter. */
+  args?: string[];
+  /** For `installed`: a recording made with `current`, whose `initialize` answer the installed one is compared with. */
+  recording?: string;
 }
 interface Config {
   agent: { command: string; args: string[] };
@@ -176,7 +181,47 @@ interface Finding {
   headlines: string[];
 }
 
+/**
+ * A program that its own installer puts on the machine and keeps up to date. There is nothing
+ * to download and compare: what can be said is that the version here is no longer the one the
+ * recordings were made with, and what it now says about itself.
+ */
+async function lookInstalled(source: Source): Promise<Finding | null> {
+  const asked = spawnSync(source.package, ["--version"], { encoding: "utf8" });
+  if (asked.error || asked.status !== 0) {
+    say(`absent    ${source.id}  \`${source.package}\` is not installed here`);
+    return null;
+  }
+  const installed = asked.stdout.trim().split(/\s+/).at(-1)!;
+  if (!newer(source.current, installed)) {
+    say(`same      ${source.id}  ${source.current}`);
+    return null;
+  }
+  const news = flag("again") !== undefined || seen[source.id] !== installed;
+  say(`${news ? "NEW  " : "known"}     ${source.id}  ${source.current} -> ${installed}`);
+  const finding: Finding = { source, latest: installed, notes: [`\`${source.package}\` on this machine is ${installed}. It is in no registry, so there are no files to compare.`], written: [], news, headlines: [] };
+  if (source.recording && source.args) {
+    try {
+      const frames = readFileSync(path.join(root, source.recording), "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as { m?: { result?: { protocolVersion?: number } & Json } });
+      const was = frames.find((frame) => frame.m?.result?.protocolVersion !== undefined)!.m!.result as Json;
+      const is = await welcome({ daemon: { id: source.id, command: source.package, args: source.args } });
+      const changed = differences(was, is);
+      const file = path.join(out, `${source.id}.initialize.json`);
+      writeFileSync(file, `${JSON.stringify({ [source.current]: was, [installed]: is }, null, 2)}\n`);
+      finding.written.push(relative(file));
+      finding.notes.push("", changed.length
+        ? `What it says about itself at \`initialize\` changed from \`${source.recording}\`:\n\n${changed.map((line) => `- \`${line}\``).join("\n")}`
+        : `What it says about itself at \`initialize\` is what \`${source.recording}\` has.`);
+      finding.headlines.push(`initialize: ${changed.filter((line) => !line.startsWith("agentInfo.version")).join("; ") || "the same"}`);
+    } catch (error) {
+      finding.notes.push("", `It could not be asked: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  return finding;
+}
+
 async function look(source: Source): Promise<Finding | null> {
+  if (source.registry === "installed") return lookInstalled(source);
   const newest = await latest(source);
   if (!newer(source.current, newest)) {
     say(`same      ${source.id}  ${source.current}`);

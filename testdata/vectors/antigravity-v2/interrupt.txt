@@ -1,0 +1,9 @@
+# antigravity-v2/interrupt
+# prompt: Run this exact local command and wait for it: node -e "setTimeout(() => console.log('late'), 30000)"  Do not answer until it completes.
+
+[user] Run this exact local command and wait for it: node -e "setTimeout(() => console.log('late'), 30000)"  Do not answer until it completes.
+[thought] Command execution requires waiting for a delayed process. Setting the execution timeout threshold to maximum allows capturing the output within the synchronous window before backgrounding triggers.⏎⏎M… (+749 chars)
+[tool execute failed] node -e "setTimeout(() => console.log('late'), 30000)"
+    = 
+-- state: idle cancelled background=0
+-- title: Run Local Node Command

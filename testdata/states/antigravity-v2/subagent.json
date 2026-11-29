@@ -1,0 +1,248 @@
+{
+  "sessions": {
+    "13d2d502-140d-4718-b535-187f96364a9c": {
+      "collections": {
+        "userMessage": {
+          "m1": {
+            "messageId": "m1",
+            "content": [
+              {
+                "type": "text",
+                "text": "Spawn one subagent whose only task is to read package.json and reply with its name field. Wait for its result, then reply with exactly what it said."
+              }
+            ]
+          }
+        },
+        "agentThought": {
+          "m2": {
+            "messageId": "m2",
+            "content": [
+              {
+                "type": "text",
+                "text": "Request requires delegating a targeted file-read operation to a subagent. Spawning a dedicated instance using inherited parameters to extract the required field from the configuration file.\n\nTask scope spans fewer than three distinct steps, precluding formal task breakdown registration. Subagent selection favors the read-only research profile for accessing the configuration file efficiently without modifying system state.\n\n"
+              }
+            ]
+          },
+          "m4": {
+            "messageId": "m4",
+            "content": [
+              {
+                "type": "text",
+                "text": "Subagent successfully extracted the project name as expected. Formulating final response to output the exact retrieved string.\n\nConflicting directives require balancing verbatim replication of the subagent output with mandatory formatting rules for file references. Preserving the exact string ensures strict compliance with user instructions while integrating the required link structure.\n\n"
+              }
+            ]
+          }
+        },
+        "toolCall": {
+          "call_14773728551342870290": {
+            "toolCallId": "call_14773728551342870290",
+            "name": "invoke_subagent",
+            "args": {
+              "Prompt": "Read package.json in the current directory or repository root, extract its \"name\" field, and reply with the name.",
+              "Role": "Package Inspector",
+              "TypeName": "research"
+            },
+            "status": "completed",
+            "kind": "other",
+            "title": "Run invoke_subagent",
+            "rawInput": {
+              "Prompt": "Read package.json in the current directory or repository root, extract its \"name\" field, and reply with the name.",
+              "Role": "Package Inspector",
+              "TypeName": "research"
+            }
+          }
+        },
+        "agentMessage": {
+          "m3": {
+            "messageId": "m3",
+            "content": [
+              {
+                "type": "text",
+                "text": "I have spawned the subagent to inspect `package.json`. Waiting for its response."
+              }
+            ]
+          },
+          "m5": {
+            "messageId": "m5",
+            "content": [
+              {
+                "type": "text",
+                "text": "\n\nThe \"name\" field in package.json (found in the current directory at `/Users/dev/work/probe/package.json`) is \"acp-probe\"."
+              }
+            ]
+          }
+        }
+      },
+      "values": {
+        "configOptions": [
+          {
+            "options": [
+              {
+                "value": "gemini-4-hydrogen",
+                "name": "Gemini 4 Hydrogen"
+              },
+              {
+                "value": "gemini-3.8-flash",
+                "name": "Gemini 3.8 Flash"
+              },
+              {
+                "value": "claude-sonnet-4-6",
+                "name": "Claude Sonnet 4.6 (Thinking)"
+              },
+              {
+                "value": "claude-opus-4-6-thinking",
+                "name": "Claude Opus 4.6 (Thinking)"
+              },
+              {
+                "value": "gpt-oss-120b-medium",
+                "name": "GPT-OSS 120B (Medium)"
+              }
+            ],
+            "name": "Model",
+            "category": "model",
+            "type": "select",
+            "currentValue": "gemini-3.8-flash",
+            "configId": "model"
+          },
+          {
+            "options": [
+              {
+                "value": "low",
+                "name": "Low"
+              },
+              {
+                "value": "medium",
+                "name": "Medium"
+              },
+              {
+                "value": "high",
+                "name": "High"
+              }
+            ],
+            "name": "Thinking Level",
+            "category": "thought_level",
+            "type": "select",
+            "currentValue": "high",
+            "configId": "thought_level"
+          },
+          {
+            "options": [
+              {
+                "value": "default",
+                "name": "Default",
+                "description": "Ask before edits and commands, per your permission settings."
+              },
+              {
+                "value": "accept-edits",
+                "name": "Accept edits",
+                "description": "Approve file edits in the workspace without asking."
+              },
+              {
+                "value": "auto",
+                "name": "Auto",
+                "description": "Approve edits and safe commands; ask before irreversible actions."
+              },
+              {
+                "value": "plan",
+                "name": "Plan",
+                "description": "Plan carefully before executing a task."
+              }
+            ],
+            "name": "Mode",
+            "category": "mode",
+            "type": "select",
+            "currentValue": "auto",
+            "configId": "mode"
+          }
+        ],
+        "state": {
+          "state": "idle",
+          "background": [],
+          "stopReason": "end_turn"
+        },
+        "availableCommands": [
+          {
+            "name": "goal",
+            "description": "Run until the specified goal is completely finished."
+          },
+          {
+            "name": "compact",
+            "description": "Compact the conversation now (summarize history to free up the context window)."
+          },
+          {
+            "name": "schedule",
+            "description": "Run an instruction on a recurring schedule or as a one-time timer."
+          },
+          {
+            "name": "browser",
+            "description": "Invoke a browser agent for web tasks."
+          },
+          {
+            "name": "plan",
+            "description": "Plan carefully before executing a task."
+          },
+          {
+            "name": "grill-me",
+            "description": "Interview me to align on a plan."
+          },
+          {
+            "name": "learn",
+            "description": "Reflect on recent successes or corrections to capture reusable skills or rules."
+          },
+          {
+            "name": "agy-customizations",
+            "description": "Comprehensive guide and reference for the Antigravity Customization System. Use to explain how customizations work, their loading priority, discovery mechanisms, and to guide the creation of skills, rules, plugins, hooks, and MCP servers."
+          },
+          {
+            "name": "antigravity-guide",
+            "description": "Provides a comprehensive guide, quick reference, and sitemap for Google Antigravity (AGY), including the Antigravity CLI (agy), Antigravity 2.0, Antigravity IDE, Python SDK, slash commands, keybindings, and customizations (skills, rules, MCP, sidecars). Activate this skill when the user asks questions about how to use, configure, or customize Antigravity, AGY, the agy CLI, the Antigravity IDE, or Antigravity 2.0."
+          },
+          {
+            "name": "run-workflow",
+            "description": "How to write and run a dynamic workflow script with the `run_workflow` tool: a Python script that orchestrates many agents with `agent`, `parallel`, `pipeline`, and `phase`. Use when a task splits into many independent or staged pieces of agent work (fan out over files, modules, bugs, or review angles, then aggregate), or when the user asks for a workflow. Don't use for a single delegated task (use a subagent) or for legacy workflow files (see migrate-workflows)."
+          },
+          {
+            "name": "swarm",
+            "description": "(Preview & Quota Heavy) Run a swarm: several agents working in parallel on one task, each in its own conversation, collaborating through a shared message board. Use when the work splits into pieces that can be done at the same time, or when a second pair of eyes should check the first pair's work."
+          }
+        ],
+        "usage": {
+          "used": 15752,
+          "size": 1048576
+        },
+        "sessionInfo": {
+          "title": "Subagent Package Json Reader"
+        }
+      },
+      "timeline": [
+        {
+          "target": "userMessage",
+          "id": "m1"
+        },
+        {
+          "target": "agentThought",
+          "id": "m2"
+        },
+        {
+          "target": "toolCall",
+          "id": "call_14773728551342870290"
+        },
+        {
+          "target": "agentMessage",
+          "id": "m3"
+        },
+        {
+          "target": "agentThought",
+          "id": "m4"
+        },
+        {
+          "target": "agentMessage",
+          "id": "m5"
+        }
+      ],
+      "requests": {},
+      "events": [],
+      "unknown": []
+    }
+  }
+}

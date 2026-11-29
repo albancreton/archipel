@@ -1,0 +1,326 @@
+{
+  "settings.listed": {
+    "settings": [
+      {
+        "id": "model",
+        "category": "model",
+        "type": "select"
+      },
+      {
+        "id": "thought_level",
+        "category": "thought_level",
+        "type": "select"
+      },
+      {
+        "id": "mode",
+        "category": "mode",
+        "type": "select"
+      }
+    ],
+    "effortValues": [
+      "low",
+      "medium",
+      "high"
+    ],
+    "modeValues": [
+      "default",
+      "accept-edits",
+      "auto",
+      "plan"
+    ]
+  },
+  "settings.switch": {
+    "effortChangeShows": true,
+    "modeChangeShows": true,
+    "modelShownInPlanMode": "the selected one",
+    "effortValuesByModel": {
+      "gemini-3.8-flash": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "gpt-oss-120b-medium": null
+    }
+  },
+  "settings.rejects_unknown": {
+    "unknownEffort": "error -32602",
+    "modeDontAsk": "error -32602",
+    "modeAfterwards": "unchanged",
+    "unknownSetting": "error -32602",
+    "unknownEffortUnaided": "error -32602"
+  },
+  "reopen.keeps_settings": {
+    "untouched": {
+      "chosen": {},
+      "shownBefore": {
+        "model": "gemini-3.8-flash",
+        "thought_level": "high",
+        "mode": "default"
+      },
+      "shownAfterRestart": {
+        "model": "gemini-3.8-flash",
+        "thought_level": "high",
+        "mode": "default"
+      },
+      "shownAfterWake": {
+        "model": "gemini-3.8-flash",
+        "thought_level": "high",
+        "mode": "default"
+      },
+      "kept": {},
+      "modelUsedBefore": null,
+      "modelUsedAfter": null
+    },
+    "model": {
+      "chosen": {
+        "model": "gpt-oss-120b-medium"
+      },
+      "shownBefore": {
+        "model": "gpt-oss-120b-medium",
+        "thought_level": null,
+        "mode": "default"
+      },
+      "shownAfterRestart": {
+        "model": "gpt-oss-120b-medium",
+        "thought_level": null,
+        "mode": "default"
+      },
+      "shownAfterWake": {
+        "model": "gpt-oss-120b-medium",
+        "thought_level": null,
+        "mode": "default"
+      },
+      "kept": {
+        "model": true
+      },
+      "modelUsedBefore": null,
+      "modelUsedAfter": null
+    },
+    "effortAndMode": {
+      "chosen": {
+        "thought_level": "low"
+      },
+      "shownBefore": {
+        "model": "gemini-3.8-flash",
+        "thought_level": "low",
+        "mode": "default"
+      },
+      "shownAfterRestart": {
+        "model": "gemini-3.8-flash",
+        "thought_level": "low",
+        "mode": "default"
+      },
+      "shownAfterWake": {
+        "model": "gemini-3.8-flash",
+        "thought_level": "low",
+        "mode": "default"
+      },
+      "kept": {
+        "thought_level": true
+      },
+      "modelUsedBefore": null,
+      "modelUsedAfter": null
+    }
+  },
+  "reopen.keeps_settings.unaided": {
+    "untouched": {
+      "chosen": {},
+      "shownBefore": {
+        "model": "gemini-3.8-flash",
+        "thought_level": "high",
+        "mode": "default"
+      },
+      "shownAfterRestart": {
+        "model": "gemini-3.8-flash",
+        "thought_level": "high",
+        "mode": "default"
+      },
+      "shownAfterWake": {
+        "model": "gemini-4-hydrogen",
+        "thought_level": "high",
+        "mode": "default"
+      },
+      "kept": {},
+      "modelUsedBefore": null,
+      "modelUsedAfter": null
+    },
+    "model": {
+      "chosen": {
+        "model": "gpt-oss-120b-medium"
+      },
+      "shownBefore": {
+        "model": "gpt-oss-120b-medium",
+        "thought_level": null,
+        "mode": "default"
+      },
+      "shownAfterRestart": {
+        "model": "gpt-oss-120b-medium",
+        "thought_level": null,
+        "mode": "default"
+      },
+      "shownAfterWake": {
+        "model": "gemini-4-hydrogen",
+        "thought_level": "high",
+        "mode": "default"
+      },
+      "kept": {
+        "model": false
+      },
+      "modelUsedBefore": null,
+      "modelUsedAfter": null
+    },
+    "effortAndMode": {
+      "chosen": {
+        "thought_level": "low"
+      },
+      "shownBefore": {
+        "model": "gemini-3.8-flash",
+        "thought_level": "low",
+        "mode": "default"
+      },
+      "shownAfterRestart": {
+        "model": "gemini-3.8-flash",
+        "thought_level": "low",
+        "mode": "default"
+      },
+      "shownAfterWake": {
+        "model": "gemini-4-hydrogen",
+        "thought_level": "high",
+        "mode": "default"
+      },
+      "kept": {
+        "thought_level": false
+      },
+      "modelUsedBefore": null,
+      "modelUsedAfter": null
+    }
+  },
+  "session.initial_settings": {
+    "settingsBeforeASession": "error -32603",
+    "startsWithTheChosenEffort": true
+  },
+  "session.rename_used": {
+    "advertised": false,
+    "theDaemonSaysTheSame": true,
+    "rename": "error -32601",
+    "theSessionSaysSo": false,
+    "theDaemonsListSaysSo": false,
+    "theHarnessListSaysSo": false,
+    "keptAfterAnotherTurn": false,
+    "renameWhileAsleep": "error -32601",
+    "theDaemonsListSaysSoAsleep": false,
+    "theHarnessListSaysSoAsleep": false,
+    "theReopenedSessionSaysSo": false
+  },
+  "prompt.attachments": {
+    "advertised": [
+      "embeddedContext",
+      "image"
+    ],
+    "pictureSeen": true,
+    "linkedFileRead": true,
+    "embeddedFileRead": true,
+    "userMessagesKeep": [
+      [
+        "text",
+        "image with its bytes"
+      ],
+      [
+        "text",
+        "resource_link"
+      ],
+      [
+        "text",
+        "resource"
+      ]
+    ]
+  },
+  "todos.listed": {
+    "plans": [],
+    "toolCallKinds": [
+      "execute",
+      "other",
+      "read"
+    ]
+  },
+  "approval.answered": {
+    "optionKinds": [
+      "allow_once",
+      "reject_once"
+    ],
+    "refused": {
+      "commandRan": false,
+      "toolStatus": [
+        "failed"
+      ],
+      "stopReason": "end_turn",
+      "answerShown": "selected"
+    },
+    "allowed": {
+      "commandRan": true,
+      "lastToolStatus": "completed",
+      "stopReason": "end_turn"
+    }
+  },
+  "approval.two_apps": {
+    "firstAnswerWon": true
+  },
+  "sessions.concurrent": {
+    "turns": [
+      "ok",
+      "ok",
+      "ok"
+    ],
+    "eachGotItsOwnAnswer": true,
+    "answersCrossed": false,
+    "userMessagesPerSession": [
+      1,
+      1,
+      1
+    ]
+  },
+  "session.mcp_server": {
+    "created": "ok",
+    "toolCalled": true,
+    "answerHasTheToolsText": true,
+    "approvalAsked": true
+  },
+  "session.fork": {
+    "fork": "error -32601"
+  },
+  "background.listed": {
+    "listedAfterTheTurn": false,
+    "kinds": [],
+    "clearedWhenTheCommandEnded": null
+  },
+  "attach.late": {
+    "attachedDuringTheTurn": true,
+    "attachedAfterTheTurn": true
+  },
+  "compact.command": {
+    "compactTurn": "end_turn",
+    "compactionItems": false,
+    "knowsWhatWasSaidBefore": true
+  },
+  "turn.interrupt": {
+    "stopReason": "cancelled",
+    "nextTurnStopReason": "end_turn"
+  },
+  "turn.message_while_busy": {
+    "secondMessageAccepted": "ok",
+    "secondMessageAnswered": true,
+    "userMessagesShown": 2
+  },
+  "shell.output_streams": {
+    "approvalAsked": true,
+    "outputBeforeTheCommandEnded": false,
+    "allOutputAtTheEnd": false,
+    "terminalItems": 0
+  },
+  "reasoning.arrives": {
+    "reasoningItems": true
+  },
+  "memory.project_file": {
+    "knowsTheMarker": true
+  }
+}

@@ -1,0 +1,10 @@
+# antigravity-v2/approval_command
+# prompt: Run this exact shell command: printf 'approval fixture' > probe-write.txt  Then reply with exactly: done.
+
+[user] Run this exact shell command: printf 'approval fixture' > probe-write.txt  Then reply with exactly: done.
+[tool execute completed] printf 'approval fixture' > probe-write.txt
+    = Created At: 2026-11-28T09:01:59-08:00⏎Completed At: 2026-11-28T09:02:00-08:00⏎Command exited with code 0.⏎⏎No output from the command.
+[approval] printf 'approval fixture' > probe-write.txt -> allow_once (Allow)
+[assistant] done.
+-- state: idle end_turn background=0
+-- title: Run Shell Command And Reply

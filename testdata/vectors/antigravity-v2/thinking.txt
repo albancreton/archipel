@@ -1,0 +1,7 @@
+# antigravity-v2/thinking
+# prompt: Think carefully step by step about whether 391 is prime, then answer in one short sentence.
+
+[user] Think carefully step by step about whether 391 is prime, then answer in one short sentence.
+[thought] Initial assessment assumes testing small primes. Division by 2, 3, and 5 fails, but checking 17 reveals exact division. Multiplication yields 17 times 23 equals 391, confirming composite status rather… (+623 chars)
+[assistant] No, 391 is not prime because it is divisible by 17 and 23 ($17 \times 23 = 391$).
+-- state: idle end_turn background=0

@@ -1,4 +1,4 @@
-# record: sessions of the real Claude adapter, for the tests
+# record: sessions of the real adapters, for the tests
 
 `v2rec.mjs` drives the Claude adapter over ACP v2 through fixed scenarios and writes every message to `testdata/transcripts/claude-v2/<scenario>.ndjson`. Those recordings are what the Rust core, both client SDKs and both kits are tested with.
 
@@ -10,7 +10,14 @@ node v2rec.mjs <scenario|all>      # a live, paid call per scenario (Haiku)
 cd ../.. && scripts/scrub-recordings.py testdata/transcripts && just vectors
 ```
 
-It records on Haiku. Set `CLAUDE_CODE_EXECUTABLE` to the installed `claude` if the adapter should use that one instead of its own copy.
+`v1rec.mjs` does the same for an adapter that speaks ACP v1, into `testdata/adapters/<agent>-v1/`. As it stands it records Antigravity (`agy acp`, installed and signed in, on Gemini 3.8 Flash); `AGENT`, `COMMAND` and `MODEL` in the environment point it at another adapter. `just vectors` then writes what the translation makes of the recordings into `testdata/transcripts/<agent>-v2/`.
+
+```
+node v1rec.mjs <scenario|all>      # a live turn or two per scenario
+cd ../.. && scripts/scrub-recordings.py testdata/adapters && just vectors
+```
+
+`v2rec.mjs` records on Haiku. Set `CLAUDE_CODE_EXECUTABLE` to the installed `claude` if the adapter should use that one instead of its own copy.
 
 Always scrub before committing: a recording holds the paths, the account's plan and the commands of the machine it was made on. Then review the diff in `testdata/vectors`.
 

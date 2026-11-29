@@ -45,11 +45,48 @@ Added the same day, and tried with `agy acp` where it has the thing.
 
 Live: `archipel sessions` listed the earlier session; `mode`, `model` and `thought_level` were set and read back; after the daemon was stopped and started, the session was reopened with `session/resume` and answered a prompt.
 
+## Settings sent with a session
+
+`agy acp` reopens a session on its default model and thinking level, whatever was chosen in it: `gemini-3.8-flash` and `low` were set, and after a restart the session said `gemini-4-hydrogen` and `high`. Claude's adapter has the same fault, and `acp.restore-settings` repairs it by sending the logged settings as `configOptions` on `session/resume`. That addon applies to adapters that advertise `session.options`, and v1 has no such thing.
+
+So the translation takes it on: it advertises `session.options`, and settings sent with `session/new` or `session/resume` are set one after the other with `session/set_config_option` (or `session/set_mode`) once the adapter has answered, before the daemon gets its answer.
+
+- They are set in the order sent and each waits for the one before, because the model decides which thinking levels exist.
+- One that the session does not have, already has at that value, or that the adapter refuses is skipped, as ACP asks.
+- What the adapter says about its settings meanwhile is taken in but not passed on: the answer carries the result.
+- `session/options` is answered from memory: an open session's own settings, else those the last new session started with. Before the first session nothing is known and the request fails with a reason. An empty list would have read as "this harness has no settings".
+
+The fix for the harness is still the addon; the translation only gives v1 the place the addon needs. Conformance shows both: `reopen.keeps_settings` keeps the model and the thinking level, and `reopen.keeps_settings.unaided` (the addon off) loses them, the untouched session included.
+
+## Recordings and live checks of Antigravity
+
+- `tools/record/v1rec.mjs` records a v1 adapter as it speaks. Fourteen sessions of `agy acp` 1.5.18 on Gemini 3.8 Flash are in `testdata/adapters/antigravity-v1`.
+- The test `a_v1_adapter_is_translated_without_being_told_so` plays them, and Pi's without the Pi profile, through the translation. What comes out for Antigravity is stored in `testdata/transcripts/antigravity-v2`, where the core, the daemon and the SDKs test it like any other recording.
+- The player now gives the recorded answer to what the adapter asks. Pi's recordings have no approval, so nothing had needed it.
+- `scripts/scrub-recordings.py` also replaces the account's plan, which Antigravity names in every `session/new` answer.
+- `conformance/` runs for `antigravity`: every scenario that ran for both Claude and Pi, and the two approval ones. All 22 ran and none failed; what they saw is `conformance/baseline/antigravity.json`. Beyond the settings: an approval refused and allowed, two apps answering one approval, three sessions at once, an MCP server given to the session, a picture and files in a prompt, a message sent while a turn runs, an interrupt, and the project's `AGENTS.md` all behave as with Claude. It cannot rename, delete or fork a session. A command left running is not listed, `/compact` leaves no item, and a command's output arrives when the command ends.
+- `tools/watch` has a third kind of source for it. `agy` is in no registry and updates itself, so the watcher asks the installed program for its version and compares what it says at `initialize` with the recording.
+
+No profile was written. Nothing Antigravity does needed code of its own to work.
+
+## What Antigravity does its own way
+
+Seen in the recordings. None of it is repaired; each would be an addon.
+
+- **A question is not a request.** Asked to use its question tool, it sends an `ask_question` tool call, writes the question and its choices as text, and ends the turn. The answer is the next prompt. The tool call stays `pending` for good. Offering `elicitation` in the greeting was tried once and changed nothing that could be seen.
+- **Steps are a tool call.** In plan mode it keeps its list with `update_steps` (`steps` with `title` and `status`) and writes the plan as a Markdown file in its own folder. v1 has a `plan` update; it does not use it. So no `plan` item appears.
+- **A subagent is a tool call** (`invoke_subagent`). Nothing of what the subagent does is sent.
+- **Tool calls carry `name` and `args`** beside the standard fields. v2 has `name`, so the tool's name arrives without any guessing.
+- **Command output** is text in `rawOutput`, with lines of its own before it (`Created At`, `Completed At`, `Command exited with code`). There is no terminal.
+- **The title of a file tool call** is `File` and a path relative to somewhere else for a file outside the project (`File ../../../../../.gemini/…`).
+- **It sends `current_mode_update` and has a `mode` option.** The first is dropped, the option says the same.
+- **An interrupted command** is reported `failed`, and the turn ends `cancelled`.
+- **`session/load` answers after its replay**, and the session's title comes after that.
+
 ## Not done
 
-- **A session reopened in `agy acp` is back on the default model and thinking level** (the mode was not checked). Seen live: `gemini-3.8-flash` and `low` were set, and after a restart the session said `gemini-4-hydrogen` and `high`. The `acp.restore-settings` addon exists for this fault in Claude's adapter, but it applies to adapters with `session.options`, and it sends the settings on `session/resume`, which the translation does not act on yet.
 - **A logged-out adapter is `ready` until something is refused.** There is nothing to ask a v1 adapter before that.
-- **Questions.** v2 calls them `elicitation/create`. What a v1 adapter sends is passed on under its own name; none was seen.
-- **Recordings of Antigravity**, and so any test of it. The live runs above are the only evidence.
-- **What Antigravity sends that is its own**: the path in a `read` call's title is relative to somewhere else (`../../../../private/tmp/…`), and command output arrives as text in the tool call, not as a terminal. Plans, subagents and questions were not tried.
+- **Questions, plans and subagents from Antigravity as what they are**, see above. The first would need the answer sent as a prompt; the second is a small addon that reads `update_steps`.
+- **Settings before the first session.** `session/options` cannot be answered until a session was started in that run of the adapter.
 - **A v1 adapter that asks the client to read files or run commands** (`fs/*`, `terminal/*`). The greeting says the daemon does neither.
+- **Antigravity through anything but a free account**, and on any machine but this Mac.

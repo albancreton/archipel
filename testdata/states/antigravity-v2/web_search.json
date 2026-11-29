@@ -1,0 +1,389 @@
+{
+  "sessions": {
+    "61040864-bfc2-46fb-b5d3-a6e693d9ee63": {
+      "collections": {
+        "userMessage": {
+          "m1": {
+            "messageId": "m1",
+            "content": [
+              {
+                "type": "text",
+                "text": "Search the web for the current stable Node.js LTS version, then answer in one short sentence."
+              }
+            ]
+          }
+        },
+        "toolCall": {
+          "call_17071004082969655427": {
+            "toolCallId": "call_17071004082969655427",
+            "name": "search_web",
+            "args": {
+              "query": "Node.js current stable LTS version"
+            },
+            "status": "failed",
+            "kind": "search",
+            "title": "\"Node.js current stable LTS version\" on Web",
+            "rawInput": {
+              "query": "Node.js current stable LTS version"
+            },
+            "rawOutput": "transport error (Unavailable, HTTP 503): No capacity available for model gemini-3.5-flash-lite on the server: UNAVAILABLE (code 503): No capacity available for model gemini-3.5-flash-lite on the server",
+            "content": [
+              {
+                "type": "content",
+                "content": {
+                  "type": "text",
+                  "text": "transport error (Unavailable, HTTP 503): No capacity available for model gemini-3.5-flash-lite on the server: UNAVAILABLE (code 503): No capacity available for model gemini-3.5-flash-lite on the server"
+                }
+              }
+            ]
+          },
+          "call_14959926696361091048": {
+            "toolCallId": "call_14959926696361091048",
+            "name": "search_web",
+            "args": {
+              "query": "Node js LTS release schedule current"
+            },
+            "status": "failed",
+            "kind": "search",
+            "title": "\"Node js LTS release schedule current\" on Web",
+            "rawInput": {
+              "query": "Node js LTS release schedule current"
+            },
+            "rawOutput": "transport error (Unavailable, HTTP 503): No capacity available for model gemini-3.5-flash-lite on the server: UNAVAILABLE (code 503): No capacity available for model gemini-3.5-flash-lite on the server",
+            "content": [
+              {
+                "type": "content",
+                "content": {
+                  "type": "text",
+                  "text": "transport error (Unavailable, HTTP 503): No capacity available for model gemini-3.5-flash-lite on the server: UNAVAILABLE (code 503): No capacity available for model gemini-3.5-flash-lite on the server"
+                }
+              }
+            ]
+          },
+          "call_17185341462442050276": {
+            "toolCallId": "call_17185341462442050276",
+            "name": "run_command",
+            "args": {
+              "CommandLine": "curl -s https://nodejs.org/dist/index.json | head -n 30",
+              "WaitMsBeforeAsync": 5000,
+              "toolSummary": "Fetch Node.js release list"
+            },
+            "status": "completed",
+            "kind": "execute",
+            "title": "curl -s https://nodejs.org/dist/index.json | head -n 30",
+            "rawInput": {
+              "CommandLine": "curl -s https://nodejs.org/dist/index.json | head -n 30",
+              "WaitMsBeforeAsync": 5000,
+              "toolSummary": "Fetch Node.js release list"
+            },
+            "rawOutput": {
+              "output": "Created At: 2026-11-28T09:04:36-08:00\nCompleted At: 2026-11-28T09:04:36-08:00\nCommand exited with code 0.\n\nNo output from the command.",
+              "exit_code": 0
+            },
+            "content": [
+              {
+                "type": "content",
+                "content": {
+                  "type": "text",
+                  "text": "Created At: 2026-11-28T09:04:36-08:00\nCompleted At: 2026-11-28T09:04:36-08:00\nCommand exited with code 0.\n\nNo output from the command."
+                }
+              }
+            ]
+          },
+          "call_14714328093674883871": {
+            "toolCallId": "call_14714328093674883871",
+            "name": "run_command",
+            "args": {
+              "CommandLine": "curl -v -m 3 https://nodejs.org/",
+              "WaitMsBeforeAsync": 5000,
+              "toolSummary": "Check Node.js site connectivity"
+            },
+            "status": "completed",
+            "kind": "execute",
+            "title": "curl -v -m 3 https://nodejs.org/",
+            "rawInput": {
+              "CommandLine": "curl -v -m 3 https://nodejs.org/",
+              "WaitMsBeforeAsync": 5000,
+              "toolSummary": "Check Node.js site connectivity"
+            },
+            "rawOutput": {
+              "output": "Created At: 2026-11-28T09:04:40-08:00\nCompleted At: 2026-11-28T09:04:41-08:00\nCommand exited with code 6.\n\nThere were sandbox errors that may or may not be related to the failure. If you think the failure is because of running in the sandbox, you can run the command again with `BypassSandbox` set to true to request explicit user permission.\n\nCommand output:\n* Could not resolve host: nodejs.org\r\n* Closing connection\r\ncurl: (6) Could not resolve host: nodejs.org\r\n",
+              "exit_code": 6
+            },
+            "content": [
+              {
+                "type": "content",
+                "content": {
+                  "type": "text",
+                  "text": "Created At: 2026-11-28T09:04:40-08:00\nCompleted At: 2026-11-28T09:04:41-08:00\nCommand exited with code 6.\n\nThere were sandbox errors that may or may not be related to the failure. If you think the failure is because of running in the sandbox, you can run the command again with `BypassSandbox` set to true to request explicit user permission.\n\nCommand output:\n* Could not resolve host: nodejs.org\r\n* Closing connection\r\ncurl: (6) Could not resolve host: nodejs.org\r\n"
+                }
+              }
+            ]
+          },
+          "call_4416357915984480977": {
+            "toolCallId": "call_4416357915984480977",
+            "name": "search_web",
+            "args": {
+              "query": "current Node.js LTS version"
+            },
+            "status": "completed",
+            "kind": "search",
+            "title": "\"current Node.js LTS version\" on Web",
+            "rawInput": {
+              "query": "current Node.js LTS version"
+            }
+          },
+          "call_4416357915984481262": {
+            "toolCallId": "call_4416357915984481262",
+            "name": "run_command",
+            "args": {
+              "BypassSandbox": true,
+              "CommandLine": "curl -s https://nodejs.org/dist/index.json | head -n 30",
+              "WaitMsBeforeAsync": 5000,
+              "toolSummary": "Fetch Node.js release list"
+            },
+            "status": "completed",
+            "kind": "execute",
+            "title": "curl -s https://nodejs.org/dist/index.json | head -n 30",
+            "rawInput": {
+              "BypassSandbox": true,
+              "CommandLine": "curl -s https://nodejs.org/dist/index.json | head -n 30",
+              "WaitMsBeforeAsync": 5000,
+              "toolSummary": "Fetch Node.js release list"
+            },
+            "rawOutput": {
+              "output": "The tool's output was truncated due to being too long. You can find the full output in a file at file:///Users/dev/.gemini/antigravity-cli/brain/61040864-bfc2-46fb-b5d3-a6e693d9ee63/.system_generated/steps/13/output.txt.\n\nHere is a preview with the middle of the output truncated:\nCreated At: 2026-11-28T09:04:48-08:00\nCompleted At: 2026-11-28T09:04:52-08:00\nCommand exited with code 0.\n\nCommand output:\n[\r\n{\"version\":\"v27.0.0-alpha.0.2.0\",\"date\":\"2026-11-25\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"linux-x64-musl\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"12.2.3\",\"v8\":\"15.6.75.60\",\"uv\":\"1.52.1\",\"zlib\":\"1.4\",\"openssl\":\"4.1.0\",\"modules\":\"153\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v27.0.0-alpha.0.1.1\",\"date\":\"2026-11-16\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"linux-x64-musl\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"12.2.2\",\"v8\":\"15.6.75.50\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"4.1.0\",\"modules\":\"153\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v27.0.0-alpha.0.1.0\",\"date\":\"2026-11-12\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"linux-x64-musl\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"12.2.2\",\"v8\":\"15.6.75.50\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"4.1.0\",\"modules\":\"153\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v27.0.0-alpha.0.0.0\",\"date\":\"2026-10-29\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"linux-x64-musl\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"12.1.0\",\"v8\":\"15.6.75.25\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"4.1.0\",\"modules\":\"153\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v26.13.1\",\"date\":\"2026-11-10\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"linux-x64-musl\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.20.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"3.5.9\",\"modules\":\"147\",\"lts\":\"Lithium\",\"security\":true},\r\n{\"version\":\"v26.13.0\",\"date\":\"2026-10-28\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"linux-x64-musl\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.20.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"3.5.9\",\"modules\":\"147\",\"lts\":\"Lithium\",\"security\":false},\r\n{\"version\":\"v26.12.1\",\"date\":\"2026-10-21\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"linux-x64-musl\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.20.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"3.5.9\",\"modules\":\"147\",\"lts\":false,\"security\":true},\r\n{\"version\":\"v26.12.0\",\"date\":\"2026-10-14\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"linux-x64-musl\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.20.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"3.5.9\",\"modules\":\"147\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v26.11.1\",\"date\":\"2026-10-07\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"linux-x64-musl\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.20.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"3.5.9\",\"modules\":\"147\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v26.11.0\",\"date\":\"2026-10-07\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"linux-x64-musl\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.20.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"3.5.9\",\"modules\":\"147\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v26.10.0\",\"date\":\"2026-09-21\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"linux-x64-musl\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.19.1\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"3.5.8\",\"modules\":\"147\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v26.9.0\",\"date\":\"2026-09-16\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"linux-x64-musl\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm\n<truncated 2107 of 11999 bytes from the middle of the output>\n\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.18.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"3.5.7\",\"modules\":\"147\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v26.5.1\",\"date\":\"2026-07-28\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.17.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"3.5.7\",\"modules\":\"147\",\"lts\":false,\"security\":true},\r\n{\"version\":\"v26.5.0\",\"date\":\"2026-07-08\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.17.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"3.5.7\",\"modules\":\"147\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v26.4.0\",\"date\":\"2026-06-24\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.17.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"3.5.7\",\"modules\":\"147\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v26.3.1\",\"date\":\"2026-06-17\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.16.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.1\",\"openssl\":\"3.5.7\",\"modules\":\"147\",\"lts\":false,\"security\":true},\r\n{\"version\":\"v26.3.0\",\"date\":\"2026-06-01\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.16.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.1\",\"openssl\":\"3.5.6\",\"modules\":\"147\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v26.2.0\",\"date\":\"2026-05-20\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.13.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.1\",\"openssl\":\"3.5.6\",\"modules\":\"147\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v26.1.0\",\"date\":\"2026-05-06\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.13.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.1\",\"openssl\":\"3.5.6\",\"modules\":\"147\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v26.0.0\",\"date\":\"2026-05-05\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.12.1\",\"v8\":\"14.6.202.33\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.1\",\"openssl\":\"3.5.5\",\"modules\":\"147\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v25.9.0\",\"date\":\"2026-03-31\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.12.1\",\"v8\":\"14.1.146.11\",\"uv\":\"1.51.0\",\"zlib\":\"1.3.1\",\"openssl\":\"3.5.5\",\"modules\":\"141\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v25.8.2\",\"date\":\"2026-03-24\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.11.1\",\"v8\":\"14.1.146.11\",\"uv\":\"1.51.0\",\"zlib\":\"1.3.1\",\"openssl\":\"3.5.5\",\"modules\":\"141\",\"lts\":false,\"security\":true},\r\n{\"version\":\"v25.8.1\",\"date\":\"2026-03-10\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.11.0\",\"v8\":\"14.1.146.11\",\"uv\":\"1.51.0\",\"zlib\":\"1.3.1\",\"openssl\":\"3.5.5\",\"modules\":\"141\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v25.8.0\",\"date\":\"2026-03-03\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.11.0\",\"v8\":\"14.1.146.11\",\"uv\":\"1.51.0\",\"zlib\":\"1.3.1\",\"openssl\":\"3.5.5\",\"modules\":\"141\",\"lts\":false,\"security\":false},\r\n",
+              "exit_code": 0
+            },
+            "content": [
+              {
+                "type": "content",
+                "content": {
+                  "type": "text",
+                  "text": "The tool's output was truncated due to being too long. You can find the full output in a file at file:///Users/dev/.gemini/antigravity-cli/brain/61040864-bfc2-46fb-b5d3-a6e693d9ee63/.system_generated/steps/13/output.txt.\n\nHere is a preview with the middle of the output truncated:\nCreated At: 2026-11-28T09:04:48-08:00\nCompleted At: 2026-11-28T09:04:52-08:00\nCommand exited with code 0.\n\nCommand output:\n[\r\n{\"version\":\"v27.0.0-alpha.0.2.0\",\"date\":\"2026-11-25\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"linux-x64-musl\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"12.2.3\",\"v8\":\"15.6.75.60\",\"uv\":\"1.52.1\",\"zlib\":\"1.4\",\"openssl\":\"4.1.0\",\"modules\":\"153\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v27.0.0-alpha.0.1.1\",\"date\":\"2026-11-16\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"linux-x64-musl\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"12.2.2\",\"v8\":\"15.6.75.50\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"4.1.0\",\"modules\":\"153\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v27.0.0-alpha.0.1.0\",\"date\":\"2026-11-12\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"linux-x64-musl\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"12.2.2\",\"v8\":\"15.6.75.50\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"4.1.0\",\"modules\":\"153\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v27.0.0-alpha.0.0.0\",\"date\":\"2026-10-29\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"linux-x64-musl\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"12.1.0\",\"v8\":\"15.6.75.25\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"4.1.0\",\"modules\":\"153\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v26.13.1\",\"date\":\"2026-11-10\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"linux-x64-musl\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.20.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"3.5.9\",\"modules\":\"147\",\"lts\":\"Lithium\",\"security\":true},\r\n{\"version\":\"v26.13.0\",\"date\":\"2026-10-28\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"linux-x64-musl\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.20.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"3.5.9\",\"modules\":\"147\",\"lts\":\"Lithium\",\"security\":false},\r\n{\"version\":\"v26.12.1\",\"date\":\"2026-10-21\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"linux-x64-musl\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.20.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"3.5.9\",\"modules\":\"147\",\"lts\":false,\"security\":true},\r\n{\"version\":\"v26.12.0\",\"date\":\"2026-10-14\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"linux-x64-musl\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.20.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"3.5.9\",\"modules\":\"147\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v26.11.1\",\"date\":\"2026-10-07\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"linux-x64-musl\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.20.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"3.5.9\",\"modules\":\"147\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v26.11.0\",\"date\":\"2026-10-07\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"linux-x64-musl\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.20.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"3.5.9\",\"modules\":\"147\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v26.10.0\",\"date\":\"2026-09-21\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"linux-x64-musl\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.19.1\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"3.5.8\",\"modules\":\"147\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v26.9.0\",\"date\":\"2026-09-16\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"linux-x64-musl\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm\n<truncated 2107 of 11999 bytes from the middle of the output>\n\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.18.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"3.5.7\",\"modules\":\"147\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v26.5.1\",\"date\":\"2026-07-28\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.17.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"3.5.7\",\"modules\":\"147\",\"lts\":false,\"security\":true},\r\n{\"version\":\"v26.5.0\",\"date\":\"2026-07-08\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.17.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"3.5.7\",\"modules\":\"147\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v26.4.0\",\"date\":\"2026-06-24\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.17.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.2.1-motley\",\"openssl\":\"3.5.7\",\"modules\":\"147\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v26.3.1\",\"date\":\"2026-06-17\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.16.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.1\",\"openssl\":\"3.5.7\",\"modules\":\"147\",\"lts\":false,\"security\":true},\r\n{\"version\":\"v26.3.0\",\"date\":\"2026-06-01\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.16.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.1\",\"openssl\":\"3.5.6\",\"modules\":\"147\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v26.2.0\",\"date\":\"2026-05-20\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.13.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.1\",\"openssl\":\"3.5.6\",\"modules\":\"147\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v26.1.0\",\"date\":\"2026-05-06\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.13.0\",\"v8\":\"14.6.202.34\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.1\",\"openssl\":\"3.5.6\",\"modules\":\"147\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v26.0.0\",\"date\":\"2026-05-05\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.12.1\",\"v8\":\"14.6.202.33\",\"uv\":\"1.52.1\",\"zlib\":\"1.3.1\",\"openssl\":\"3.5.5\",\"modules\":\"147\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v25.9.0\",\"date\":\"2026-03-31\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.12.1\",\"v8\":\"14.1.146.11\",\"uv\":\"1.51.0\",\"zlib\":\"1.3.1\",\"openssl\":\"3.5.5\",\"modules\":\"141\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v25.8.2\",\"date\":\"2026-03-24\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.11.1\",\"v8\":\"14.1.146.11\",\"uv\":\"1.51.0\",\"zlib\":\"1.3.1\",\"openssl\":\"3.5.5\",\"modules\":\"141\",\"lts\":false,\"security\":true},\r\n{\"version\":\"v25.8.1\",\"date\":\"2026-03-10\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.11.0\",\"v8\":\"14.1.146.11\",\"uv\":\"1.51.0\",\"zlib\":\"1.3.1\",\"openssl\":\"3.5.5\",\"modules\":\"141\",\"lts\":false,\"security\":false},\r\n{\"version\":\"v25.8.0\",\"date\":\"2026-03-03\",\"files\":[\"aix-ppc64\",\"headers\",\"linux-arm64\",\"linux-ppc64le\",\"linux-s390x\",\"linux-x64\",\"osx-arm64-tar\",\"osx-x64-pkg\",\"osx-x64-tar\",\"src\",\"win-arm64-7z\",\"win-arm64-zip\",\"win-x64-7z\",\"win-x64-exe\",\"win-x64-msi\",\"win-x64-zip\"],\"npm\":\"11.11.0\",\"v8\":\"14.1.146.11\",\"uv\":\"1.51.0\",\"zlib\":\"1.3.1\",\"openssl\":\"3.5.5\",\"modules\":\"141\",\"lts\":false,\"security\":false},\r\n"
+                }
+              }
+            ]
+          }
+        },
+        "agentThought": {
+          "m2": {
+            "messageId": "m2",
+            "content": [
+              {
+                "type": "text",
+                "text": "Web search infrastructure unavailable due to backend capacity limits, returning service errors. Attempting to bypass the limitation using direct network utilities within the standard execution sandbox.\n\n"
+              }
+            ]
+          },
+          "m3": {
+            "messageId": "m3",
+            "content": [
+              {
+                "type": "text",
+                "text": "Network restrictions in the sandbox environment prevent outbound requests, triggering execution failure. Bypassing the sandbox policy requires explicit user permission, meaning the retry configuration must incorporate the bypass flag while maintaining identical command metadata.\n\n"
+              }
+            ]
+          }
+        },
+        "agentMessage": {
+          "m4": {
+            "messageId": "m4",
+            "content": [
+              {
+                "type": "text",
+                "text": "The current stable Node.js LTS version is Node.js 26 (v26.13.1, codename \"Lithium\")."
+              }
+            ]
+          }
+        }
+      },
+      "values": {
+        "configOptions": [
+          {
+            "options": [
+              {
+                "value": "gemini-4-hydrogen",
+                "name": "Gemini 4 Hydrogen"
+              },
+              {
+                "value": "gemini-3.8-flash",
+                "name": "Gemini 3.8 Flash"
+              },
+              {
+                "value": "claude-sonnet-4-6",
+                "name": "Claude Sonnet 4.6 (Thinking)"
+              },
+              {
+                "value": "claude-opus-4-6-thinking",
+                "name": "Claude Opus 4.6 (Thinking)"
+              },
+              {
+                "value": "gpt-oss-120b-medium",
+                "name": "GPT-OSS 120B (Medium)"
+              }
+            ],
+            "name": "Model",
+            "category": "model",
+            "type": "select",
+            "currentValue": "gemini-3.8-flash",
+            "configId": "model"
+          },
+          {
+            "options": [
+              {
+                "value": "low",
+                "name": "Low"
+              },
+              {
+                "value": "medium",
+                "name": "Medium"
+              },
+              {
+                "value": "high",
+                "name": "High"
+              }
+            ],
+            "name": "Thinking Level",
+            "category": "thought_level",
+            "type": "select",
+            "currentValue": "high",
+            "configId": "thought_level"
+          },
+          {
+            "options": [
+              {
+                "value": "default",
+                "name": "Default",
+                "description": "Ask before edits and commands, per your permission settings."
+              },
+              {
+                "value": "accept-edits",
+                "name": "Accept edits",
+                "description": "Approve file edits in the workspace without asking."
+              },
+              {
+                "value": "auto",
+                "name": "Auto",
+                "description": "Approve edits and safe commands; ask before irreversible actions."
+              },
+              {
+                "value": "plan",
+                "name": "Plan",
+                "description": "Plan carefully before executing a task."
+              }
+            ],
+            "name": "Mode",
+            "category": "mode",
+            "type": "select",
+            "currentValue": "auto",
+            "configId": "mode"
+          }
+        ],
+        "state": {
+          "state": "idle",
+          "background": [],
+          "stopReason": "end_turn"
+        },
+        "availableCommands": [
+          {
+            "name": "goal",
+            "description": "Run until the specified goal is completely finished."
+          },
+          {
+            "name": "compact",
+            "description": "Compact the conversation now (summarize history to free up the context window)."
+          },
+          {
+            "name": "schedule",
+            "description": "Run an instruction on a recurring schedule or as a one-time timer."
+          },
+          {
+            "name": "browser",
+            "description": "Invoke a browser agent for web tasks."
+          },
+          {
+            "name": "plan",
+            "description": "Plan carefully before executing a task."
+          },
+          {
+            "name": "grill-me",
+            "description": "Interview me to align on a plan."
+          },
+          {
+            "name": "learn",
+            "description": "Reflect on recent successes or corrections to capture reusable skills or rules."
+          },
+          {
+            "name": "agy-customizations",
+            "description": "Comprehensive guide and reference for the Antigravity Customization System. Use to explain how customizations work, their loading priority, discovery mechanisms, and to guide the creation of skills, rules, plugins, hooks, and MCP servers."
+          },
+          {
+            "name": "antigravity-guide",
+            "description": "Provides a comprehensive guide, quick reference, and sitemap for Google Antigravity (AGY), including the Antigravity CLI (agy), Antigravity 2.0, Antigravity IDE, Python SDK, slash commands, keybindings, and customizations (skills, rules, MCP, sidecars). Activate this skill when the user asks questions about how to use, configure, or customize Antigravity, AGY, the agy CLI, the Antigravity IDE, or Antigravity 2.0."
+          },
+          {
+            "name": "run-workflow",
+            "description": "How to write and run a dynamic workflow script with the `run_workflow` tool: a Python script that orchestrates many agents with `agent`, `parallel`, `pipeline`, and `phase`. Use when a task splits into many independent or staged pieces of agent work (fan out over files, modules, bugs, or review angles, then aggregate), or when the user asks for a workflow. Don't use for a single delegated task (use a subagent) or for legacy workflow files (see migrate-workflows)."
+          },
+          {
+            "name": "swarm",
+            "description": "(Preview & Quota Heavy) Run a swarm: several agents working in parallel on one task, each in its own conversation, collaborating through a shared message board. Use when the work splits into pieces that can be done at the same time, or when a second pair of eyes should check the first pair's work."
+          }
+        ],
+        "usage": {
+          "used": 21901,
+          "size": 1048576
+        },
+        "sessionInfo": {
+          "title": "Current Stable Node.js LTS"
+        }
+      },
+      "timeline": [
+        {
+          "target": "userMessage",
+          "id": "m1"
+        },
+        {
+          "target": "toolCall",
+          "id": "call_17071004082969655427"
+        },
+        {
+          "target": "toolCall",
+          "id": "call_14959926696361091048"
+        },
+        {
+          "target": "agentThought",
+          "id": "m2"
+        },
+        {
+          "target": "toolCall",
+          "id": "call_17185341462442050276"
+        },
+        {
+          "target": "toolCall",
+          "id": "call_14714328093674883871"
+        },
+        {
+          "target": "agentThought",
+          "id": "m3"
+        },
+        {
+          "target": "toolCall",
+          "id": "call_4416357915984480977"
+        },
+        {
+          "target": "toolCall",
+          "id": "call_4416357915984481262"
+        },
+        {
+          "target": "agentMessage",
+          "id": "m4"
+        }
+      ],
+      "requests": {},
+      "events": [],
+      "unknown": []
+    }
+  }
+}

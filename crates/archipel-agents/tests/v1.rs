@@ -1,7 +1,11 @@
 //! An adapter whose ACP version is not known: asked, then passed through (v2) or translated (v1).
 //!
-//! The v1 adapter here is `pi-acp`, replayed from its recordings without the Pi profile, so
-//! what is checked is the translation every v1 adapter gets.
+//! The v1 adapters here are `pi-acp`, replayed from its recordings without the Pi profile, and
+//! Antigravity's `agy acp`, so what is checked is the translation every v1 adapter gets.
+//!
+//! The v2 conversations made from Antigravity's are stored in
+//! `testdata/transcripts/antigravity-v2`, where the core's tests treat them like any other
+//! recording. Set `UPDATE_VECTORS=1` to rewrite them.
 
 mod common;
 
@@ -53,7 +57,17 @@ impl Launcher for ByHand {
 
 #[tokio::test]
 async fn a_v1_adapter_is_translated_without_being_told_so() {
-    for (name, recording) in recordings() {
+    let rewrite = std::env::var_os("UPDATE_VECTORS").is_some();
+    let mut stale = Vec::new();
+    let all = recordings("pi-v1", 12)
+        .into_iter()
+        .map(|recording| (false, recording))
+        .chain(
+            recordings("antigravity-v1", 14)
+                .into_iter()
+                .map(|recording| (true, recording)),
+        );
+    for (stored, (name, recording)) in all {
         let fake = Fake {
             transcript: recording.clone(),
             speed: 0.0,
@@ -108,7 +122,33 @@ async fn a_v1_adapter_is_translated_without_being_told_so() {
                 }
             }
         }
+        // Whatever the adapter asked, an approval say, arrived in the v2 shape.
+        for message in &daemon.received {
+            if message["method"] == "session/request_permission" {
+                let params = &message["params"];
+                assert!(
+                    params["subject"]["toolCall"].is_object(),
+                    "{name}: {params}"
+                );
+                assert!(params.get("toolCall").is_none(), "{name}: {params}");
+            }
+        }
+        if !stored {
+            continue;
+        }
+        let path = testdata().join(format!("transcripts/antigravity-v2/{name}.ndjson"));
+        let produced = daemon.transcript(&recording, "archipel's v1 translation");
+        if rewrite {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, &produced).unwrap();
+        } else if fs::read_to_string(&path).ok().as_deref() != Some(produced.as_str()) {
+            stale.push(name);
+        }
     }
+    assert!(
+        stale.is_empty(),
+        "the translation of {stale:?} differs from testdata/transcripts/antigravity-v2; run with UPDATE_VECTORS=1 and review the diff"
+    );
 }
 
 #[tokio::test]
@@ -318,6 +358,7 @@ async fn what_a_v1_adapter_can_do_is_said_in_v2_terms() {
                     "prompt": {"image": {}, "embeddedContext": {}},
                     "mcp": {"stdio": {}},
                     "additionalDirectories": {},
+                    "options": {},
                 },
                 "auth": {"status": {}},
             },
@@ -460,6 +501,128 @@ async fn modes_are_a_setting_unless_the_adapter_has_one_for_them() {
     assert_eq!(asked["method"], json!("session/close"));
     answer(&mut theirs, &asked, json!({})).await;
     assert_eq!(next(&mut daemon).await.unwrap()["id"], json!(3));
+}
+
+/// `agy acp` reopens a session on its default model, whatever was chosen in it. The daemon's
+/// `acp.restore-settings` sends what was chosen with the `session/resume`; v1 has no place
+/// for that, so the translation sets each one once the session is up.
+#[tokio::test]
+async fn settings_sent_with_a_session_are_set_once_it_is_up() {
+    let option = |id: &str, current: &str| json!({"id": id, "name": id, "type": "select", "currentValue": current, "options": []});
+    let (mut daemon, mut theirs, welcome) = greeted(json!({
+        "protocolVersion": 1,
+        "agentCapabilities": {"sessionCapabilities": {"resume": {}}},
+    }))
+    .await;
+    assert_eq!(welcome["capabilities"]["session"]["options"], json!({}));
+
+    // Nothing is known of the settings before the first session.
+    let none =
+        json!({"jsonrpc": "2.0", "id": 1, "method": "session/options", "params": {"cwd": "/work"}});
+    daemon.tx.send(none).await.unwrap();
+    assert_eq!(
+        next(&mut daemon).await.unwrap()["error"]["code"],
+        json!(-32603),
+        "which is not the same as having no settings"
+    );
+
+    let sent = json!({"sessionId": "s", "cwd": "/work", "configOptions": [
+        {"configId": "model", "type": "id", "value": "small"},
+        {"configId": "effort", "type": "id", "value": "high"},
+        {"configId": "gone", "type": "id", "value": "x"},
+        {"configId": "speed", "type": "id", "value": "slow"},
+    ]});
+    let asked = ask(&mut daemon, &mut theirs, 2, "session/resume", sent).await;
+    assert_eq!(asked["method"], json!("session/resume"));
+    assert_eq!(
+        asked["params"],
+        json!({"sessionId": "s", "cwd": "/work", "mcpServers": []}),
+        "v1 has no settings on a resume"
+    );
+    let defaults = json!([
+        option("model", "big"),
+        option("effort", "high"),
+        option("speed", "fast")
+    ]);
+    answer(&mut theirs, &asked, json!({"configOptions": defaults})).await;
+
+    // The model first, as sent. The effort is already as asked, and `gone` is no option.
+    let model = next(&mut theirs).await.unwrap();
+    assert_eq!(model["method"], json!("session/set_config_option"));
+    assert_eq!(
+        model["params"],
+        json!({"sessionId": "s", "configId": "model", "value": "small"})
+    );
+    // What the adapter says of its settings meanwhile is not passed on: the answer has them.
+    let chatter = json!({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s", "update": {
+        "sessionUpdate": "config_option_update", "configOptions": defaults,
+    }}});
+    theirs.tx.send(chatter).await.unwrap();
+    let small = json!([
+        option("model", "small"),
+        option("effort", "high"),
+        option("speed", "fast")
+    ]);
+    answer(&mut theirs, &model, json!({"configOptions": small})).await;
+    // One that the adapter refuses is skipped.
+    let speed = next(&mut theirs).await.unwrap();
+    assert_eq!(speed["params"]["configId"], json!("speed"));
+    answer(
+        &mut theirs,
+        &speed,
+        json!({"code": -32602, "message": "no"}),
+    )
+    .await;
+
+    let state = next(&mut daemon).await.unwrap();
+    assert_eq!(
+        state["params"]["update"]["sessionUpdate"],
+        json!("state_update")
+    );
+    let resumed = next(&mut daemon).await.unwrap();
+    assert_eq!(resumed["id"], json!(2));
+    let current: Vec<&Value> = resumed["result"]["configOptions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|option| &option["currentValue"])
+        .collect();
+    assert_eq!(current, ["small", "high", "fast"]);
+
+    // An open session is asked about itself.
+    let own = json!({"jsonrpc": "2.0", "id": 3, "method": "session/options", "params": {"cwd": "/work", "sessionId": "s"}});
+    daemon.tx.send(own).await.unwrap();
+    assert_eq!(
+        next(&mut daemon).await.unwrap()["result"]["configOptions"][0]["currentValue"],
+        json!("small")
+    );
+
+    // A new session takes settings too, and what it started with is the answer from then on.
+    let sent = json!({"cwd": "/work", "configOptions": [{"configId": "model", "type": "id", "value": "small"}]});
+    let asked = ask(&mut daemon, &mut theirs, 4, "session/new", sent).await;
+    assert_eq!(asked["params"], json!({"cwd": "/work", "mcpServers": []}));
+    answer(
+        &mut theirs,
+        &asked,
+        json!({"sessionId": "t", "configOptions": defaults}),
+    )
+    .await;
+    let model = next(&mut theirs).await.unwrap();
+    assert_eq!(model["params"]["sessionId"], json!("t"));
+    answer(&mut theirs, &model, json!({"configOptions": small})).await;
+    let made = next(&mut daemon).await.unwrap();
+    assert_eq!(made["result"]["sessionId"], json!("t"));
+    assert_eq!(
+        made["result"]["configOptions"][0]["currentValue"],
+        json!("small")
+    );
+    let any =
+        json!({"jsonrpc": "2.0", "id": 5, "method": "session/options", "params": {"cwd": "/work"}});
+    daemon.tx.send(any).await.unwrap();
+    assert_eq!(
+        next(&mut daemon).await.unwrap()["result"]["configOptions"][0]["currentValue"],
+        json!("big")
+    );
 }
 
 #[tokio::test]

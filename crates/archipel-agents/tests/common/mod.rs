@@ -1,12 +1,12 @@
-//! What the tests of the v1 translation share: the recorded `pi-acp` sessions, and the daemon's
-//! side of a conversation that plays one of them.
+//! What the tests of the v1 translation share: the recorded sessions of v1 adapters
+//! (`testdata/adapters`), and the daemon's side of a conversation that plays one of them.
 #![allow(dead_code)]
 
 use archipel_core::{state::Direction, transcript::Transcript};
 use archipel_transport::Link;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fs,
     path::{Path, PathBuf},
     time::Duration,
@@ -16,8 +16,9 @@ pub fn testdata() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata")
 }
 
-pub fn recordings() -> Vec<(String, Transcript)> {
-    let mut found: Vec<(String, Transcript)> = fs::read_dir(testdata().join("adapters/pi-v1"))
+/// The recordings of one adapter, such as `pi-v1`, of which there are `at_least` so many.
+pub fn recordings(set: &str, at_least: usize) -> Vec<(String, Transcript)> {
+    let mut found: Vec<(String, Transcript)> = fs::read_dir(testdata().join("adapters").join(set))
         .expect("recordings exist")
         .flatten()
         .filter(|file| file.path().extension().is_some_and(|ext| ext == "ndjson"))
@@ -33,7 +34,7 @@ pub fn recordings() -> Vec<(String, Transcript)> {
         })
         .collect();
     found.sort_by(|a, b| a.0.cmp(&b.0));
-    assert!(found.len() >= 12);
+    assert!(found.len() >= at_least);
     found
 }
 
@@ -65,6 +66,8 @@ pub struct Daemon {
     sent: Vec<(usize, Value)>,
     seen: HashMap<String, usize>,
     pub idles: usize,
+    /// The ids of the adapter's requests that are not answered yet.
+    asked: VecDeque<Value>,
 }
 
 impl Daemon {
@@ -76,6 +79,7 @@ impl Daemon {
             sent: Vec::new(),
             seen: HashMap::new(),
             idles: 0,
+            asked: VecDeque::new(),
         }
     }
 
@@ -104,6 +108,11 @@ impl Daemon {
         if update["sessionUpdate"] == "state_update" && update["state"] == "idle" {
             self.idles += 1;
         }
+        if message.get("method").is_some()
+            && let Some(id) = message.get("id")
+        {
+            self.asked.push_back(id.clone());
+        }
         self.received.push(message.clone());
         message
     }
@@ -118,10 +127,11 @@ impl Daemon {
     }
 
     /// The conversation as a transcript: every message where it was sent or received.
-    pub fn transcript(&self, recording: &Transcript) -> String {
+    /// `through` names what translated it.
+    pub fn transcript(&self, recording: &Transcript, through: &str) -> String {
         let mut header = recording.header.clone();
         header.protocol = 2;
-        header.adapter = format!("{} through the archipel Pi profile", header.adapter);
+        header.adapter = format!("{} through {through}", header.adapter);
         let mut lines = vec![serde_json::to_string(&header).unwrap()];
         let mut sent = self.sent.iter().peekable();
         for at in 0..=self.received.len() {
@@ -179,7 +189,8 @@ pub async fn play(daemon: &mut Daemon, recording: &Transcript, pi: bool) {
                     .await;
                 let welcome = daemon.response(id).await;
                 assert_eq!(welcome["result"]["protocolVersion"], json!(2));
-                assert_eq!(welcome["result"]["info"]["name"], json!("pi-acp"));
+                let adapter = recording.header.adapter.split('@').next();
+                assert_eq!(welcome["result"]["info"]["name"].as_str(), adapter);
             }
             Some("session/new") => {
                 let id = daemon.request("session/new", params.clone()).await;
@@ -231,7 +242,20 @@ pub async fn play(daemon: &mut Daemon, recording: &Transcript, pi: bool) {
                 let message = json!({"jsonrpc": "2.0", "method": method, "params": params});
                 daemon.send(message).await;
             }
-            None => {}
+            // The recorded answer to something the adapter asked, such as an approval.
+            None => {
+                while daemon.asked.is_empty() {
+                    daemon.next().await;
+                }
+                let id = daemon.asked.pop_front().unwrap();
+                let mut answer = json!({"jsonrpc": "2.0", "id": id});
+                for key in ["result", "error"] {
+                    if let Some(outcome) = frame.m.get(key) {
+                        answer[key] = outcome.clone();
+                    }
+                }
+                daemon.send(answer).await;
+            }
         }
     }
     while prompts > 0 && daemon.idles < idle_at {

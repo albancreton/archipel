@@ -11,6 +11,7 @@ gen:
 # Rewrite the expected renderings in testdata/vectors after a deliberate change. Review the diff.
 vectors:
     UPDATE_VECTORS=1 cargo test -q -p archipel-agents --test pi
+    UPDATE_VECTORS=1 cargo test -q -p archipel-agents --test v1 a_v1_adapter
     UPDATE_VECTORS=1 cargo test -q -p archipel-core --test transcripts
     UPDATE_VECTORS=1 cargo test -q -p archipel-server --test daemon every_recorded
 

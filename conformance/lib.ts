@@ -13,7 +13,7 @@ export const root = path.join(here, "..");
 
 export interface AgentConfig {
   /** The agent's entry in the daemon's `config.json`. */
-  daemon: { id: string; profile: string; command: string; args: string[]; env?: Record<string, string> } & JsonObject;
+  daemon: { id: string; profile?: string; command: string; args: string[]; env?: Record<string, string> } & JsonObject;
   /** The cheapest model, selected before any turn that does not test the model itself. */
   cheapModel?: string;
   /** A second cheap model, to tell "kept the choice" from "fell back to the default". */

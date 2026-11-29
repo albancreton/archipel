@@ -66,6 +66,16 @@
       "why": "Pi speaks ACP v1 through it. The recordings in testdata/adapters/pi-v1 were made with this version.",
       "files": ["dist/index.js", "README.md", "package.json"],
       "probe": "pi"
+    },
+    {
+      "id": "antigravity",
+      "registry": "installed",
+      "package": "agy",
+      "current": "1.5.18",
+      "why": "Google's Antigravity CLI. `agy acp` speaks ACP v1 and gets the translation every v1 adapter gets (crates/archipel-agents/src/v1.rs). The recordings in testdata/adapters/antigravity-v1 and the conformance baseline were made with this version. It updates itself, so the version on a machine moves without anyone deciding it.",
+      "files": [],
+      "args": ["acp"],
+      "recording": "testdata/adapters/antigravity-v1/simple.ndjson"
     }
   ]
 }

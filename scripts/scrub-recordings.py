@@ -93,6 +93,9 @@ def walk(value, key=None):
             # The account's plan, wherever an account is described.
             if name == "plan" and isinstance(inner, str) and ("email" in value or "organization" in value or value.get("kind") == "account"):
                 out[name] = "subscription"
+            # Antigravity says which plan the account is on with every new session.
+            elif name == "tier" and isinstance(inner, dict) and key == "antigravity":
+                out[name] = {"name": "Antigravity Plan", "id": "plan"}
             else:
                 out[text(name)] = walk(inner, name)
         return out

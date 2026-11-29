@@ -1,6 +1,6 @@
 # watch: what changed upstream
 
-The library stands on things that move: the ACP v2 schema, the Claude adapter, the Claude Agent SDK, Claude Code, Pi and its adapter. This script looks for new versions of each, puts what changed next to what we use, and can hand that to an agent that writes the report an update starts from.
+The library stands on things that move: the ACP v2 schema, the Claude adapter, the Claude Agent SDK, Claude Code, Pi and its adapter, Antigravity. This script looks for new versions of each, puts what changed next to what we use, and can hand that to an agent that writes the report an update starts from.
 
 It never changes the repository's own files. An update stays a decision.
 
@@ -38,7 +38,9 @@ Set `current` in `sources.json` to the version the library now uses. That is the
 
 ## Adding a source
 
-An entry in `sources.json`: `id`, `registry` (`npm` or `crates`), `package`, `current`, `why` (given to the agent), `files` (patterns: `*` within a folder, `**` across folders), and where they apply `changelog` (a URL, when the package does not carry its changelog), `schema` (an ACP schema inside the package) and `probe` (the agent in `conformance/config.json` that runs this adapter).
+An entry in `sources.json`: `id`, `registry` (`npm`, `crates` or `installed`), `package`, `current`, `why` (given to the agent), `files` (patterns: `*` within a folder, `**` across folders), and where they apply `changelog` (a URL, when the package does not carry its changelog), `schema` (an ACP schema inside the package) and `probe` (the agent in `conformance/config.json` that runs this adapter).
+
+A program that is in no registry and updates itself, as Antigravity's `agy` does, is `"registry": "installed"`: `package` is the program, asked for its version with `--version`. There is nothing to download, so no files are compared. With `args` (what starts it as an ACP adapter) and `recording` (a recording made with `current`), what the installed one says at `initialize` is compared with the recording. Where the program is not installed the source is `absent`, which is not a failure.
 
 ## Running it on a schedule, or from another agent
 

@@ -18,6 +18,8 @@
 //! | a request refused with "authentication required" | the same, and `auth/status_update` |
 //! | `session/load`, which always replays | `session/resume`, replaying only when asked |
 //! | a permission request with `toolCall` | the same with the tool call under `subject` |
+//! | settings are set one at a time, in a session | also taken with `session/new` and `session/resume`, and set once the session is up |
+//! | no way to ask for the settings without a session | `session/options` answers with those the last new session started with, once there was one |
 //!
 //! The parts of the translation are public, so that a profile for one harness (see
 //! [`crate::pi`]) can add what is particular to it and reuse the rest.
@@ -26,7 +28,11 @@ use crate::{Elsewhere, Launcher, Running};
 use archipel_transport::Link;
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
 use serde_json::{Map, Value, json};
-use std::{collections::HashMap, io, sync::Arc};
+use std::{
+    collections::{HashMap, VecDeque},
+    io,
+    sync::Arc,
+};
 
 /// Makes ids for messages. The default is random; tests use a counter.
 pub type Ids = Arc<dyn Fn() -> String + Send + Sync>;
@@ -106,6 +112,8 @@ pub fn welcome(v1: &Value, name: &str) -> Value {
             session.insert(kind.to_owned(), json!({}));
         }
     }
+    // Settings sent with a session's setup are set by the translation (see [`Acp`]).
+    session.insert("options".to_owned(), json!({}));
     let methods: Vec<Value> = v1["authMethods"]
         .as_array()
         .into_iter()
@@ -380,6 +388,19 @@ impl Session {
         self.modes.is_some() && !self.options.iter().any(is_mode)
     }
 
+    /// Whether an entry of a setup request's `configOptions` is still to be set: the session
+    /// has the option, and not at that value. ACP asks that any other entry be ignored.
+    #[must_use]
+    pub fn wants(&self, entry: &Value) -> bool {
+        self.config_options()
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|option| {
+                option["configId"] == entry["configId"] && option["currentValue"] != entry["value"]
+            })
+    }
+
     /// The mode was set, by the daemon or by the adapter.
     pub fn mode_set(&mut self, mode: &Value) {
         if let Some(modes) = &mut self.modes {
@@ -581,6 +602,7 @@ async fn run(mut daemon: Link, mut adapter: Link, known_v1: bool, ids: Ids) {
         asks: HashMap::new(),
         next: 0,
         logged_out: false,
+        defaults: None,
     };
     translator.send(result(&id, translator.welcome()));
     for message in early_adapter {
@@ -628,6 +650,7 @@ enum Call {
     New {
         id: Value,
         cwd: String,
+        settings: VecDeque<Value>,
     },
     Prompt {
         session: String,
@@ -648,11 +671,38 @@ enum Call {
         id: Value,
         session: String,
         replayed: bool,
+        settings: VecDeque<Value>,
+    },
+    /// One of the settings sent with a session's setup is being set. `mode` is the mode asked
+    /// for, when that is done with `session/set_mode`.
+    Apply {
+        setup: Setup,
+        mode: Option<Value>,
     },
     /// The answer goes back to the daemon unchanged.
     Relay {
         id: Value,
     },
+}
+
+/// A `session/new` or `session/resume` that the adapter has answered, and whose settings are
+/// being set before the daemon gets its answer.
+struct Setup {
+    id: Value,
+    session: String,
+    /// `session/new`, whose answer names the session.
+    new: bool,
+    replayed: bool,
+    settings: VecDeque<Value>,
+}
+
+/// The `configOptions` of a setup request.
+fn sent_settings(params: &Value) -> VecDeque<Value> {
+    params["configOptions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into()
 }
 
 /// One v1 adapter with all its sessions.
@@ -669,6 +719,9 @@ struct Translator {
     next: u64,
     /// The adapter said that the user must sign in, and nothing has worked since.
     logged_out: bool,
+    /// The settings the last new session started with, in the v2 shape. v1 cannot be asked
+    /// for them without a session, so this is what `session/options` answers with.
+    defaults: Option<Value>,
 }
 
 impl Translator {
@@ -700,6 +753,64 @@ impl Translator {
             .is_some_and(|value| !matches!(value, Value::Null | Value::Bool(false)))
     }
 
+    /// The v1 request that sets one config option, and the mode asked for when the request is
+    /// `session/set_mode`. `entry` has `configId` and `value`, as `session/set_config_option`
+    /// and the entries of a setup request both do.
+    fn setter(&mut self, session: &str, entry: &Value) -> (&'static str, Value, Option<Value>) {
+        let known = self.sessions.entry(session.to_owned()).or_default();
+        if entry["configId"] == "mode" && known.sets_mode() {
+            let mode = entry["value"].clone();
+            let params = json!({"sessionId": session, "modeId": mode});
+            return ("session/set_mode", params, Some(mode));
+        }
+        let mut params = json!({
+            "sessionId": session,
+            "configId": entry["configId"],
+            "value": entry["value"],
+        });
+        if entry["type"] == "boolean" {
+            params["type"] = "boolean".into();
+        }
+        ("session/set_config_option", params, None)
+    }
+
+    /// Sets the next of a setup request's settings, or answers the request when none is left.
+    /// They are set in the order sent, each once the one before is answered, since one
+    /// setting (the model) may decide what another can be.
+    fn settle(&mut self, mut setup: Setup) {
+        while let Some(entry) = setup.settings.pop_front() {
+            let known = self.sessions.entry(setup.session.clone()).or_default();
+            if known.wants(&entry) {
+                let (method, params, mode) = self.setter(&setup.session, &entry);
+                return self.call(Call::Apply { setup, mode }, method, params);
+            }
+        }
+        let known = self.sessions.entry(setup.session.clone()).or_default();
+        let options = known.config_options();
+        if setup.new {
+            return self.send(result(
+                &setup.id,
+                json!({"sessionId": setup.session, "configOptions": options}),
+            ));
+        }
+        // What ACP asks of a resume: the replay if any, the current state, the answer.
+        let mut updates = Vec::new();
+        if setup.replayed {
+            updates.push(json!({"sessionUpdate": "replay_complete"}));
+        }
+        updates.push(json!({"sessionUpdate": "state_update", "state": "idle", "background": []}));
+        self.emit(&setup.session, updates);
+        self.send(result(&setup.id, json!({ "configOptions": options })));
+    }
+
+    /// Whether settings sent with the session's setup are being set. What the adapter says
+    /// about them meanwhile is taken in but not passed on: the answer will carry them.
+    fn settling(&self, session: &str) -> bool {
+        self.calls
+            .values()
+            .any(|call| matches!(call, Call::Apply { setup, .. } if setup.session == session))
+    }
+
     /// The session whose `session/load` replay is not to be passed on, if `session` is one.
     fn hidden_replay(&self, session: &str) -> bool {
         self.calls.values().any(|call| {
@@ -720,13 +831,18 @@ impl Translator {
                 if params.get("mcpServers").is_none() {
                     params["mcpServers"] = json!([]);
                 }
-                self.call(Call::New { id, cwd }, "session/new", params);
+                let settings = sent_settings(&params);
+                if let Some(object) = params.as_object_mut() {
+                    object.remove("configOptions");
+                }
+                self.call(Call::New { id, cwd, settings }, "session/new", params);
             }
             (Some("session/resume"), Some(id)) => {
                 let Some(session) = session else {
                     return self.send(failure(&id, "expected a sessionId"));
                 };
                 let replayed = params.get("replayFrom").is_some();
+                let settings = sent_settings(&params);
                 let cwd = text(&params, "/cwd").unwrap_or_default().to_owned();
                 let known = self.sessions.contains_key(&session);
                 self.sessions
@@ -737,12 +853,14 @@ impl Translator {
                     asked["mcpServers"] = servers.clone();
                 }
                 if !replayed && known {
-                    self.send(result(&id, json!({}))); // it is already up
+                    // It is already up, with the settings it was given since.
+                    self.send(result(&id, json!({})));
                 } else if !replayed && self.can("/agentCapabilities/sessionCapabilities/resume") {
                     let call = Call::Load {
                         id,
                         session,
                         replayed,
+                        settings,
                     };
                     self.call(call, "session/resume", asked);
                 } else if self.can("/agentCapabilities/loadSession") {
@@ -750,6 +868,7 @@ impl Translator {
                         id,
                         session,
                         replayed,
+                        settings,
                     };
                     self.call(call, "session/load", asked);
                 } else {
@@ -771,19 +890,29 @@ impl Translator {
                 let Some(session) = session else {
                     return self.send(failure(&id, "expected a sessionId"));
                 };
-                let entry = self.sessions.entry(session.clone()).or_default();
-                if params["configId"] == "mode" && entry.sets_mode() {
-                    let mode = params["value"].clone();
-                    let params = json!({"sessionId": session, "modeId": mode});
-                    self.call(Call::Mode { id, session, mode }, "session/set_mode", params);
-                } else {
-                    let params = json!({
-                        "sessionId": session,
-                        "configId": params["configId"],
-                        "value": params["value"],
-                    });
-                    let call = Call::Config { id, session };
-                    self.call(call, "session/set_config_option", params);
+                match self.setter(&session, &params) {
+                    (method, params, Some(mode)) => {
+                        self.call(Call::Mode { id, session, mode }, method, params);
+                    }
+                    (method, params, None) => {
+                        self.call(Call::Config { id, session }, method, params);
+                    }
+                }
+            }
+            // v1 cannot be asked for settings without a session. An open session has its own;
+            // otherwise the answer is what the last new session started with. Before the
+            // first one nothing is known, which is not the same as having no settings.
+            (Some("session/options"), Some(id)) => {
+                let options = session
+                    .and_then(|session| self.sessions.get(&session))
+                    .map(Session::config_options)
+                    .or_else(|| self.defaults.clone());
+                match options {
+                    Some(options) => self.send(result(&id, json!({ "configOptions": options }))),
+                    None => self.send(failure(
+                        &id,
+                        "an ACP v1 adapter says its settings when it starts a session, and none was started yet",
+                    )),
                 }
             }
             // v2 asks every adapter for its sessions. One that keeps no list has none.
@@ -825,9 +954,16 @@ impl Translator {
                 if self.hidden_replay(session) {
                     return; // the replay of a reload nobody asked to see
                 }
+                let quiet = self.settling(session)
+                    && matches!(
+                        text(update, "/sessionUpdate"),
+                        Some("config_option_update" | "current_mode_update")
+                    );
                 let entry = self.sessions.entry(session.to_owned()).or_default();
                 let updates = entry.translate(update, &self.ids);
-                self.emit(session, updates);
+                if !quiet {
+                    self.emit(session, updates);
+                }
             }
             (Some(method), Some(id)) => {
                 self.next += 1;
@@ -859,18 +995,21 @@ impl Translator {
             self.send(json!({"jsonrpc": "2.0", "method": "auth/status_update", "params": {"state": state}}));
         }
         match call {
-            Call::New { id, cwd } => {
+            Call::New { id, cwd, settings } => {
                 let Some(session) = answer.and_then(|answer| text(answer, "/sessionId")) else {
                     return self.send(relay(&id, response));
                 };
                 // The adapter may have spoken about the session before answering.
                 let entry = self.sessions.entry(session.to_owned()).or_default();
                 entry.cwd = cwd;
-                let options = entry.settings(answer.unwrap_or(&Value::Null));
-                self.send(result(
-                    &id,
-                    json!({"sessionId": session, "configOptions": options}),
-                ));
+                self.defaults = Some(entry.settings(answer.unwrap_or(&Value::Null)));
+                self.settle(Setup {
+                    id,
+                    session: session.to_owned(),
+                    new: true,
+                    replayed: false,
+                    settings,
+                });
             }
             Call::Prompt { session } => {
                 let updates = match self.sessions.get_mut(&session) {
@@ -900,23 +1039,34 @@ impl Translator {
                 id,
                 session,
                 replayed,
+                settings,
             } => {
                 let Some(answer) = answer else {
                     return self.send(relay(&id, response));
                 };
                 let entry = self.sessions.entry(session.clone()).or_default();
                 entry.break_stream();
-                let options = entry.settings(answer);
-                // What ACP asks of a resume: the replay if any, the current state, the answer.
-                let mut updates = Vec::new();
-                if replayed {
-                    updates.push(json!({"sessionUpdate": "replay_complete"}));
+                entry.settings(answer);
+                self.settle(Setup {
+                    id,
+                    session,
+                    new: false,
+                    replayed,
+                    settings,
+                });
+            }
+            Call::Apply { setup, mode } => {
+                // A setting the adapter will not take is skipped, as ACP asks.
+                if let Some(answer) = answer {
+                    let entry = self.sessions.entry(setup.session.clone()).or_default();
+                    match mode {
+                        Some(mode) => entry.mode_set(&mode),
+                        None => {
+                            entry.settings(answer);
+                        }
+                    }
                 }
-                updates.push(
-                    json!({"sessionUpdate": "state_update", "state": "idle", "background": []}),
-                );
-                self.emit(&session, updates);
-                self.send(result(&id, json!({ "configOptions": options })));
+                self.settle(setup);
             }
             Call::Relay { id } => self.send(relay(&id, response)),
         }

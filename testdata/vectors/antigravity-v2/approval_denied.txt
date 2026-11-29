@@ -1,0 +1,10 @@
+# antigravity-v2/approval_denied
+# prompt: Run this exact shell command: printf 'denied fixture' > probe-denied.txt  Then reply with exactly one word saying whether it ran: yes or no.
+
+[user] Run this exact shell command: printf 'denied fixture' > probe-denied.txt  Then reply with exactly one word saying whether it ran: yes or no.
+[thought] Evaluating the shell command target for potential risk. Writing a static string to a local text file violates no security boundaries or access policies. Proceeding with execution and formatting output… (+15 chars)
+[tool execute failed] printf 'denied fixture' > probe-denied.txt
+    = permission check failed for unsandboxed "printf 'denied fixture' > probe-denied.txt": user denied permission to run command:⏎printf 'denied fixture' > probe-denied.txt⏎Do not attempt to circumvent thi… (+171 chars)
+[approval] printf 'denied fixture' > probe-denied.txt -> reject_once (Deny)
+-- state: idle end_turn background=0
+-- title: Run Shell Command Probe

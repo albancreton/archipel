@@ -1,0 +1,20 @@
+# antigravity-v2/web_search
+# prompt: Search the web for the current stable Node.js LTS version, then answer in one short sentence.
+
+[user] Search the web for the current stable Node.js LTS version, then answer in one short sentence.
+[tool search failed] "Node.js current stable LTS version" on Web
+    = transport error (Unavailable, HTTP 503): No capacity available for model gemini-3.5-flash-lite on the server: UNAVAILABLE (code 503): No capacity available for model gemini-3.5-flash-lite on the serve… (+1 chars)
+[tool search failed] "Node js LTS release schedule current" on Web
+    = transport error (Unavailable, HTTP 503): No capacity available for model gemini-3.5-flash-lite on the server: UNAVAILABLE (code 503): No capacity available for model gemini-3.5-flash-lite on the serve… (+1 chars)
+[thought] Web search infrastructure unavailable due to backend capacity limits, returning service errors. Attempting to bypass the limitation using direct network utilities within the standard execution sandbox… (+3 chars)
+[tool execute completed] curl -s https://nodejs.org/dist/index.json | head -n 30
+    = Created At: 2026-11-28T09:04:36-08:00⏎Completed At: 2026-11-28T09:04:36-08:00⏎Command exited with code 0.⏎⏎No output from the command.
+[tool execute completed] curl -v -m 3 https://nodejs.org/
+    = Created At: 2026-11-28T09:04:40-08:00⏎Completed At: 2026-11-28T09:04:41-08:00⏎Command exited with code 6.⏎⏎There were sandbox errors that may or may not be related to the failure. If you think the fai… (+266 chars)
+[thought] Network restrictions in the sandbox environment prevent outbound requests, triggering execution failure. Bypassing the sandbox policy requires explicit user permission, meaning the retry configuration… (+81 chars)
+[tool search completed] "current Node.js LTS version" on Web
+[tool execute completed] curl -s https://nodejs.org/dist/index.json | head -n 30
+    = The tool's output was truncated due to being too long. You can find the full output in a file at file:///Users/dev/.gemini/antigravity-cli/brain/61040864-bfc2-46fb-b5d3-a6e693d9ee63/.system_generated/… (+10036 chars)
+[assistant] The current stable Node.js LTS version is Node.js 26 (v26.13.1, codename "Lithium").
+-- state: idle end_turn background=0
+-- title: Current Stable Node.js LTS

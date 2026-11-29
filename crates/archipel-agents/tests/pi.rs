@@ -55,7 +55,7 @@ fn profile(recording: &Transcript, idle: Duration) -> (Pi, Arc<AtomicUsize>) {
 async fn recorded_pi_sessions_come_out_as_acp_v2() {
     let update = std::env::var_os("UPDATE_VECTORS").is_some();
     let mut stale = Vec::new();
-    for (name, recording) in recordings() {
+    for (name, recording) in recordings("pi-v1", 12) {
         let (pi, _) = profile(&recording, Duration::from_secs(3600));
         let mut daemon = Daemon::new(pi.launch().unwrap().link);
         play(&mut daemon, &recording, true).await;
@@ -97,7 +97,7 @@ async fn recorded_pi_sessions_come_out_as_acp_v2() {
         }
 
         let path = testdata().join(format!("transcripts/pi-v2/{name}.ndjson"));
-        let produced = daemon.transcript(&recording);
+        let produced = daemon.transcript(&recording, "the archipel Pi profile");
         if update {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, &produced).unwrap();
@@ -113,7 +113,7 @@ async fn recorded_pi_sessions_come_out_as_acp_v2() {
 
 #[tokio::test]
 async fn an_idle_session_loses_its_process_and_gets_one_back_when_used() {
-    let recording = recordings()
+    let recording = recordings("pi-v1", 12)
         .into_iter()
         .find(|(name, _)| name == "simple")
         .unwrap()
