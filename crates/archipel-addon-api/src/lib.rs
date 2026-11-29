@@ -155,10 +155,11 @@ pub enum Outcome {
 }
 
 impl Outcome {
-    /// Reads a JSON-RPC response (or any object with `result` or `error`).
+    /// Reads a JSON-RPC response (or any object with `result` or `error`). An `error` that
+    /// is `null` is no error: some JSON-RPC libraries write both members.
     #[must_use]
     pub fn of(response: &Value) -> Self {
-        match response.get("error") {
+        match response.get("error").filter(|error| !error.is_null()) {
             Some(error) => Self::Error {
                 code: error.get("code").and_then(Value::as_i64).unwrap_or(-32603),
                 message: error
@@ -858,6 +859,11 @@ mod tests {
 
         // Whatever is missing has a defined reading.
         assert_eq!(Outcome::of(&json!({})), Outcome::Result(Value::Null));
+        assert_eq!(
+            Outcome::of(&json!({"result": 7, "error": null})),
+            Outcome::Result(json!(7)),
+            "an empty error next to a result is no error"
+        );
         assert_eq!(
             Outcome::of(&json!({"error": {}})),
             Outcome::Error {

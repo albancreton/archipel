@@ -435,6 +435,15 @@ async fn a_store_that_fails_is_reported_to_the_apps_and_the_daemon_carries_on() 
             .contains("the disk is full")
     );
 
+    // A request the agent makes of the user cannot be logged either, so no app would see
+    // it. The agent is told why, and not that its session is unknown.
+    let approval = json!({"jsonrpc": "2.0", "id": 88, "method": "session/request_permission",
+        "params": {"sessionId": "s1", "title": "rm", "options": []}});
+    adapter.tx.send(approval).await.unwrap();
+    let refused = next(&mut adapter).await;
+    assert_eq!(refused["id"], 88);
+    assert_eq!(refused["error"]["code"], ext::ERROR_STORAGE, "{refused}");
+
     // A message of the user's is refused with the same code and never reaches the agent:
     // the turn it would start could not be kept.
     let prompt = json!({"sessionId": "s1", "prompt": []});

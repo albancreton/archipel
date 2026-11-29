@@ -30,7 +30,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, watch};
 
 pub use archipel_addon_api as addon;
 pub use archipel_addon_api::Addon;
@@ -82,6 +82,12 @@ impl Builder {
     /// Removes sessions from the log once nobody has touched them for this long. Without this
     /// nothing is removed. The harness keeps its own copy, so a removed session stays listed
     /// and is loaded again when an app opens it.
+    ///
+    /// What comes back is what the harness replays. What only the daemon's log held is lost
+    /// for good: approvals and questions with who answered them, what extensions and addons
+    /// added to the session, and whatever the harness leaves out of its replay (Pi's leaves
+    /// out the reasoning). A session of a harness that cannot list or replay its sessions is
+    /// lost entirely.
     #[must_use]
     pub fn retention(mut self, unused_for: Duration) -> Self {
         self.retention = Some(unused_for);
@@ -135,14 +141,34 @@ impl Builder {
             self.start_timeout,
             self.addons,
         );
-        tokio::spawn(daemon.run(inbox));
+        let task = tokio::spawn(daemon.run(inbox));
+        // The task's end is watched, so that a daemon that is gone can be told from one
+        // that runs. Its state, the store with it, is dropped before this hears of it.
+        let (ended, watched) = watch::channel(None);
+        tokio::spawn(async move {
+            let how = match task.await {
+                Err(error) if error.is_panic() => {
+                    let panic = error.into_panic();
+                    let said = panic
+                        .downcast_ref::<String>()
+                        .map(String::as_str)
+                        .or_else(|| panic.downcast_ref::<&str>().copied());
+                    Ended::Panicked(said.unwrap_or("no message").to_owned())
+                }
+                _ => Ended::Shutdown,
+            };
+            ended.send_replace(Some(how));
+        });
         if retention.is_some() {
-            // Once at start, then every hour.
+            // Once at start, then every hour, until the daemon has ended.
             let ticks = events.clone();
             tokio::spawn(async move {
                 let mut hourly = tokio::time::interval(Duration::from_secs(3600));
                 loop {
-                    hourly.tick().await;
+                    tokio::select! {
+                        _ = hourly.tick() => {}
+                        () = ticks.closed() => return,
+                    }
                     if ticks.send(daemon::Event::Tick).await.is_err() {
                         return;
                     }
@@ -152,15 +178,30 @@ impl Builder {
         Handle {
             events,
             next_client: Arc::new(AtomicU64::new(1)),
+            ended: watched,
         }
     }
 }
 
+/// How a daemon ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ended {
+    /// [`Handle::shutdown`] was called, or the runtime it ran on was stopped.
+    Shutdown,
+    /// Its task panicked, with what the panic said. Addons run in that task, so a panic in
+    /// an addon ends the daemon.
+    Panicked(String),
+}
+
 /// A running daemon. Cloning gives another handle to the same daemon.
+///
+/// The daemon does not stop when its last handle is dropped: it runs until
+/// [`Handle::shutdown`] is called or its runtime stops.
 #[derive(Clone)]
 pub struct Handle {
     events: mpsc::Sender<daemon::Event>,
     next_client: Arc<AtomicU64>,
+    ended: watch::Receiver<Option<Ended>>,
 }
 
 impl Handle {
@@ -170,7 +211,8 @@ impl Handle {
         self.connect_as(link, Scope::Admin);
     }
 
-    /// Serves one app connection that may do what `scope` allows.
+    /// Serves one app connection that may do what `scope` allows. If the daemon has ended,
+    /// the connection is closed at once; [`Handle::ended`] is how a listener learns of that.
     pub fn connect_as(&self, link: Link, scope: Scope) {
         let client = self.next_client.fetch_add(1, Ordering::Relaxed);
         let events = self.events.clone();
@@ -196,16 +238,30 @@ impl Handle {
         });
     }
 
-    /// Stops the daemon and its adapters. Returns once it has stopped.
+    /// Stops the daemon. Returns once its task has ended and its store is closed, so the
+    /// same log can be opened again right after. The adapters' processes have been told to
+    /// stop by then (killed); they are not waited for. On a daemon that has ended already
+    /// this returns at once.
     pub async fn shutdown(&self) {
-        let (done, stopped) = oneshot::channel();
-        if self
-            .events
-            .send(daemon::Event::Shutdown(done))
-            .await
-            .is_ok()
-        {
-            let _ = stopped.await;
-        }
+        let _ = self.events.send(daemon::Event::Shutdown).await;
+        self.ended().await;
+    }
+
+    /// Waits until the daemon's task has ended, and says how. A program that serves
+    /// connections waits for this next to its listeners: after a panic the daemon serves
+    /// nothing, and [`Handle::connect`] only closes what it is given.
+    pub async fn ended(&self) -> Ended {
+        let mut watched = self.ended.clone();
+        let how = watched.wait_for(Option::is_some).await;
+        // No word from the task that watches: the runtime went away under the daemon.
+        how.ok()
+            .and_then(|how| how.clone())
+            .unwrap_or(Ended::Shutdown)
+    }
+
+    /// How the daemon ended, or `None` while it runs.
+    #[must_use]
+    pub fn has_ended(&self) -> Option<Ended> {
+        self.ended.borrow().clone()
     }
 }

@@ -1,5 +1,6 @@
 //! The JSON-RPC messages the daemon builds itself.
 
+use archipel_addon_api::Outcome;
 use archipel_core::log::{LogEntry, Record};
 use archipel_schema::ext;
 use serde_json::{Map, Value, json};
@@ -31,9 +32,10 @@ pub(crate) fn error_with(id: &Value, code: i64, message: &str, data: Value) -> V
 }
 
 /// A response with the same outcome as `response` (its `result` or its `error`), under another id.
+/// An `error` that is `null` is no error: some JSON-RPC libraries write both members.
 pub(crate) fn relay(id: &Value, response: &Value) -> Value {
     let mut relayed = json!({"jsonrpc": "2.0", "id": id});
-    match response.get("error") {
+    match response.get("error").filter(|error| !error.is_null()) {
         Some(error) => relayed["error"] = error.clone(),
         None => relayed["result"] = response.get("result").cloned().unwrap_or(Value::Null),
     }
@@ -141,11 +143,111 @@ pub(crate) fn own_update(mut update: Value) -> Value {
     update
 }
 
-/// The answer given on the user's behalf when a request can no longer reach the agent.
-pub(crate) fn cancelled(method: &str) -> Value {
+/// The answer given on the user's behalf when a request can no longer be answered, as
+/// whoever asked is told. The two requests ACP has a way to decline are declined that way;
+/// any other gets an error.
+pub(crate) fn cancelled(method: &str) -> Outcome {
     match method {
-        "session/request_permission" => json!({"outcome": {"outcome": "cancelled"}}),
-        "elicitation/create" => json!({"action": "cancel"}),
-        _ => json!({"code": -32800, "message": "the request was cancelled"}),
+        "session/request_permission" => {
+            Outcome::Result(json!({"outcome": {"outcome": "cancelled"}}))
+        }
+        "elicitation/create" => Outcome::Result(json!({"action": "cancel"})),
+        _ => Outcome::Error {
+            code: -32800,
+            message: "the request was cancelled".to_owned(),
+            data: None,
+        },
+    }
+}
+
+/// An outcome as the log records it: the result, or the error.
+pub(crate) fn as_logged(outcome: &Outcome) -> Value {
+    let json = outcome.to_json();
+    let body = json.get("result").or_else(|| json.get("error"));
+    body.cloned().unwrap_or(Value::Null)
+}
+
+/// [`cancelled`] as the log records it.
+pub(crate) fn cancelled_as_logged(method: &str) -> Value {
+    as_logged(&cancelled(method))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_relayed_response_keeps_its_outcome_under_the_new_id() {
+        let id = json!("ours");
+        let result = relay(
+            &id,
+            &json!({"jsonrpc": "2.0", "id": 1, "result": {"ok": true}}),
+        );
+        assert_eq!(
+            result,
+            json!({"jsonrpc": "2.0", "id": "ours", "result": {"ok": true}})
+        );
+        let error = json!({"code": -32000, "message": "no", "data": 1});
+        let refused = relay(&id, &json!({"id": 1, "error": error}));
+        assert_eq!(
+            refused,
+            json!({"jsonrpc": "2.0", "id": "ours", "error": error})
+        );
+        // Both members, with the unused one empty: the result counts.
+        let both = relay(&id, &json!({"id": 1, "result": 7, "error": null}));
+        assert_eq!(both, json!({"jsonrpc": "2.0", "id": "ours", "result": 7}));
+        // Neither: an empty result, never an error.
+        assert_eq!(relay(&id, &json!({}))["result"], Value::Null);
+        assert_eq!(relay(&id, &json!("odd"))["result"], Value::Null);
+    }
+
+    #[test]
+    fn a_position_is_added_whatever_the_meta_was() {
+        let entry = LogEntry {
+            seq: 7,
+            session_id: "child".to_owned(),
+            record: Record::Update {
+                update: json!({"sessionUpdate": "x"}),
+            },
+        };
+        let position = json!({"seq": 7, "rootSessionId": "root"});
+        for (params, expected) in [
+            (json!({}), json!({"_meta": {"archipel": position}})),
+            (
+                json!({"_meta": "odd"}),
+                json!({"_meta": {"archipel": position}}),
+            ),
+            (
+                json!({"_meta": {"other": 1, "archipel": {"origin": "addon"}}}),
+                json!({"_meta": {"other": 1, "archipel": {"origin": "addon", "seq": 7, "rootSessionId": "root"}}}),
+            ),
+            // Params that are no object cannot carry one, and are left as they are.
+            (json!([1]), json!([1])),
+        ] {
+            assert_eq!(with_position(params, "root", &entry), expected);
+        }
+        // In the session's own log there is no root to name.
+        let own = with_position(json!({}), "child", &entry);
+        assert_eq!(own, json!({"_meta": {"archipel": {"seq": 7}}}));
+    }
+
+    #[test]
+    fn a_cancellation_has_the_form_its_request_expects() {
+        let declined = json!({"outcome": {"outcome": "cancelled"}});
+        assert_eq!(
+            cancelled("session/request_permission"),
+            Outcome::Result(declined.clone())
+        );
+        assert_eq!(cancelled_as_logged("session/request_permission"), declined);
+        assert_eq!(
+            cancelled_as_logged("elicitation/create"),
+            json!({"action": "cancel"})
+        );
+        let other = cancelled("_x/something");
+        assert!(matches!(other, Outcome::Error { code: -32800, .. }));
+        assert_eq!(
+            cancelled_as_logged("_x/something"),
+            json!({"code": -32800, "message": "the request was cancelled"})
+        );
     }
 }

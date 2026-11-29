@@ -72,7 +72,7 @@ use std::{
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 
 /// How many updates for a session the daemon does not know yet are kept while `session/new` is
 /// still being answered.
@@ -120,7 +120,7 @@ pub(crate) enum Event {
         agent: String,
         id: u64,
     },
-    Shutdown(oneshot::Sender<()>),
+    Shutdown,
 }
 
 pub(crate) struct Daemon {
@@ -615,6 +615,18 @@ fn now() -> u64 {
         .map_or(0, |since| since.as_millis() as u64)
 }
 
+/// A message's params, taken out for a hook to change.
+fn take_params(message: &mut Value) -> Value {
+    message.get_mut("params").map_or(Value::Null, Value::take)
+}
+
+/// Puts a message's params back. One that had none still has none, unless the hook made some.
+fn put_params(message: &mut Value, params: Value) {
+    if !params.is_null() || message.get("params").is_some() {
+        message["params"] = params;
+    }
+}
+
 fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
     value.pointer(pointer).and_then(Value::as_str)
 }
@@ -707,11 +719,8 @@ impl Daemon {
                 Event::AgentClosed { agent, generation } => {
                     self.agent_stopped(&agent, generation, "the agent process stopped");
                 }
-                Event::Shutdown(done) => {
-                    self.agents.clear();
-                    let _ = done.send(());
-                    return;
-                }
+                // Whoever asked waits for this task to end, which is when the store is closed.
+                Event::Shutdown => return,
             }
         }
     }
@@ -888,7 +897,7 @@ impl Daemon {
                 let message = &mut edge.message;
                 match &edge.kind {
                     EdgeKind::Request => {
-                        let mut params = message["params"].take();
+                        let mut params = take_params(message);
                         let shown = &mut addon::AppRequest {
                             id,
                             app,
@@ -897,7 +906,7 @@ impl Daemon {
                             params: &mut params,
                         };
                         let verdict = addon.app_request(cx, shown);
-                        message["params"] = params;
+                        put_params(message, params);
                         verdict
                     }
                     EdgeKind::Response(method, params) => {
@@ -915,7 +924,7 @@ impl Daemon {
                         step_of_flow(flow)
                     }
                     EdgeKind::Notification => {
-                        let mut params = message["params"].take();
+                        let mut params = take_params(message);
                         let shown = &mut addon::AppNotification {
                             id,
                             app,
@@ -924,7 +933,7 @@ impl Daemon {
                             params: &mut params,
                         };
                         let keep = addon.app_notification(cx, shown);
-                        message["params"] = params;
+                        put_params(message, params);
                         step_of_keep(keep)
                     }
                     EdgeKind::Answer => {
@@ -942,7 +951,7 @@ impl Daemon {
                     }
                     EdgeKind::Push => {
                         let request = message.get("id").cloned();
-                        let mut params = message["params"].take();
+                        let mut params = take_params(message);
                         let shown = &mut addon::ToApp {
                             id,
                             app,
@@ -952,7 +961,7 @@ impl Daemon {
                             params: &mut params,
                         };
                         let keep = addon.to_app(cx, shown);
-                        message["params"] = params;
+                        put_params(message, params);
                         step_of_keep(keep)
                     }
                 }
@@ -1172,6 +1181,9 @@ impl Daemon {
                     ext::NOTIFICATION_REQUEST_RESOLVED,
                     ext::NOTIFICATION_SESSIONS_UPDATED,
                     ext::NOTIFICATION_SESSIONS_REMOVED,
+                    ext::NOTIFICATION_SESSION_ERROR,
+                    ext::METHOD_EXTENSION_REGISTER,
+                    ext::METHOD_SESSION_APPEND,
                 ],
                 "scope": self.scope(client),
                 "namespaces": self.extensions.keys().collect::<Vec<_>>(),
@@ -1579,7 +1591,7 @@ impl Daemon {
         if let Some(session) = session {
             // An addon that asked the user something is told; an adapter is too.
             for (_, pending) in session.pending {
-                let outcome = cancelled(&pending.ask.method);
+                let outcome = wire::cancelled(&pending.ask.method);
                 self.deliver(&agent_id, &pending.ask.asker, &outcome);
             }
             for (client, message) in session.queued {
@@ -1616,10 +1628,10 @@ impl Daemon {
                     self.fail(&agent, sent.call, gone);
                 }
                 Some((agent, HeldWhat::Ask(ask))) => {
-                    self.deliver(&agent, &ask.asker, &cancelled(&ask.method));
+                    self.deliver(&agent, &ask.asker, &wire::cancelled(&ask.method));
                 }
                 Some((agent, HeldWhat::Answer(answered))) => {
-                    let outcome = cancelled(&answered.ask.method);
+                    let outcome = wire::cancelled(&answered.ask.method);
                     self.deliver(&agent, &answered.ask.asker, &outcome);
                 }
                 _ => {}
@@ -1781,7 +1793,7 @@ impl Daemon {
                 && !session.pending.contains_key(request_id.as_str())
             {
                 // Unanswered, but its adapter is gone: nobody can answer it any more.
-                *outcome = Some(wire::cancelled(method));
+                *outcome = Some(wire::cancelled_as_logged(method));
             }
             messages.push(wire::entry(root, &entry));
         }
@@ -2549,7 +2561,7 @@ impl Daemon {
         // Whatever was in flight when the previous daemon stopped is over.
         for request in unanswered.values() {
             if let Record::Request { method, .. } = &request.record {
-                let outcome = wire::cancelled(method);
+                let outcome = wire::cancelled_as_logged(method);
                 self.resolve(session_id, request, outcome, Some("daemon".to_owned()));
             }
         }
@@ -2702,11 +2714,11 @@ impl Daemon {
             } = &pending.entry.record
             {
                 self.requests.remove(request_id);
-                let outcome = wire::cancelled(method);
+                let outcome = wire::cancelled_as_logged(method);
                 self.resolve(root, &pending.entry, outcome, Some("daemon".to_owned()));
             }
             // An addon that asked is told; an adapter that asked is gone.
-            let outcome = cancelled(&pending.ask.method);
+            let outcome = wire::cancelled(&pending.ask.method);
             self.deliver(&agent_id, &pending.ask.asker, &outcome);
         }
         if was_busy {
@@ -3095,7 +3107,7 @@ impl Daemon {
             .get_mut(&root)
             .and_then(|session| session.pending.shift_remove(&request_id));
         if let Some(pending) = pending {
-            let outcome = wire::cancelled(&pending.ask.method);
+            let outcome = wire::cancelled_as_logged(&pending.ask.method);
             let by = format!("addon {}", self.addon_id(index));
             self.resolve(&root, &pending.entry, outcome, Some(by));
         }
@@ -3497,10 +3509,22 @@ impl Daemon {
             return self.answered_by(agent_id, index, ask, outcome);
         }
         let Some(entry) = self.log_ask(&ask) else {
-            let outcome = addon::Outcome::Error {
-                code: wire::METHOD_NOT_FOUND,
-                message: "the request names no session the daemon knows".to_owned(),
-                data: None,
+            let known =
+                text(&ask.params, "/sessionId").is_some_and(|id| self.roots.contains_key(id));
+            let outcome = if known {
+                // The session is there; its log is not. A request that is not in the log
+                // is shown to nobody, so nobody could answer it.
+                addon::Outcome::Error {
+                    code: ext::ERROR_STORAGE,
+                    message: "the session log cannot be written, so the request cannot be put to the user".to_owned(),
+                    data: None,
+                }
+            } else {
+                addon::Outcome::Error {
+                    code: wire::METHOD_NOT_FOUND,
+                    message: "the request names no session the daemon knows".to_owned(),
+                    data: None,
+                }
             };
             return self.deliver(agent_id, &ask.asker, &outcome);
         };
@@ -3578,15 +3602,11 @@ impl Daemon {
             && let Some(root) = self.roots.get(&entry.session_id).cloned()
         {
             if taken {
-                let outcome = answer
-                    .get("result")
-                    .or_else(|| answer.get("error"))
-                    .cloned()
-                    .unwrap_or(Value::Null);
+                let outcome = wire::as_logged(&answered.outcome);
                 self.resolve(&root, entry, outcome, answered.by);
             } else {
                 // The adapter did not get the answer, so the log does not say it was given.
-                let outcome = wire::cancelled(&answered.ask.method);
+                let outcome = wire::cancelled_as_logged(&answered.ask.method);
                 self.resolve(&root, entry, outcome, Some("daemon".to_owned()));
             }
         }
@@ -3947,7 +3967,7 @@ impl Daemon {
                     unanswered.push(*sent);
                 }
                 Some(HeldWhat::Ask(ask)) => {
-                    self.deliver(agent_id, &ask.asker, &cancelled(&ask.method));
+                    self.deliver(agent_id, &ask.asker, &wire::cancelled(&ask.method));
                 }
                 Some(HeldWhat::Answer(answered)) => {
                     let method = &answered.ask.method;
@@ -3955,9 +3975,9 @@ impl Daemon {
                         && let Some(root) = self.roots.get(&entry.session_id).cloned()
                     {
                         let by = Some("daemon".to_owned());
-                        self.resolve(&root, entry, wire::cancelled(method), by);
+                        self.resolve(&root, entry, wire::cancelled_as_logged(method), by);
                     }
-                    self.deliver(agent_id, &answered.ask.asker, &cancelled(method));
+                    self.deliver(agent_id, &answered.ask.asker, &wire::cancelled(method));
                 }
                 _ => {}
             }
@@ -4010,15 +4030,6 @@ impl Release {
             Self::Outcome(outcome) => outcome,
             Self::Discard => dropped,
         }
-    }
-}
-
-/// What whoever asked the user is told when the request can no longer be answered.
-fn cancelled(method: &str) -> addon::Outcome {
-    let outcome = wire::cancelled(method);
-    match method {
-        "session/request_permission" | "elicitation/create" => addon::Outcome::Result(outcome),
-        _ => addon::Outcome::of(&json!({ "error": outcome })),
     }
 }
 
