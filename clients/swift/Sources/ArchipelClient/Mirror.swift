@@ -27,7 +27,11 @@ public enum Archipel {
 /// A client's copy of one session, including its subagents' child sessions.
 public struct Mirror: Equatable, Sendable {
     public var conversation = Conversation()
-    /// The newest sequence number applied. Sent as `afterSeq` when attaching again.
+    /// The newest sequence number received. Sent as `afterSeq` when attaching again.
+    ///
+    /// It also counts a message that `received` could not apply. Such a message changes
+    /// nothing, and it would fail the same way if the daemon sent it again, so the mirror goes
+    /// on from after it instead of asking for it at every reconnect.
     public var seq = 0
 
     public init() {}

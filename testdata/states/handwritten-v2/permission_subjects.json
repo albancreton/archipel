@@ -1,0 +1,275 @@
+{
+  "sessions": {
+    "5a1c0000-0000-4000-8000-000000000001": {
+      "collections": {
+        "userMessage": {
+          "u1": {
+            "messageId": "u1",
+            "content": [
+              {
+                "type": "text",
+                "text": "Ask for permission in every way ACP allows."
+              }
+            ]
+          }
+        },
+        "toolCall": {
+          "t1": {
+            "toolCallId": "t1",
+            "title": "touch a.txt",
+            "kind": "execute"
+          }
+        }
+      },
+      "values": {
+        "configOptions": [],
+        "state": {
+          "state": "requires_action",
+          "background": []
+        }
+      },
+      "timeline": [
+        {
+          "target": "userMessage",
+          "id": "u1"
+        },
+        {
+          "target": "toolCall",
+          "id": "t1"
+        },
+        {
+          "target": "request",
+          "id": "10"
+        },
+        {
+          "target": "request",
+          "id": "11"
+        },
+        {
+          "target": "request",
+          "id": "12"
+        },
+        {
+          "target": "request",
+          "id": "13"
+        },
+        {
+          "target": "request",
+          "id": "14"
+        },
+        {
+          "target": "request",
+          "id": "req-15"
+        },
+        {
+          "target": "request",
+          "id": "16"
+        }
+      ],
+      "requests": {
+        "10": {
+          "method": "session/request_permission",
+          "params": {
+            "sessionId": "5a1c0000-0000-4000-8000-000000000001",
+            "title": "touch a.txt",
+            "subject": {
+              "type": "tool_call",
+              "toolCall": {
+                "toolCallId": "t1",
+                "title": "touch a.txt",
+                "kind": "execute"
+              }
+            },
+            "options": [
+              {
+                "optionId": "allow-once",
+                "name": "Yes",
+                "kind": "allow_once"
+              },
+              {
+                "optionId": "reject",
+                "name": "No",
+                "kind": "reject_once"
+              }
+            ]
+          },
+          "outcome": {
+            "outcome": {
+              "outcome": "selected",
+              "optionId": "allow-once"
+            }
+          }
+        },
+        "11": {
+          "method": "session/request_permission",
+          "params": {
+            "sessionId": "5a1c0000-0000-4000-8000-000000000001",
+            "title": "rm -rf build",
+            "subject": {
+              "type": "command",
+              "command": "rm -rf build",
+              "cwd": "/work/probe"
+            },
+            "options": [
+              {
+                "optionId": "allow-once",
+                "name": "Yes",
+                "kind": "allow_once"
+              },
+              {
+                "optionId": "reject",
+                "name": "No",
+                "kind": "reject_once"
+              }
+            ]
+          },
+          "outcome": {
+            "outcome": {
+              "outcome": "selected",
+              "optionId": "reject"
+            }
+          }
+        },
+        "12": {
+          "method": "session/request_permission",
+          "params": {
+            "sessionId": "5a1c0000-0000-4000-8000-000000000001",
+            "title": "make",
+            "subject": {
+              "type": "command",
+              "command": "make",
+              "cwd": "/work/probe",
+              "toolCallId": "t1",
+              "terminalId": "term1"
+            },
+            "options": [
+              {
+                "optionId": "allow-once",
+                "name": "Yes",
+                "kind": "allow_once"
+              },
+              {
+                "optionId": "reject",
+                "name": "No",
+                "kind": "reject_once"
+              }
+            ]
+          },
+          "outcome": {
+            "outcome": {
+              "outcome": "selected",
+              "optionId": "allow-once"
+            }
+          }
+        },
+        "13": {
+          "method": "session/request_permission",
+          "params": {
+            "sessionId": "5a1c0000-0000-4000-8000-000000000001",
+            "title": "May I go on?",
+            "description": "Nothing in particular.",
+            "options": [
+              {
+                "optionId": "allow-once",
+                "name": "Yes",
+                "kind": "allow_once"
+              },
+              {
+                "optionId": "reject",
+                "name": "No",
+                "kind": "reject_once"
+              }
+            ]
+          },
+          "outcome": {
+            "outcome": {
+              "outcome": "selected",
+              "optionId": "allow-once"
+            }
+          }
+        },
+        "14": {
+          "method": "session/request_permission",
+          "params": {
+            "sessionId": "5a1c0000-0000-4000-8000-000000000001",
+            "title": "May I go on, again?",
+            "subject": null,
+            "options": [
+              {
+                "optionId": "allow-once",
+                "name": "Yes",
+                "kind": "allow_once"
+              },
+              {
+                "optionId": "reject",
+                "name": "No",
+                "kind": "reject_once"
+              }
+            ]
+          },
+          "outcome": {
+            "outcome": {
+              "outcome": "cancelled"
+            }
+          }
+        },
+        "req-15": {
+          "method": "session/request_permission",
+          "params": {
+            "sessionId": "5a1c0000-0000-4000-8000-000000000001",
+            "title": "Open the pod bay doors",
+            "subject": {
+              "type": "_custom",
+              "door": "pod bay"
+            },
+            "options": [
+              {
+                "optionId": "allow-once",
+                "name": "Yes",
+                "kind": "allow_once"
+              },
+              {
+                "optionId": "reject",
+                "name": "No",
+                "kind": "reject_once"
+              }
+            ]
+          },
+          "outcome": {
+            "outcome": {
+              "outcome": "selected",
+              "optionId": "reject"
+            }
+          }
+        },
+        "16": {
+          "method": "session/request_permission",
+          "params": {
+            "sessionId": "5a1c0000-0000-4000-8000-000000000001",
+            "title": "curl example.com",
+            "subject": {
+              "type": "command",
+              "command": "curl example.com",
+              "cwd": "/work/probe"
+            },
+            "options": [
+              {
+                "optionId": "allow-once",
+                "name": "Yes",
+                "kind": "allow_once"
+              },
+              {
+                "optionId": "reject",
+                "name": "No",
+                "kind": "reject_once"
+              }
+            ]
+          },
+          "outcome": null
+        }
+      },
+      "events": [],
+      "unknown": []
+    }
+  }
+}

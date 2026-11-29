@@ -71,6 +71,56 @@ final class StateTests: XCTestCase {
         XCTAssertEqual(conversation.json, json)
         XCTAssertEqual(try JSON(parsing: json.text), json)
     }
+
+    // What no recording can hold: messages that cannot be applied.
+
+    func testAChunkWhoseContentIsNullIsRefusedAndLeavesNoNullBlock() throws {
+        var state = SessionState()
+        try state.applyUpdate(["sessionUpdate": "agent_message_chunk", "messageId": "m1", "content": ["type": "text", "text": "a"]])
+        let before = state
+        XCTAssertThrowsError(try state.applyUpdate(["sessionUpdate": "agent_message_chunk", "messageId": "m1", "content": .null]))
+        XCTAssertEqual(state, before)
+    }
+
+    func testAnUpdateThatCannotBeAppliedWholeChangesNothing() throws {
+        var rules = RuleSet.pinned
+        rules.updates["both"] = Rules(session: [
+            StateRule(action: .replace, target: "first", id: nil, field: nil, value: "first"),
+            StateRule(action: .upsert, target: "second", id: "secondId", field: nil, value: nil),
+        ])
+        var state = SessionState()
+        XCTAssertThrowsError(try state.applyUpdate(["sessionUpdate": "both", "first": 1], rules: rules))
+        XCTAssertEqual(state, SessionState())
+        try state.applyUpdate(["sessionUpdate": "both", "first": 1, "secondId": "x"], rules: rules)
+        XCTAssertEqual(state.values["first"], 1)
+        XCTAssertEqual(state.timeline.count, 1)
+    }
+
+    func testARequestAboutACommandReachesTheMirrorLiveAndInAReplay() throws {
+        func params(_ seq: Int) -> JSON {
+            [
+                "sessionId": "s", "title": "make",
+                "subject": ["type": "command", "command": "make", "cwd": "/work"],
+                "options": [["optionId": "y", "kind": "allow_once", "name": "Yes"]],
+                "_meta": ["archipel": ["seq": .number(Double(seq))]],
+            ]
+        }
+        var live = Mirror()
+        try live.received(["jsonrpc": "2.0", "id": "r1", "method": "session/request_permission", "params": params(1)])
+        XCTAssertEqual(live.conversation.root?.pendingRequests.count, 1)
+
+        var replayed = Mirror()
+        try replayed.received([
+            "jsonrpc": "2.0", "method": .string(Archipel.requestResolved),
+            "params": [
+                "sessionId": "s", "requestId": "r1", "method": "session/request_permission", "params": params(1),
+                "outcome": ["outcome": ["outcome": "cancelled"]], "_meta": ["archipel": ["seq": 2]],
+            ],
+        ])
+        XCTAssertEqual(replayed.conversation.root?.requests.count, 1)
+        XCTAssertEqual(replayed.conversation.root?.pendingRequests.count, 0)
+        XCTAssertEqual(replayed.seq, 2)
+    }
 }
 
 /// Where two JSON values first differ, or nil when they are equal. Easier to read than both values.

@@ -5,15 +5,20 @@
 use archipel_core::{
     log::{LogEntry, Record, condense},
     render,
-    state::SessionState,
+    state::{Direction, SessionState},
     transcript::Transcript,
 };
 use archipel_schema::{acp, rules::RuleSet};
 use indexmap::IndexMap;
 use std::{
+    collections::{BTreeSet, HashMap},
     fs,
     path::{Path, PathBuf},
 };
+
+/// The set of transcripts that were written by hand, to hold what ACP allows and no harness
+/// has sent yet. The other sets are recordings.
+const HANDWRITTEN: &str = "handwritten-v2/";
 
 fn testdata() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata")
@@ -66,35 +71,142 @@ fn reduce<'a>(
     sessions
 }
 
-/// The transcript's updates as log entries, numbered from 1.
+/// An id as the log holds it, whether it was sent as a number or as text.
+fn id_of(message: &serde_json::Value) -> Option<String> {
+    match message.get("id")? {
+        serde_json::Value::String(text) => Some(text.clone()),
+        serde_json::Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+/// The transcript as the daemon logs it, numbered from 1: the updates, the requests of the
+/// agent, and the answers they got.
 fn log_of(transcript: &Transcript) -> Vec<LogEntry> {
-    transcript
-        .updates()
+    let mut records: Vec<(String, Record)> = Vec::new();
+    // The session and method of each request that has no answer yet.
+    let mut asked: HashMap<String, (String, String)> = HashMap::new();
+    for frame in &transcript.frames {
+        let message = &frame.m;
+        let method = message.get("method").and_then(|method| method.as_str());
+        let session_id = message
+            .pointer("/params/sessionId")
+            .and_then(|id| id.as_str());
+        match (frame.dir, method, id_of(message)) {
+            (Direction::In, Some("session/update"), None) => {
+                if let (Some(session_id), Some(update)) =
+                    (session_id, message.pointer("/params/update"))
+                {
+                    let update = update.clone();
+                    records.push((session_id.to_owned(), Record::Update { update }));
+                }
+            }
+            (Direction::In, Some(method), Some(id)) => {
+                let Some(session_id) = session_id else {
+                    continue;
+                };
+                asked.insert(id.clone(), (session_id.to_owned(), method.to_owned()));
+                records.push((
+                    session_id.to_owned(),
+                    Record::Request {
+                        request_id: id,
+                        method: method.to_owned(),
+                        params: message["params"].clone(),
+                        outcome: None,
+                    },
+                ));
+            }
+            (Direction::Out, None, Some(id)) => {
+                let Some((session_id, method)) = asked.remove(&id) else {
+                    continue;
+                };
+                let outcome = message
+                    .get("result")
+                    .or_else(|| message.get("error"))
+                    .cloned()
+                    .unwrap_or_default();
+                records.push((
+                    session_id,
+                    Record::Resolved {
+                        request_id: id,
+                        method,
+                        outcome,
+                        resolved_by: None,
+                    },
+                ));
+            }
+            _ => {}
+        }
+    }
+    records
+        .into_iter()
         .zip(1..)
-        .map(|((session_id, update), seq)| LogEntry {
+        .map(|((session_id, record), seq)| LogEntry {
             seq,
-            session_id: session_id.to_owned(),
-            record: Record::Update {
-                update: update.clone(),
-            },
+            session_id,
+            record,
         })
         .collect()
 }
 
-/// The state of each session after applying the given entries.
+/// The state of each session after applying the given entries, as a client that gets them
+/// from the daemon applies them.
 fn reduce_log<'a>(
     rules: &RuleSet,
     entries: impl Iterator<Item = &'a LogEntry>,
 ) -> IndexMap<String, SessionState> {
-    reduce(
-        rules,
-        entries.map(|entry| {
-            (
-                entry.session_id.as_str(),
-                entry.update().expect("an update"),
-            )
-        }),
-    )
+    let mut sessions: IndexMap<String, SessionState> = IndexMap::new();
+    for entry in entries {
+        let state = sessions.entry(entry.session_id.clone()).or_default();
+        match &entry.record {
+            Record::Update { update } => {
+                state.apply_update(rules, update).expect("update applies");
+            }
+            Record::Request {
+                request_id,
+                method,
+                params,
+                outcome,
+            } => {
+                state
+                    .apply_request(rules, request_id, method, params)
+                    .expect("request applies");
+                if let Some(outcome) = outcome {
+                    state.resolve_request(request_id, outcome.clone());
+                }
+            }
+            Record::Resolved {
+                request_id,
+                outcome,
+                ..
+            } => {
+                state.resolve_request(request_id, outcome.clone());
+            }
+        }
+    }
+    sessions
+}
+
+/// The files with this extension under a folder of `testdata`, as `set/name`.
+fn names_in(folder: &str, extension: &str) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for set in fs::read_dir(testdata().join(folder))
+        .expect("readable folder")
+        .flatten()
+        .filter(|set| set.path().is_dir())
+    {
+        for file in fs::read_dir(set.path()).expect("readable set").flatten() {
+            let path = file.path();
+            if path.extension().is_some_and(|found| found == extension) {
+                names.insert(format!(
+                    "{}/{}",
+                    set.file_name().to_string_lossy(),
+                    path.file_stem().unwrap().to_string_lossy()
+                ));
+            }
+        }
+    }
+    names
 }
 
 #[test]
@@ -133,12 +245,29 @@ fn rendering_matches_the_vectors() {
         stale.is_empty(),
         "renderings or states differ from testdata/vectors and testdata/states for {stale:?}; run with UPDATE_VECTORS=1 and review the diff"
     );
+    // A transcript that was removed or renamed must not leave its results behind: the other
+    // SDKs would go on being checked against a state that nothing produces.
+    let recorded = names_in("transcripts", "ndjson");
+    for (folder, extension) in [("vectors", "txt"), ("states", "json")] {
+        let left: Vec<_> = names_in(folder, extension)
+            .difference(&recorded)
+            .cloned()
+            .collect();
+        assert!(
+            left.is_empty(),
+            "testdata/{folder} holds files for transcripts that do not exist: {left:?}"
+        );
+    }
 }
 
 #[test]
 fn every_update_kind_is_known_to_the_rules() {
     let rules = RuleSet::pinned();
-    for (name, transcript) in transcripts() {
+    let recordings = transcripts()
+        .into_iter()
+        // The hand-written set holds unknown kinds on purpose.
+        .filter(|(name, _)| !name.starts_with(HANDWRITTEN));
+    for (name, transcript) in recordings {
         for (session_id, state) in reduce(&rules, transcript.updates()) {
             assert!(
                 state.unknown.is_empty(),
@@ -152,12 +281,24 @@ fn every_update_kind_is_known_to_the_rules() {
 #[test]
 fn a_condensed_replay_gives_the_same_state() {
     let rules = RuleSet::pinned();
-    let (mut total, mut kept) = (0, 0);
+    let (mut total, mut kept, mut answered) = (0, 0, 0);
     for (name, transcript) in transcripts() {
         let all = log_of(&transcript);
         let condensed = condense(&rules, &all);
         total += all.len();
         kept += condensed.len();
+        answered += condensed
+            .iter()
+            .filter(|entry| {
+                matches!(
+                    &entry.record,
+                    Record::Request {
+                        outcome: Some(_),
+                        ..
+                    }
+                )
+            })
+            .count();
 
         assert_eq!(
             reduce_log(&rules, all.iter()),
@@ -178,7 +319,11 @@ fn a_condensed_replay_gives_the_same_state() {
         kept < total,
         "condensing removed nothing ({kept} of {total})"
     );
-    println!("condensed {total} updates to {kept}");
+    assert!(
+        answered > 20,
+        "only {answered} requests were folded with their answer"
+    );
+    println!("condensed {total} entries to {kept}");
 }
 
 #[test]
@@ -187,11 +332,13 @@ fn catching_up_from_any_point_gives_the_same_state() {
     for (name, transcript) in transcripts() {
         let all = log_of(&transcript);
         let full = reduce_log(&rules, all.iter());
-        // A client that applied the first half, then gets the condensed rest.
-        let cut = all.len() / 2;
-        let later = condense(&rules, &all[cut..]);
-        let resumed = reduce_log(&rules, all[..cut].iter().chain(later.iter()));
-        assert_eq!(full, resumed, "{name}: catching up from {cut} differs");
+        // A client that applied the first part, then gets the condensed rest. The cuts fall
+        // in the middle of messages, and between requests and their answers.
+        for cut in [all.len() / 4, all.len() / 2, all.len() * 3 / 4] {
+            let later = condense(&rules, &all[cut..]);
+            let resumed = reduce_log(&rules, all[..cut].iter().chain(later.iter()));
+            assert_eq!(full, resumed, "{name}: catching up from {cut} differs");
+        }
     }
 }
 

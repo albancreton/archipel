@@ -14,7 +14,11 @@ use serde_json::Value;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Mirror {
     pub conversation: Conversation,
-    /// The newest sequence number applied. Sent as `afterSeq` when attaching again.
+    /// The newest sequence number received. Sent as `afterSeq` when attaching again.
+    ///
+    /// It also counts a message that [`Mirror::received`] could not apply. Such a message
+    /// changes nothing, and it would fail the same way if the daemon sent it again, so the
+    /// mirror goes on from after it instead of asking for it at every reconnect.
     pub seq: u64,
 }
 
@@ -41,7 +45,8 @@ impl Mirror {
     /// Applies a message from the daemon.
     ///
     /// # Errors
-    /// When a state rule cannot be applied.
+    /// When a state rule cannot be applied. The conversation is then as it was, and `seq`
+    /// has moved past the message.
     pub fn received(
         &mut self,
         rules: &RuleSet,
@@ -75,7 +80,11 @@ impl Mirror {
                     session.apply_request(rules, &id, method, request)?;
                 }
                 let outcome = params.get("outcome").cloned().unwrap_or(Value::Null);
-                session.resolve_request(&id, outcome);
+                if !session.resolve_request(&id, outcome) {
+                    // An answer to a request this mirror never saw, and that does not say
+                    // what the request was. There is nothing to show.
+                    return Ok(Vec::new());
+                }
                 Ok(vec![Change::Item(ItemRef {
                     target: REQUEST_TARGET.to_owned(),
                     id,
@@ -127,4 +136,73 @@ pub fn root_of(message: &Value) -> Option<&str> {
         .pointer("/params/_meta/archipel/rootSessionId")
         .or_else(|| message.pointer("/params/sessionId"))
         .and_then(Value::as_str)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn asked(seq: u64, id: &str, subject: Value) -> Value {
+        json!({"jsonrpc": "2.0", "id": id, "method": "session/request_permission", "params": {
+            "sessionId": "s", "title": "May I?", "subject": subject,
+            "options": [{"optionId": "y", "kind": "allow_once", "name": "Yes"}],
+            "_meta": {"archipel": {"seq": seq}}}})
+    }
+
+    #[test]
+    fn a_request_about_a_command_reaches_the_mirror_live_and_in_a_replay() {
+        let rules = RuleSet::pinned();
+        let command = json!({"type": "command", "command": "make", "cwd": "/work"});
+        let mut live = Mirror::default();
+        live.received(&rules, &asked(1, "r1", command.clone()))
+            .expect("applies");
+        assert_eq!(
+            live.conversation.sessions["s"].pending_requests().count(),
+            1
+        );
+        assert_eq!(live.seq, 1);
+
+        // A replay sends an answered request as its answer, with the request inside.
+        let resolved = json!({"jsonrpc": "2.0", "method": ext::NOTIFICATION_REQUEST_RESOLVED, "params": {
+            "sessionId": "s", "requestId": "r1", "method": "session/request_permission",
+            "params": asked(1, "r1", command)["params"].clone(),
+            "outcome": {"outcome": {"outcome": "cancelled"}}, "_meta": {"archipel": {"seq": 2}}}});
+        let mut replayed = Mirror::default();
+        let changes = replayed.received(&rules, &resolved).expect("applies");
+        assert_eq!(changes.len(), 1);
+        let session = &replayed.conversation.sessions["s"];
+        assert_eq!(session.requests.len(), 1);
+        assert_eq!(session.pending_requests().count(), 0);
+    }
+
+    #[test]
+    fn an_answer_to_a_request_the_mirror_never_saw_is_no_change() {
+        let rules = RuleSet::pinned();
+        let mut mirror = Mirror::default();
+        let resolved = json!({"jsonrpc": "2.0", "method": ext::NOTIFICATION_REQUEST_RESOLVED, "params": {
+            "sessionId": "s", "requestId": "gone", "method": "session/request_permission",
+            "outcome": {"outcome": {"outcome": "cancelled"}}, "_meta": {"archipel": {"seq": 4}}}});
+        assert_eq!(mirror.received(&rules, &resolved), Ok(vec![]));
+        assert!(mirror.conversation.sessions["s"].requests.is_empty());
+        assert_eq!(mirror.seq, 4);
+    }
+
+    #[test]
+    fn a_message_that_cannot_be_applied_changes_nothing_and_is_not_asked_for_again() {
+        let rules = RuleSet::pinned();
+        let mut mirror = Mirror::default();
+        let update = |seq: u64, update: Value| {
+            json!({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": "s", "update": update, "_meta": {"archipel": {"seq": seq}}}})
+        };
+        let good = json!({"sessionUpdate": "agent_message_chunk", "messageId": "m", "content": {"type": "text", "text": "a"}});
+        mirror.received(&rules, &update(1, good)).unwrap();
+        let before = mirror.conversation.clone();
+        // A chunk without its message id.
+        let bad = json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "b"}});
+        assert!(mirror.received(&rules, &update(2, bad)).is_err());
+        assert_eq!(mirror.conversation, before);
+        assert_eq!(mirror.seq, 2, "the next attach asks for what follows");
+    }
 }

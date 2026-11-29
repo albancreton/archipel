@@ -10,6 +10,19 @@ import { RULES, type RuleSet, type Rules, type StateRule } from "./rules.ts";
 const BASE64_FIELDS = new Set(["terminal.output.data"]);
 /** Target name used for approvals and questions in the timeline. */
 export const REQUEST_TARGET = "request";
+/**
+ * The start of every kind that an extension or an addon may add. Only such a kind can carry
+ * its own state rule: otherwise an update could name an ACP target, such as `toolCall` or
+ * `request`, and change entries that are not its own.
+ */
+const OWN_KIND_PREFIX = "x.";
+
+/** What one rule asks for in one message: the entry and the data, read from the message. */
+interface Step {
+  rule: StateRule;
+  id: string | undefined;
+  value: Json;
+}
 
 /** Points at one entry of a collection. */
 export interface ItemRef {
@@ -40,7 +53,10 @@ export class SessionState {
   /** Messages whose kind the rules do not know and that carry no rule of their own. */
   unknown: Json[] = [];
 
-  /** Applies the body of one `session/update` notification. */
+  /**
+   * Applies the body of one `session/update` notification. When it throws, the state is as
+   * it was: an update is applied whole or not at all.
+   */
   applyUpdate(update: Json, rules: RuleSet = RULES): void {
     const kind = isObject(update) ? update["sessionUpdate"] : undefined;
     if (typeof kind !== "string") throw new Error("update has no `sessionUpdate` field");
@@ -48,7 +64,7 @@ export class SessionState {
     if (!known) {
       // Not an ACP kind. An extension's update can carry its own rule.
       const own = ownRule(kind, update);
-      if (own) this.applyRule(kind, own, update);
+      if (own) this.applyRules(kind, { session: [own] }, update);
       else this.unknown.push(update);
       return;
     }
@@ -59,10 +75,25 @@ export class SessionState {
     this.applyRules(kind, known, update);
   }
 
-  /** Records a request from the agent and applies its state rules. */
+  /**
+   * Records a request from the agent and applies its state rules. It never throws.
+   *
+   * The rules of a request say what it is about: a permission request records the tool call
+   * it asks for. A request about something else (a command, nothing, a kind this code does
+   * not know) has no id where the rule looks. The rule then does not apply, and the request
+   * is recorded all the same: the user must still see it and answer it.
+   */
   applyRequest(requestId: string, method: string, params: Json, rules: RuleSet = RULES): void {
-    const known = rules.requests[method];
-    if (known) this.applyRules(method, known, params);
+    const steps: Step[] = [];
+    for (const rule of rules.requests[method]?.session ?? []) {
+      try {
+        const step = plan(method, rule, params);
+        if (step) steps.push(step);
+      } catch {
+        // The rule does not apply to this request.
+      }
+    }
+    for (const step of steps) this.commit(step);
     const isNew = !this.requests.has(requestId);
     this.requests.set(requestId, { method, params, outcome: null });
     if (isNew) this.timeline.push({ target: REQUEST_TARGET, id: requestId });
@@ -92,29 +123,18 @@ export class SessionState {
     return [...this.requests].filter(([, request]) => request.outcome === null);
   }
 
+  /** Applies every rule of a message, or none of them when one cannot be applied. */
   private applyRules(kind: string, rules: Rules, body: Json): void {
-    for (const rule of rules.session ?? []) this.applyRule(kind, rule, body);
+    const steps: Step[] = [];
+    for (const rule of rules.session ?? []) {
+      const step = plan(kind, rule, body);
+      if (step) steps.push(step);
+    }
+    for (const step of steps) this.commit(step);
   }
 
-  private applyRule(kind: string, rule: StateRule, body: Json): void {
-    let id: string | undefined;
-    if (rule.id !== undefined) {
-      id = idString(get(body, rule.id));
-      if (id === undefined) throw new Error(`\`${kind}\` has no id at \`${rule.id}\``);
-    }
-    let value: Json;
-    if (rule.value !== undefined) {
-      const found = get(body, rule.value);
-      if (found === undefined || found === null) {
-        // Optional data that is absent or null leaves the state alone.
-        if (rule.action !== "append") return;
-        if (found === undefined) throw new Error(`\`${kind}\` has no value at \`${rule.value}\``);
-      }
-      value = found as Json;
-    } else {
-      value = withoutKind(body);
-    }
-
+  /** Makes the change a rule was found to ask for. This cannot fail. */
+  private commit({ rule, id, value }: Step): void {
     if (rule.action === "remove") {
       if (id !== undefined) {
         this.collections.get(rule.target)?.delete(id);
@@ -171,20 +191,44 @@ export class SessionState {
   }
 }
 
+/**
+ * Reads from a message what a rule needs, without changing anything. It throws when the
+ * message lacks an id or a value the rule needs; `undefined` means the rule leaves the state
+ * alone for this message.
+ */
+function plan(kind: string, rule: StateRule, body: Json): Step | undefined {
+  let id: string | undefined;
+  if (rule.id !== undefined) {
+    id = idString(get(body, rule.id));
+    if (id === undefined) throw new Error(`\`${kind}\` has no id at \`${rule.id}\``);
+  }
+  if (rule.value === undefined) return { rule, id, value: withoutKind(body) };
+  const found = get(body, rule.value);
+  if (found === undefined || found === null) {
+    // Optional data that is absent or null leaves the state alone. A chunk is not optional:
+    // without it there is nothing to append.
+    if (rule.action !== "append") return undefined;
+    throw new Error(`\`${kind}\` has no value at \`${rule.value}\``);
+  }
+  return { rule, id, value: found };
+}
+
 /** The state rule an update carries for itself under `_meta.archipel.state`, if any. */
 function ownRule(kind: string, update: Json): StateRule | undefined {
+  if (!kind.startsWith(OWN_KIND_PREFIX)) return undefined;
   const rule = get(update, "_meta.archipel.state");
   if (!isObject(rule)) return undefined;
   const action = rule["action"];
   if (action !== "append" && action !== "upsert" && action !== "replace" && action !== "remove") {
     return undefined;
   }
-  const text = (key: string) => (typeof rule[key] === "string" ? (rule[key] as string) : undefined);
   const own: StateRule = { action, target: kind };
-  const [id, field, value] = [text("id"), text("field"), text("value")];
-  if (id !== undefined) own.id = id;
-  if (field !== undefined) own.field = field;
-  if (value !== undefined) own.value = value;
+  for (const key of ["id", "field", "value"] as const) {
+    const path = rule[key];
+    if (typeof path === "string") own[key] = path;
+    // A path that is not text makes the rule unreadable, and the update unknown.
+    else if (path !== undefined && path !== null) return undefined;
+  }
   return own;
 }
 
@@ -196,12 +240,14 @@ function withoutKind(body: Json): Json {
 }
 
 function changeEntry(entry: Json, rule: StateRule, value: Json): Json {
-  if (rule.action === "upsert") return merge(entry, value);
-  if (rule.field === undefined || rule.action === "remove") return value;
+  if (rule.field === undefined) return rule.action === "upsert" ? merge(entry, value) : value;
+  if (rule.action === "remove") return value;
   const object: JsonObject = isObject(entry) ? entry : {};
   if (rule.action === "append") {
     const isBase64 = BASE64_FIELDS.has(`${rule.target}.${rule.field}`);
     set(object, rule.field, append(get(object, rule.field) ?? null, value, isBase64));
+  } else if (rule.action === "upsert") {
+    set(object, rule.field, merge(get(object, rule.field) ?? null, value));
   } else {
     set(object, rule.field, value);
   }
@@ -221,13 +267,14 @@ function merge(entry: Json, incoming: Json): Json {
 /**
  * Appends streamed data to a field.
  *
- * - Text is concatenated. Base64 text is decoded first, so that the result is valid base64.
+ * - Text is concatenated. Base64 text is joined as the bytes it stands for, so that the
+ *   result is valid base64.
  * - A content block is added to a list; two neighbouring text blocks become one.
  */
 function append(slot: Json, value: Json, isBase64: boolean): Json {
   if (typeof value === "string") {
-    if (slot === null) return value;
-    if (typeof slot === "string") return concatText(slot, value, isBase64);
+    if (slot === null) return isBase64 ? joinBase64("", value) : value;
+    if (typeof slot === "string") return isBase64 ? joinBase64(slot, value) : slot + value;
   }
   if (slot === null) return [value];
   if (Array.isArray(slot)) {
@@ -243,18 +290,34 @@ function append(slot: Json, value: Json, isBase64: boolean): Json {
   return [slot, value];
 }
 
-function concatText(existing: string, text: string, isBase64: boolean): string {
-  if (isBase64) {
-    const left = base64Decode(existing);
-    const right = base64Decode(text);
-    if (left && right) {
-      const joined = new Uint8Array(left.length + right.length);
-      joined.set(left);
-      joined.set(right, left.length);
-      return base64Encode(joined);
-    }
+/**
+ * Adds base64 text to base64 text, so that the result stands for the bytes of both.
+ *
+ * Only the last group of four characters of `existing` is read again: it alone can hold
+ * padding. So the cost of a chunk does not grow with the output that came before it.
+ *
+ * Text that is not base64 is taken as the output itself, in UTF-8. The field then stays valid
+ * base64 whatever an adapter sends, and one bad chunk does not hide the rest.
+ */
+function joinBase64(existing: string, text: string): string {
+  const added = base64Decode(text) ?? new TextEncoder().encode(text);
+  let head = existing;
+  let tail: Uint8Array | undefined = new Uint8Array(0);
+  if (existing.length % 4 !== 0) {
+    tail = undefined;
+  } else if (existing.endsWith("=")) {
+    tail = base64Decode(existing.slice(-4));
+    head = existing.slice(0, -4);
   }
-  return existing + text;
+  if (tail === undefined) {
+    // What is there does not end as base64 does: it is plain output too.
+    head = "";
+    tail = new TextEncoder().encode(existing);
+  }
+  const bytes = new Uint8Array(tail.length + added.length);
+  bytes.set(tail);
+  bytes.set(added, tail.length);
+  return head + base64Encode(bytes);
 }
 
 /** Which way a message travelled, seen from the client: `in` is from the agent. */
@@ -264,7 +327,10 @@ export type Direction = "in" | "out";
 export class Conversation {
   /** Sessions by id, in the order they first appeared. The first is the one the user talks to. */
   sessions = new Map<string, SessionState>();
-  /** Requests this side sent and has no answer to yet. */
+  /**
+   * Requests this side sent and has no answer to yet. Only those whose answer changes state
+   * are kept, so that the prompts of a long session do not pile up here.
+   */
   private outgoing = new Map<string, { method: string; sessionId: string | undefined }>();
   /** Requests from the agent, to find their session when the answer goes out. */
   private incoming = new Map<string, string>();
@@ -300,7 +366,7 @@ export class Conversation {
       this.incoming.set(id, sessionId);
       this.session(sessionId).applyRequest(id, method, params, rules);
     } else if (direction === "out" && method !== undefined && id !== undefined) {
-      this.outgoing.set(id, { method, sessionId });
+      if (rules.responses[method]) this.outgoing.set(id, { method, sessionId });
     } else if (direction === "out" && method === undefined && id !== undefined) {
       const session = this.incoming.get(id);
       if (session === undefined) return;
