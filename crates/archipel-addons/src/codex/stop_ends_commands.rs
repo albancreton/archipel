@@ -11,8 +11,8 @@
 use super::{is_codex, state_of};
 use crate::by_session::BySession;
 use archipel_addon_api::{
-    Addon, Agent, Cx, Flow, Info, Keep, Kind, Notification, Outcome, Request, Response, Update,
-    Verdict,
+    Addon, Agent, Cx, Flow, Info, Keep, Kind, Notification, Outcome, RemovedSession, Request,
+    Response, Update, Verdict,
 };
 use serde_json::{Value, json};
 
@@ -135,13 +135,21 @@ impl Addon for StopEndsCommands {
     fn stopped(&mut self, _cx: &mut Cx<'_>, agent: &Agent<'_>, _why: &str) {
         self.turns.stopped(agent);
     }
+
+    /// The daemon no longer has the session: nothing is kept of it, nor of its subagents'
+    /// sessions, whose ids could otherwise be taken for those of sessions to come.
+    fn session_removed(&mut self, _cx: &mut Cx<'_>, session: &RemovedSession<'_>) {
+        for id in crate::by_session::ids_of(session) {
+            self.forget(id);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::tests::{codex, other_codex, update};
     use super::*;
-    use crate::testing::{NoLog, frames, update_of};
+    use crate::testing::{NoLog, frames, removed, update_of};
     use archipel_addon_api::{Effect, Origin};
 
     fn state(state: &str, stop: Option<&str>, background: &[&str]) -> Value {
@@ -409,7 +417,9 @@ mod tests {
             &mut update(1, "s", &mut state("running", None, &[])),
         );
         stop(&mut addon, &mut cx, "s");
-        assert!(addon.forget("s").is_some());
+        assert!(addon.turns.get("s").is_some());
+        addon.session_removed(&mut cx, &removed(codex(), "s", &[]));
+        assert!(addon.turns.get("s").is_none());
         addon.update(
             &mut cx,
             &mut update(2, "s", &mut state("idle", Some("cancelled"), &["t1"])),

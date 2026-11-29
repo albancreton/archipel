@@ -6,7 +6,7 @@
 //! is first said.
 
 use crate::by_session::BySession;
-use archipel_addon_api::{Addon, Agent, Cx, Info, Keep, Kind, Update};
+use archipel_addon_api::{Addon, Agent, Cx, Info, Keep, Kind, RemovedSession, Update};
 use serde_json::json;
 use std::collections::HashSet;
 
@@ -88,13 +88,21 @@ impl Addon for ToolNames {
     fn stopped(&mut self, _cx: &mut Cx<'_>, agent: &Agent<'_>, _why: &str) {
         self.turns.stopped(agent);
     }
+
+    /// The daemon no longer has the session: nothing is kept of it, nor of its subagents'
+    /// sessions, whose ids could otherwise be taken for those of sessions to come.
+    fn session_removed(&mut self, _cx: &mut Cx<'_>, session: &RemovedSession<'_>) {
+        for id in crate::by_session::ids_of(session) {
+            self.forget(id);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::tests::{other_pi, pi, update};
     use super::*;
-    use crate::testing::{NoLog, update_of};
+    use crate::testing::{NoLog, removed, update_of};
     use serde_json::Value;
 
     #[test]
@@ -179,7 +187,11 @@ mod tests {
         let mut late = later();
         addon.update(&mut cx, &mut update_of(other, 3, "t", &mut late));
         assert_eq!(late, later());
-        addon.forget("t");
+        // A session the daemon dropped goes with its subagents' sessions.
+        addon.update(&mut cx, &mut update_of(other, 4, "t.child", &mut first()));
+        let subagents = ["t.child".to_owned()];
+        addon.session_removed(&mut cx, &removed(other, "t", &subagents));
         assert!(addon.turns.get("t").is_none());
+        assert!(addon.turns.get("t.child").is_none());
     }
 }

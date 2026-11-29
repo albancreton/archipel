@@ -1,6 +1,6 @@
 //! What the addons' tests share.
 
-use archipel_addon_api::{Agent, Origin, Sessions, Update};
+use archipel_addon_api::{Agent, Origin, Removal, RemovedSession, Sessions, Update};
 use serde_json::Value;
 
 pub struct NoLog;
@@ -41,6 +41,20 @@ pub fn update_of<'a>(
         from: Origin::Adapter,
         session_id: session,
         update: body,
+    }
+}
+
+/// The session `session` of `agent`, deleted with the sessions of its subagents.
+pub fn removed<'a>(
+    agent: Agent<'static>,
+    session: &'a str,
+    subagents: &'a [String],
+) -> RemovedSession<'a> {
+    RemovedSession {
+        session_id: session,
+        subagents,
+        agent,
+        why: Removal::Deleted,
     }
 }
 

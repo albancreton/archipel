@@ -8,7 +8,7 @@
 
 use crate::by_session::BySession;
 use archipel_addon_api::{
-    Addon, Agent, Cx, Flow, Info, Keep, Kind, Request, Response, Update, Verdict,
+    Addon, Agent, Cx, Flow, Info, Keep, Kind, RemovedSession, Request, Response, Update, Verdict,
 };
 use serde_json::json;
 
@@ -127,6 +127,14 @@ impl Addon for OwnNotices {
     fn stopped(&mut self, _cx: &mut Cx<'_>, agent: &Agent<'_>, _why: &str) {
         self.sessions.stopped(agent);
     }
+
+    /// The daemon no longer has the session: nothing is kept of it, nor of its subagents'
+    /// sessions, whose ids could otherwise be taken for those of sessions to come.
+    fn session_removed(&mut self, _cx: &mut Cx<'_>, session: &RemovedSession<'_>) {
+        for id in crate::by_session::ids_of(session) {
+            self.forget(id);
+        }
+    }
 }
 
 /// Pi announces its queue as assistant text: "Queued message (position 1)." and
@@ -139,7 +147,7 @@ fn is_queue_notice(text: &str) -> bool {
 mod tests {
     use super::super::tests::{other_pi, pi, update};
     use super::*;
-    use crate::testing::{NoLog, agent, update_of};
+    use crate::testing::{NoLog, agent, removed, update_of};
     use archipel_addon_api::{Origin, Outcome};
     use serde_json::Value;
 
@@ -292,7 +300,9 @@ mod tests {
         );
         // The banner left a cut behind, which a forgotten session does not keep.
         assert!(addon.sessions.get("s").is_some());
-        addon.forget("s");
+        addon.session_removed(&mut cx, &removed(pi(), "s", &[]));
         assert!(addon.sessions.get("s").is_none());
+        // The other session is not the one that was dropped.
+        assert!(addon.sessions.get("t").is_some());
     }
 }

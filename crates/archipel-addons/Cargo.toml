@@ -11,5 +11,11 @@ archipel-addon-api = { path = "../archipel-addon-api" }
 base64 = "0.23.1"
 serde_json = "1.0.154"
 
+[dev-dependencies]
+archipel-agents = { path = "../archipel-agents" }
+archipel-server = { path = "../archipel-server" }
+archipel-transport = { path = "../archipel-transport" }
+tokio = { version = "1.54.1", features = ["rt", "macros", "time", "sync"] }
+
 [lints]
 workspace = true

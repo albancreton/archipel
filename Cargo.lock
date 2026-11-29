@@ -45,8 +45,12 @@ name = "archipel-addons"
 version = "0.2.0"
 dependencies = [
  "archipel-addon-api",
+ "archipel-agents",
+ "archipel-server",
+ "archipel-transport",
  "base64",
  "serde_json",
+ "tokio",
 ]
 
 [[package]]

@@ -7,7 +7,7 @@
 
 use super::{call_of, is_antigravity};
 use crate::by_session::BySession;
-use archipel_addon_api::{Addon, Agent, Cx, Info, Keep, Kind, Update};
+use archipel_addon_api::{Addon, Agent, Cx, Info, Keep, Kind, RemovedSession, Update};
 use serde_json::{Value, json};
 
 /// The id of the one plan a session has: each `update_steps` replaces the whole list.
@@ -21,9 +21,7 @@ pub struct StepsAsPlan {
 }
 
 impl StepsAsPlan {
-    /// Drops what is kept for `session`. Nothing calls it yet: an addon is not told that
-    /// a session was deleted.
-    #[cfg_attr(not(test), allow(dead_code))]
+    /// Drops what is kept for `session`.
     fn forget(&mut self, session: &str) {
         self.said.remove(session);
     }
@@ -70,6 +68,14 @@ impl Addon for StepsAsPlan {
     fn stopped(&mut self, _cx: &mut Cx<'_>, agent: &Agent<'_>, _why: &str) {
         self.said.stopped(agent);
     }
+
+    /// The daemon no longer has the session: nothing is kept of it, nor of its subagents'
+    /// sessions, whose ids could otherwise be taken for those of sessions to come.
+    fn session_removed(&mut self, _cx: &mut Cx<'_>, session: &RemovedSession<'_>) {
+        for id in crate::by_session::ids_of(session) {
+            self.forget(id);
+        }
+    }
 }
 
 /// One step as a plan entry. Antigravity has no priorities, and calls a finished step `done`.
@@ -86,7 +92,7 @@ fn entry(step: &Value) -> Value {
 mod tests {
     use super::super::tests::{agy, other_agy, update};
     use super::*;
-    use crate::testing::{NoLog, agent, recorded, update_of};
+    use crate::testing::{NoLog, agent, recorded, removed, update_of};
     use archipel_addon_api::Effect;
 
     fn steps(status: &str, call: &str) -> Value {
@@ -155,7 +161,7 @@ mod tests {
         // The other agent's steps are still known, so they are not said twice.
         addon.update(&mut cx, &mut update_of(other, 3, "t", &mut theirs));
         assert_eq!(cx.effects().len(), 2);
-        addon.forget("t");
+        addon.session_removed(&mut cx, &removed(other, "t", &[]));
         addon.update(&mut cx, &mut update_of(other, 4, "t", &mut theirs));
         assert_eq!(cx.effects().len(), 3);
     }
