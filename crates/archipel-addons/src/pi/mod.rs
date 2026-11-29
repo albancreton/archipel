@@ -20,6 +20,11 @@ pub(crate) mod tests {
         agent("pi", Some("pi"), None)
     }
 
+    /// A second agent of the same harness.
+    pub fn other_pi() -> Agent<'static> {
+        agent("pi-2", Some("pi"), None)
+    }
+
     /// An update of the session `s` from Pi's adapter.
     pub fn update(id: u64, body: &mut Value) -> Update<'_> {
         update_of(pi(), id, "s", body)

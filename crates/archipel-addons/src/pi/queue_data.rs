@@ -44,7 +44,8 @@ impl Addon for QueueData {
                 object.remove("_meta");
             }
         }
-        if object.contains_key("title") {
+        // What is left besides the kind: a title, or anything else that is not the queue's.
+        if object.len() > 1 {
             Keep::Yes
         } else {
             Keep::No
@@ -60,7 +61,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn the_queues_state_is_taken_out_and_an_update_without_a_title_is_dropped() {
+    fn the_queues_state_is_taken_out_and_an_update_that_then_says_nothing_is_dropped() {
         let mut cx = Cx::new(&NoLog, 1);
         let mut only_queue = json!({"sessionUpdate": "session_info_update", "_meta": {"piAcp": {"queueDepth": 1, "running": true}}});
         assert_eq!(
@@ -87,6 +88,28 @@ mod tests {
         assert_eq!(
             plain,
             json!({"sessionUpdate": "session_info_update", "title": "A title"})
+        );
+
+        // Without a title, whatever else it says is kept.
+        let mut dated = json!({"sessionUpdate": "session_info_update", "updatedAt": "2026-11-28T10:00:00Z",
+                               "_meta": {"piAcp": {"queueDepth": 2}}});
+        assert_eq!(
+            QueueData.update(&mut cx, &mut update(4, &mut dated)),
+            Keep::Yes
+        );
+        assert_eq!(
+            dated,
+            json!({"sessionUpdate": "session_info_update", "updatedAt": "2026-11-28T10:00:00Z"})
+        );
+        let mut noted =
+            json!({"sessionUpdate": "session_info_update", "_meta": {"piAcp": {}, "other": 1}});
+        assert_eq!(
+            QueueData.update(&mut cx, &mut update(4, &mut noted)),
+            Keep::Yes
+        );
+        assert_eq!(
+            noted,
+            json!({"sessionUpdate": "session_info_update", "_meta": {"other": 1}})
         );
 
         let mut other = json!({"sessionUpdate": "usage_update", "_meta": {"piAcp": {}}});

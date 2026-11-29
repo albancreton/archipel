@@ -6,22 +6,45 @@
 //! as the agent's words. This addon drops them, and starts a new message after one, since
 //! what follows a notice is not more of the message before it.
 
+use crate::by_session::BySession;
 use archipel_addon_api::{
     Addon, Agent, Cx, Flow, Info, Keep, Kind, Request, Response, Update, Verdict,
 };
 use serde_json::json;
-use std::collections::{HashMap, HashSet};
+
+/// What is known of a session.
+#[derive(Default)]
+struct Known {
+    /// Its turn runs.
+    running: bool,
+    /// Its history is being replayed: what arrives then is from old turns.
+    replaying: bool,
+    /// The message a notice was dropped from, and the id of the message that what follows
+    /// it becomes.
+    cut: Option<(String, String)>,
+}
 
 #[derive(Default)]
 pub struct OwnNotices {
-    /// The sessions whose turn runs.
-    running: HashSet<String>,
-    /// The sessions whose history is being replayed: what arrives then is from old turns.
-    replaying: HashSet<String>,
-    /// By session, the message a notice was dropped from, and the id of the message that
-    /// what follows it becomes.
-    cut: HashMap<String, (String, String)>,
+    /// By session. One of which nothing is known has no entry.
+    sessions: BySession<Known>,
     cuts: u64,
+}
+
+impl OwnNotices {
+    /// Drops what is kept for `session`.
+    fn forget(&mut self, session: &str) {
+        self.sessions.remove(session);
+    }
+
+    /// Changes what is known of `session`, and keeps no entry that says nothing.
+    fn note(&mut self, agent: &Agent<'_>, session: &str, change: impl FnOnce(&mut Known)) {
+        let known = self.sessions.entry(agent, session);
+        change(known);
+        if !known.running && !known.replaying && known.cut.is_none() {
+            self.forget(session);
+        }
+    }
 }
 
 impl Addon for OwnNotices {
@@ -46,7 +69,7 @@ impl Addon for OwnNotices {
         if request.method == "session/resume"
             && let Some(session) = request.params["sessionId"].as_str()
         {
-            self.replaying.insert(session.to_owned());
+            self.note(&request.agent, session, |known| known.replaying = true);
         }
         Verdict::Pass
     }
@@ -55,7 +78,7 @@ impl Addon for OwnNotices {
         if response.method == "session/resume"
             && let Some(session) = response.params["sessionId"].as_str()
         {
-            self.replaying.remove(session);
+            self.note(&response.agent, session, |known| known.replaying = false);
         }
         Flow::Pass
     }
@@ -65,27 +88,32 @@ impl Addon for OwnNotices {
         let body = &mut *update.update;
         match body["sessionUpdate"].as_str() {
             Some("state_update") => {
-                if body["state"] == "idle" {
-                    self.running.remove(session);
-                } else {
-                    self.running.insert(session.to_owned());
-                }
-                self.cut.remove(session);
+                let running = body["state"] != "idle";
+                self.note(&update.agent, session, |known| {
+                    known.running = running;
+                    known.cut = None;
+                });
                 Keep::Yes
             }
             Some("agent_message_chunk" | "agent_thought_chunk") => {
                 let text = body["content"]["text"].as_str().unwrap_or_default();
-                let message = body["messageId"].as_str().unwrap_or_default().to_owned();
+                let message = body["messageId"].as_str().map(str::to_owned);
+                let known = self.sessions.get(session);
                 // Outside a turn Pi only prints its banner.
-                let in_a_turn = self.running.contains(session) || self.replaying.contains(session);
+                let in_a_turn = known.is_some_and(|known| known.running || known.replaying);
                 if !in_a_turn || is_queue_notice(text) {
-                    self.cuts += 1;
-                    let next = format!("{message}-{}", self.cuts);
-                    self.cut.insert(session.to_owned(), (message, next));
+                    // Text without a message id belongs to no message that could be cut.
+                    if let Some(message) = message {
+                        self.cuts += 1;
+                        let next = format!("{message}-{}", self.cuts);
+                        self.note(&update.agent, session, |known| {
+                            known.cut = Some((message, next));
+                        });
+                    }
                     return Keep::No;
                 }
-                if let Some((cut, next)) = self.cut.get(session)
-                    && *cut == message
+                if let Some((cut, next)) = known.and_then(|known| known.cut.as_ref())
+                    && Some(cut) == message.as_ref()
                 {
                     body["messageId"] = json!(next);
                 }
@@ -93,6 +121,11 @@ impl Addon for OwnNotices {
             }
             _ => Keep::Yes,
         }
+    }
+
+    /// A stop in the middle of a `session/resume` leaves no answer to end the replay with.
+    fn stopped(&mut self, _cx: &mut Cx<'_>, agent: &Agent<'_>, _why: &str) {
+        self.sessions.stopped(agent);
     }
 }
 
@@ -104,9 +137,9 @@ fn is_queue_notice(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{pi, update};
+    use super::super::tests::{other_pi, pi, update};
     use super::*;
-    use crate::testing::{NoLog, agent};
+    use crate::testing::{NoLog, agent, update_of};
     use archipel_addon_api::{Origin, Outcome};
     use serde_json::Value;
 
@@ -136,6 +169,10 @@ mod tests {
             Some(says("m1", "Hello"))
         );
         pass(&mut addon, state("idle"));
+        assert!(
+            addon.sessions.get("s").is_none(),
+            "nothing is kept of a session nothing is known of"
+        );
         assert_eq!(pass(&mut addon, says("m2", "pi again")), None);
         // A turn that waits for the user is still a turn.
         pass(&mut addon, state("requires_action"));
@@ -212,5 +249,50 @@ mod tests {
         assert_eq!(pass(&mut addon, says("m2", "pi v1.2 ready")), None);
         assert!(addon.applies(&pi));
         assert!(!addon.applies(&agent("a", Some("claude"), None)));
+    }
+
+    #[test]
+    fn text_without_a_message_id_is_not_made_one_message_after_a_notice() {
+        let mut addon = OwnNotices::default();
+        pass(&mut addon, state("running"));
+        let bare = |text: &str| json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}});
+        assert_eq!(pass(&mut addon, bare("First.")), Some(bare("First.")));
+        assert_eq!(pass(&mut addon, bare("Queued message (position 1).")), None);
+        assert_eq!(pass(&mut addon, bare(" More.")), Some(bare(" More.")));
+    }
+
+    fn resume(addon: &mut OwnNotices, agent: Agent<'static>, session: &str) {
+        let mut cx = Cx::new(&NoLog, 1);
+        let mut params = json!({"sessionId": session, "replayFrom": {"type": "start"}});
+        let mut resume = Request {
+            id: 5,
+            agent,
+            from: Origin::Daemon,
+            method: "session/resume",
+            params: &mut params,
+        };
+        assert_eq!(addon.request(&mut cx, &mut resume), Verdict::Pass);
+    }
+
+    #[test]
+    fn a_stop_during_a_replay_ends_the_replay_and_another_agents_goes_on() {
+        let mut addon = OwnNotices::default();
+        resume(&mut addon, pi(), "s");
+        let other = other_pi();
+        resume(&mut addon, other, "t");
+        let mut cx = Cx::new(&NoLog, 1);
+        addon.stopped(&mut cx, &pi(), "exited");
+        // The adapter starts again and prints its banner: no turn runs, nothing replays.
+        assert_eq!(pass(&mut addon, says("m1", "pi v1.2 ready")), None);
+        // The other agent's replay is still one.
+        let mut old = says("m1", "An old answer.");
+        assert_eq!(
+            addon.update(&mut cx, &mut update_of(other, 1, "t", &mut old)),
+            Keep::Yes
+        );
+        // The banner left a cut behind, which a forgotten session does not keep.
+        assert!(addon.sessions.get("s").is_some());
+        addon.forget("s");
+        assert!(addon.sessions.get("s").is_none());
     }
 }

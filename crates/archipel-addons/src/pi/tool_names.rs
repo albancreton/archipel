@@ -5,15 +5,32 @@
 //! `name`, which apps use to choose how to draw a call. This addon fills it in when a call
 //! is first said.
 
+use crate::by_session::BySession;
 use archipel_addon_api::{Addon, Agent, Cx, Info, Keep, Kind, Update};
 use serde_json::json;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+
+/// The calls of a session's last turn.
+#[derive(Default)]
+struct Turn {
+    /// The calls already said. Only a call's first update has the name as its title.
+    said: HashSet<String>,
+    /// The turn has ended. Its calls are kept until the next one starts, since a call
+    /// may be updated after its turn.
+    over: bool,
+}
 
 #[derive(Default)]
 pub struct ToolNames {
-    /// The calls already said in the running turn, by session. Only a call's first update
-    /// has the name as its title.
-    said: HashMap<String, HashSet<String>>,
+    /// By session.
+    turns: BySession<Turn>,
+}
+
+impl ToolNames {
+    /// Drops what is kept for `session`.
+    fn forget(&mut self, session: &str) {
+        self.turns.remove(session);
+    }
 }
 
 impl Addon for ToolNames {
@@ -35,8 +52,14 @@ impl Addon for ToolNames {
 
     fn update(&mut self, _cx: &mut Cx<'_>, update: &mut Update<'_>) -> Keep {
         let body = &mut *update.update;
-        if body["sessionUpdate"] == "state_update" && body["state"] == "idle" {
-            self.said.remove(update.session_id);
+        if body["sessionUpdate"] == "state_update" {
+            let over = body["state"] == "idle";
+            match self.turns.get_mut(update.session_id) {
+                Some(turn) if over => turn.over = true,
+                // Another turn starts.
+                Some(turn) if turn.over => self.forget(update.session_id),
+                _ => {}
+            }
             return Keep::Yes;
         }
         if body["sessionUpdate"] != "tool_call_update" {
@@ -46,9 +69,9 @@ impl Addon for ToolNames {
             return Keep::Yes;
         };
         let first = self
+            .turns
+            .entry(&update.agent, update.session_id)
             .said
-            .entry(update.session_id.to_owned())
-            .or_default()
             .insert(call.to_owned());
         if first && body.get("name").is_none() {
             let name = match body["kind"].as_str() {
@@ -61,13 +84,18 @@ impl Addon for ToolNames {
         }
         Keep::Yes
     }
+
+    fn stopped(&mut self, _cx: &mut Cx<'_>, agent: &Agent<'_>, _why: &str) {
+        self.turns.stopped(agent);
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::update;
+    use super::super::tests::{other_pi, pi, update};
     use super::*;
-    use crate::testing::NoLog;
+    use crate::testing::{NoLog, update_of};
+    use serde_json::Value;
 
     #[test]
     fn a_calls_first_update_gets_the_name_from_its_title_or_bash_for_a_command() {
@@ -103,16 +131,55 @@ mod tests {
         assert!(cx.effects().is_empty());
     }
 
+    fn state(state: &str) -> Value {
+        json!({"sessionUpdate": "state_update", "state": state})
+    }
+
+    fn later() -> Value {
+        json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "title": "Read a.txt", "status": "completed"})
+    }
+
     #[test]
-    fn the_calls_of_a_turn_are_forgotten_when_it_ends() {
+    fn the_calls_of_a_turn_are_known_until_the_next_turn_starts() {
         let mut addon = ToolNames::default();
         let mut cx = Cx::new(&NoLog, 1);
+        // A state before any call is nothing to keep.
+        addon.update(&mut cx, &mut update(1, &mut state("running")));
+        assert!(addon.turns.get("s").is_none());
         let mut call =
             json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "title": "read"});
         addon.update(&mut cx, &mut update(1, &mut call));
-        let mut idle =
-            json!({"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn"});
-        assert_eq!(addon.update(&mut cx, &mut update(2, &mut idle)), Keep::Yes);
-        assert!(addon.said.is_empty());
+        // A turn that waits for the user and runs again is the same turn.
+        addon.update(&mut cx, &mut update(2, &mut state("requires_action")));
+        addon.update(&mut cx, &mut update(3, &mut state("running")));
+        assert_eq!(
+            addon.update(&mut cx, &mut update(4, &mut state("idle"))),
+            Keep::Yes
+        );
+        // An update of the call after its turn is still not its first.
+        let mut late = later();
+        addon.update(&mut cx, &mut update(5, &mut late));
+        assert_eq!(late, later());
+        addon.update(&mut cx, &mut update(6, &mut state("running")));
+        assert!(addon.turns.get("s").is_none());
+    }
+
+    #[test]
+    fn the_calls_of_a_stopped_adapter_or_a_forgotten_session_are_no_longer_kept() {
+        let mut addon = ToolNames::default();
+        let mut cx = Cx::new(&NoLog, 1);
+        let first =
+            || json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "title": "read"});
+        addon.update(&mut cx, &mut update(1, &mut first()));
+        let other = other_pi();
+        addon.update(&mut cx, &mut update_of(other, 2, "t", &mut first()));
+        addon.stopped(&mut cx, &pi(), "exited");
+        assert!(addon.turns.get("s").is_none());
+        // The other agent's call is still known.
+        let mut late = later();
+        addon.update(&mut cx, &mut update_of(other, 3, "t", &mut late));
+        assert_eq!(late, later());
+        addon.forget("t");
+        assert!(addon.turns.get("t").is_none());
     }
 }
