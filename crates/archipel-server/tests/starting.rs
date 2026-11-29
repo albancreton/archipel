@@ -5,7 +5,7 @@ mod common;
 use archipel_schema::ext;
 use archipel_server::{Scope, Server};
 use archipel_transport::Link;
-use common::{agent, answer, ask, closed, launched, next, response, started, update};
+use common::{agent, answer, ask, closed, gone, launched, next, response, started, update};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -25,7 +25,6 @@ fn ids(listed: &Value) -> Vec<&str> {
         .collect()
 }
 
-#[tokio::test]
 async fn a_list_goes_on_without_an_agent_that_stops_before_it_has_answered() {
     let (good_launched, mut good) = mpsc::unbounded_channel();
     let (bad_launched, mut bad) = mpsc::unbounded_channel();
@@ -65,7 +64,6 @@ async fn a_list_goes_on_without_an_agent_that_stops_before_it_has_answered() {
     server.shutdown().await;
 }
 
-#[tokio::test]
 async fn an_app_that_only_reads_starts_no_adapter() {
     let (launcher, mut adapters) = mpsc::unbounded_channel();
     let server = Server::builder()
@@ -106,7 +104,6 @@ async fn an_app_that_only_reads_starts_no_adapter() {
     server.shutdown().await;
 }
 
-#[tokio::test]
 async fn an_adapter_that_never_answers_initialize_is_given_up_on() {
     let (launcher, mut adapters) = mpsc::unbounded_channel();
     let server = Server::builder()
@@ -152,22 +149,17 @@ async fn asleep(app: &mut Link, adapters: &mut mpsc::UnboundedReceiver<Link>) {
     let new = next(&mut adapter).await;
     answer(&adapter, &new, json!({"sessionId": "s1"})).await;
     response(app, 1).await;
-    drop(adapter);
-    // The daemon has noticed once the session is no longer live.
-    loop {
-        ask(
-            app,
-            2,
-            ext::METHOD_SESSIONS_LIST,
-            json!({"loggedOnly": true}),
-        )
-        .await;
-        let (listed, _) = response(app, 2).await;
-        if listed["result"]["sessions"][0]["live"] == false {
-            break;
-        }
-        tokio::task::yield_now().await;
-    }
+    // The daemon has noticed when this returns, and the session is then no longer live.
+    gone(adapter).await;
+    ask(
+        app,
+        2,
+        ext::METHOD_SESSIONS_LIST,
+        json!({"loggedOnly": true}),
+    )
+    .await;
+    let (listed, _) = response(app, 2).await;
+    assert_eq!(listed["result"]["sessions"][0]["live"], false);
 }
 
 async fn cancel(app: &Link) {
@@ -176,7 +168,6 @@ async fn cancel(app: &Link) {
     app.tx.send(cancel).await.unwrap();
 }
 
-#[tokio::test]
 async fn a_cancel_sent_while_a_session_is_being_woken_follows_the_prompt() {
     let prompt = json!({"sessionId": "s1", "prompt": []});
     // The cancel arrives while the adapter starts, or while it resumes the session.
@@ -224,7 +215,6 @@ async fn a_cancel_sent_while_a_session_is_being_woken_follows_the_prompt() {
     }
 }
 
-#[tokio::test]
 async fn what_an_adapter_says_of_a_copy_before_it_answers_is_taken_in_with_the_answer() {
     let (launcher, mut adapters) = mpsc::unbounded_channel();
     let server = Server::builder()
@@ -273,3 +263,11 @@ async fn what_an_adapter_says_of_a_copy_before_it_answers_is_taken_in_with_the_a
     assert_eq!(attached["result"]["headSeq"], 0, "{attached}");
     server.shutdown().await;
 }
+
+common::on_both_runtimes!(
+    a_list_goes_on_without_an_agent_that_stops_before_it_has_answered,
+    an_app_that_only_reads_starts_no_adapter,
+    an_adapter_that_never_answers_initialize_is_given_up_on,
+    a_cancel_sent_while_a_session_is_being_woken_follows_the_prompt,
+    what_an_adapter_says_of_a_copy_before_it_answers_is_taken_in_with_the_answer,
+);

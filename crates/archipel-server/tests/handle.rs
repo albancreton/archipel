@@ -8,11 +8,11 @@ use archipel_core::{
 };
 use archipel_schema::ext;
 use archipel_server::{
-    Addon, Ended, Server,
+    Addon, Ended, Scope, Server,
     addon::{Cx, Info, Kind, MethodCall, Verdict},
 };
 use archipel_transport::Link;
-use common::{agent, ask, response};
+use common::{agent, ask, closed, response, within};
 use serde_json::json;
 use std::{
     sync::{
@@ -44,7 +44,6 @@ impl Addon for Faulty {
     }
 }
 
-#[tokio::test]
 async fn a_daemon_whose_task_panicked_can_be_told_from_one_that_runs() {
     let (launched, _adapters) = mpsc::unbounded_channel();
     let server = Server::builder()
@@ -58,21 +57,22 @@ async fn a_daemon_whose_task_panicked_can_be_told_from_one_that_runs() {
     assert_eq!(server.has_ended(), None);
 
     ask(&app, 2, "_x/test/panic", json!({})).await;
-    let ended = tokio::time::timeout(Duration::from_secs(10), server.ended());
-    let Ended::Panicked(said) = ended.await.expect("the end is noticed") else {
+    let ended = within("the daemon's end to be noticed", server.ended()).await;
+    let Ended::Panicked(said) = ended else {
         panic!("it did not shut down");
     };
     assert!(said.contains("the addon is broken"), "{said}");
     assert!(matches!(server.has_ended(), Some(Ended::Panicked(_))));
+    // The app that was connected is let go of, with no answer to what it asked last.
+    assert!(closed(&mut app).await, "its connection ends");
 
     // What is left behaves: stopping returns, and a new connection is closed, not kept.
-    tokio::time::timeout(Duration::from_secs(10), server.shutdown())
-        .await
-        .expect("stopping a daemon that is gone returns");
+    within("stopping a daemon that is gone", server.shutdown()).await;
     let (mut late, theirs) = Link::pair();
     server.connect(theirs);
-    let closed = tokio::time::timeout(Duration::from_secs(10), late.rx.recv());
-    assert_eq!(closed.await.expect("the connection ends"), None);
+    assert!(closed(&mut late).await, "the connection ends");
+    // And it still says how it ended: stopping it did not turn the panic into a shutdown.
+    assert!(matches!(server.has_ended(), Some(Ended::Panicked(_))));
 }
 
 /// A store that says when it has been closed.
@@ -116,13 +116,12 @@ impl Store for Watched {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn shutdown_returns_when_the_store_is_closed_and_not_before() {
     let (launched, _adapters) = mpsc::unbounded_channel();
-    let closed = Arc::new(AtomicBool::new(false));
+    let stored = Arc::new(AtomicBool::new(false));
     let store = Watched {
         inner: MemoryStore::default(),
-        closed: closed.clone(),
+        closed: stored.clone(),
     };
     let server = Server::builder()
         .agent(agent("claude", None, launched))
@@ -132,13 +131,37 @@ async fn shutdown_returns_when_the_store_is_closed_and_not_before() {
         .start();
     let other = server.clone();
     let waiting = tokio::spawn(async move { other.ended().await });
+    // An app is connected when the daemon is stopped.
+    let (mut app, theirs) = Link::pair();
+    server.connect(theirs);
+    ask(&app, 1, ext::METHOD_AGENTS_LIST, json!({})).await;
+    response(&mut app, 1).await;
 
-    tokio::time::timeout(Duration::from_secs(10), server.shutdown())
-        .await
-        .expect("it stops");
-    assert!(closed.load(Ordering::SeqCst), "the store is closed by now");
-    assert_eq!(waiting.await.unwrap(), Ended::Shutdown);
+    within("the daemon to stop", server.shutdown()).await;
+    assert!(stored.load(Ordering::SeqCst), "the store is closed by now");
+    let how = within("the other handle to hear of it", waiting).await;
+    assert_eq!(how.unwrap(), Ended::Shutdown);
     assert_eq!(server.has_ended(), Some(Ended::Shutdown));
-    // A second time changes nothing and returns.
-    server.shutdown().await;
+    assert!(closed(&mut app).await, "the app is let go of");
+
+    // The handle of a daemon that was stopped: a second stop changes nothing and returns,
+    // by either handle; asking how it ended answers at once; and a connection made now is
+    // closed, not left waiting for a daemon that will never read it.
+    within("a second stop", server.shutdown()).await;
+    within("a stop by the other handle", server.clone().shutdown()).await;
+    let how = within("asking again how it ended", server.ended()).await;
+    assert_eq!(how, Ended::Shutdown);
+    for scope in [Scope::Admin, Scope::Observe] {
+        let (mut late, theirs) = Link::pair();
+        server.connect_as(theirs, scope);
+        // What it sends goes nowhere and breaks nothing.
+        let hello = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"});
+        let _ = late.tx.send(hello).await;
+        assert!(closed(&mut late).await, "a late connection ends");
+    }
 }
+
+common::on_both_runtimes!(
+    a_daemon_whose_task_panicked_can_be_told_from_one_that_runs,
+    shutdown_returns_when_the_store_is_closed_and_not_before,
+);

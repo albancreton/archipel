@@ -10,7 +10,6 @@ use common::{agent, answer, ask, next, response};
 use serde_json::json;
 use tokio::sync::mpsc;
 
-#[tokio::test]
 async fn options_go_to_the_agent_they_are_about_without_waking_a_session() {
     let (claude_launched, mut claudes) = mpsc::unbounded_channel();
     let (pi_launched, mut pis) = mpsc::unbounded_channel();
@@ -24,7 +23,7 @@ async fn options_go_to_the_agent_they_are_about_without_waking_a_session() {
     // Named by agent: the second agent is started for it, and the first is left alone.
     let about = json!({"cwd": "/work", "_meta": {"archipel": {"agentId": "pi"}}});
     ask(&app, 1, "session/options", about).await;
-    let mut pi = pis.recv().await.unwrap();
+    let mut pi = common::launched(&mut pis).await;
     let hello = next(&mut pi).await;
     assert_eq!(hello["method"], "initialize");
     let can = json!({"session": {"options": {}, "title": {}}});
@@ -96,3 +95,5 @@ async fn options_go_to_the_agent_they_are_about_without_waking_a_session() {
 
     server.shutdown().await;
 }
+
+common::on_both_runtimes!(options_go_to_the_agent_they_are_about_without_waking_a_session,);

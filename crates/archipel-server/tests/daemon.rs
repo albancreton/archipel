@@ -4,9 +4,12 @@
 //! adapter sent arrives unchanged and in order, and compares what it ends up holding with the
 //! renderings in `testdata/vectors`.
 
+mod common;
+
 use archipel_agents::{AgentSpec, Fake, Launcher, Running};
-use archipel_core::store::{MemoryStore, SessionRecord, Store};
+use archipel_core::store::{MemoryStore, SessionRecord, Store, StoreError};
 use archipel_core::{
+    log::{LogEntry, Record},
     mirror::{Mirror, seq_of},
     render,
     state::Direction,
@@ -15,12 +18,16 @@ use archipel_core::{
 use archipel_schema::{ext, rules::RuleSet};
 use archipel_server::{Handle, Scope, Server, SqliteStore};
 use archipel_transport::Link;
+use common::{agent, answer, ask, gone, launched, response, started, within};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, VecDeque},
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 use tokio::sync::mpsc;
@@ -43,41 +50,127 @@ fn transcript(name: &str) -> Transcript {
     Transcript::parse(&fs::read_to_string(path).expect("readable")).expect("parses")
 }
 
-/// Every recording: Claude's and Codex's, Pi's as the Pi profile translates them, and
-/// Antigravity's as any v1 adapter is translated.
-fn all_transcripts() -> Vec<(String, Transcript)> {
-    let mut names = Vec::new();
-    for set in ["claude-v2", "codex-v2", "pi-v2", "antigravity-v2"] {
+/// Every recording there is, by set. A recording that is lost, renamed or added without
+/// being named here fails every test that plays them all, so none goes unplayed unnoticed.
+/// (The transcripts in `handwritten-v2` are not recordings and are not played here: they
+/// begin without an `initialize`, which the fake adapter needs. `archipel-core` runs them.)
+const RECORDINGS: &[(&str, &[&str])] = &[
+    (
+        "antigravity-v2",
+        &[
+            "approval_command",
+            "approval_denied",
+            "command_output",
+            "failing_command",
+            "files",
+            "interrupt",
+            "multi_turn",
+            "plan",
+            "question",
+            "reload",
+            "simple",
+            "subagent",
+            "thinking",
+            "web_search",
+        ],
+    ),
+    ("claude-v2", HARNESS_V2),
+    ("codex-v2", HARNESS_V2),
+    (
+        "pi-v2",
+        &[
+            "approval_write",
+            "compact",
+            "files",
+            "interrupt",
+            "question",
+            "reload",
+            "simple",
+            "steer",
+            "stream",
+            "subagent",
+            "todo",
+            "web",
+        ],
+    ),
+];
+
+/// Claude's and Codex's recordings are of the same seventeen scenarios.
+const HARNESS_V2: &[&str] = &[
+    "approval_command",
+    "approval_denied",
+    "background",
+    "command_output",
+    "compact",
+    "failing_command",
+    "files",
+    "interrupt",
+    "multi_turn",
+    "plan",
+    "question",
+    "simple",
+    "steer",
+    "subagent",
+    "subagents_parallel",
+    "thinking",
+    "web_search",
+];
+
+/// The recordings these tests cannot play: they start by reloading a session the harness
+/// already had, and the tests here create the session. `archipel-core`'s tests run them.
+const RELOADS: &[&str] = &["antigravity-v2/reload", "pi-v2/reload"];
+
+/// The recordings in `testdata/transcripts`, which must be exactly [`RECORDINGS`].
+fn recorded() -> Vec<String> {
+    let mut found = Vec::new();
+    for (set, _) in RECORDINGS {
         for file in fs::read_dir(testdata().join("transcripts").join(set))
             .expect("transcripts exist")
             .flatten()
         {
             let path = file.path();
             if path.extension().is_some_and(|ext| ext == "ndjson") {
-                names.push(format!(
+                found.push(format!(
                     "{set}/{}",
                     path.file_stem().unwrap().to_string_lossy()
                 ));
             }
         }
     }
-    names.sort();
-    assert!(names.len() >= 29);
-    names
-        .into_iter()
-        .map(|name| {
-            println!("recording {name}");
-            let transcript = transcript(&name);
-            (name, transcript)
-        })
-        // These tests create the session; a recording that starts by reloading one cannot.
-        .filter(|(_, transcript)| {
-            transcript
-                .frames
-                .iter()
-                .any(|frame| frame.m["method"] == "session/new")
-        })
-        .collect()
+    found.sort();
+    let expected: Vec<String> = RECORDINGS
+        .iter()
+        .flat_map(|(set, names)| names.iter().map(move |name| format!("{set}/{name}")))
+        .collect();
+    assert_eq!(
+        found, expected,
+        "testdata/transcripts and RECORDINGS do not name the same recordings"
+    );
+    found
+}
+
+/// Every recording that creates its session: Claude's and Codex's, Pi's as the Pi profile
+/// translates them, and Antigravity's as any v1 adapter is translated. All but [`RELOADS`].
+fn all_transcripts() -> Vec<(String, Transcript)> {
+    let mut reloads = Vec::new();
+    let mut playable = Vec::new();
+    for name in recorded() {
+        let transcript = transcript(&name);
+        let creates = transcript
+            .frames
+            .iter()
+            .any(|frame| frame.m["method"] == "session/new");
+        if creates {
+            playable.push((name, transcript));
+        } else {
+            reloads.push(name);
+        }
+    }
+    assert_eq!(
+        reloads, RELOADS,
+        "the recordings left out are the ones named, no more and no fewer"
+    );
+    playable
 }
 
 /// The rendering stored for a transcript, without its heading lines.
@@ -108,6 +201,15 @@ fn session_of(transcript: &Transcript) -> String {
         .find_map(|frame| frame.m.pointer("/result/sessionId")?.as_str())
         .expect("a session/new response")
         .to_owned()
+}
+
+/// Whether `response` is the fake adapter's refusal of a `session/prompt` its recording
+/// does not have. Only the adapter words it so, which makes it a sign that the prompt got
+/// there. The code alone (-32603) is none: the daemon's own failures carry it too.
+fn refused_by_the_fake(response: &Value) -> bool {
+    response["error"]["message"]
+        .as_str()
+        .is_some_and(|said| said == "the recorded session has no `session/prompt` at this point")
 }
 
 /// The daemon wrote this message itself: an update it adds to the log, or a session summary.
@@ -182,11 +284,21 @@ impl App {
         self.link.tx.send(message).await.expect("daemon is up");
     }
 
+    /// Answers the request `id` as `recorded` did: with its result, or with its error.
+    async fn answer_as(&mut self, id: &Value, recorded: &Value) {
+        let mut message = json!({"jsonrpc": "2.0", "id": id});
+        match outcome(recorded) {
+            Err(error) => message["error"] = error.clone(),
+            Ok(result) => message["result"] = result.clone(),
+        }
+        self.log.push(json!({"dir": "out", "m": message}));
+        self.link.tx.send(message).await.expect("daemon is up");
+    }
+
     /// The next message from the daemon, applied to the mirror.
     async fn next(&mut self) -> Value {
-        let message = tokio::time::timeout(Duration::from_secs(10), self.link.rx.recv())
+        let message = within("the daemon's next message", self.link.rx.recv())
             .await
-            .expect("the daemon sends something within 10 seconds")
             .expect("the daemon keeps the connection");
         self.mirror
             .received(&self.rules, &message)
@@ -263,6 +375,15 @@ impl App {
     }
 }
 
+/// What a response says: its result, or its error. A `null` error is none, and a response
+/// with neither says `null`, as the daemon reads them.
+fn outcome(response: &Value) -> Result<&Value, &Value> {
+    match response.get("error").filter(|error| !error.is_null()) {
+        Some(error) => Err(error),
+        None => Ok(response.get("result").unwrap_or(&Value::Null)),
+    }
+}
+
 /// Plays the client's part of a recorded session against the daemon.
 #[derive(Default)]
 struct Driver {
@@ -289,11 +410,13 @@ impl Driver {
                 (Direction::Out, Some(method), None) => app.notify(method, params).await,
                 (Direction::Out, None, _) => {
                     let id = self.unanswered.pop_front().expect("a request to answer");
-                    app.answer(&id, frame.m["result"].clone()).await;
+                    app.answer_as(&id, &frame.m).await;
                     let told = self.numbered(app.next_from_agent().await);
                     assert_eq!(told["method"], ext::NOTIFICATION_REQUEST_RESOLVED);
                     assert_eq!(told["params"]["requestId"], id);
-                    assert_eq!(told["params"]["outcome"], frame.m["result"]);
+                    // The log holds the result or the error, whichever the answer was.
+                    let (Ok(logged) | Err(logged)) = outcome(&frame.m);
+                    assert_eq!(&told["params"]["outcome"], logged);
                 }
                 (Direction::In, None, Some(id)) => {
                     let ours = json!(self.ids[&id.to_string()]);
@@ -303,11 +426,9 @@ impl Driver {
                     };
                     assert_eq!(got["id"], json!(self.ids[&id.to_string()]), "a response");
                     if method_of(frames, id) != Some("initialize") {
-                        assert_eq!(
-                            got.get("result"),
-                            frame.m.get("result"),
-                            "passed on unchanged"
-                        );
+                        // A result as that result and an error as that error: comparing
+                        // only `result` would take any error for any other.
+                        assert_eq!(outcome(&got), outcome(&frame.m), "passed on unchanged");
                     }
                 }
                 (Direction::In, Some("session/update"), None) => {
@@ -355,7 +476,6 @@ fn method_of<'a>(frames: &'a [Frame], id: &Value) -> Option<&'a str> {
         .and_then(|frame| frame.m.get("method")?.as_str())
 }
 
-#[tokio::test]
 async fn every_recorded_session_passes_through_unchanged_and_replays_the_same() {
     let mut stale = Vec::new();
     for (name, transcript) in all_transcripts() {
@@ -433,7 +553,6 @@ fn fixtures(name: &str, live: &App, late: &App, stale: &mut Vec<String>) {
     }
 }
 
-#[tokio::test]
 async fn an_app_that_lost_its_connection_catches_up_from_where_it_was() {
     for (name, transcript) in all_transcripts() {
         let server = Server::builder().agent(fake(&transcript)).start();
@@ -469,7 +588,6 @@ async fn an_app_that_lost_its_connection_catches_up_from_where_it_was() {
     }
 }
 
-#[tokio::test]
 async fn an_unanswered_approval_waits_and_the_first_answer_wins() {
     let transcript = transcript("approval_denied");
     let session = session_of(&transcript);
@@ -532,10 +650,40 @@ async fn an_unanswered_approval_waits_and_the_first_answer_wins() {
     server.shutdown().await;
 }
 
-#[tokio::test]
+/// A database file of one test's own. It is removed when the test ends, however it ends:
+/// a failed test leaves nothing behind for the next run to open.
+struct TempDatabase(PathBuf);
+
+impl TempDatabase {
+    fn new() -> Self {
+        // The same test runs more than once in this process, at the same time.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let name = format!(
+            "archipel-daemon-{}-{}.sqlite",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let database = Self(std::env::temp_dir().join(name));
+        database.remove();
+        database
+    }
+
+    fn remove(&self) {
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = fs::remove_file(format!("{}{suffix}", self.0.display()));
+        }
+    }
+}
+
+impl Drop for TempDatabase {
+    fn drop(&mut self) {
+        self.remove();
+    }
+}
+
 async fn a_restarted_daemon_serves_sessions_from_its_log_and_wakes_them() {
-    let path = std::env::temp_dir().join(format!("archipel-daemon-{}.sqlite", std::process::id()));
-    let _ = fs::remove_file(&path);
+    let database = TempDatabase::new();
+    let path = &database.0;
     let finished = transcript("subagent");
     let interrupted = transcript("approval_command");
 
@@ -549,7 +697,7 @@ async fn a_restarted_daemon_serves_sessions_from_its_log_and_wakes_them() {
     for (transcript, upto) in [(&finished, finished.frames.len()), (&interrupted, cut)] {
         let server = Server::builder()
             .agent(fake(transcript))
-            .store(SqliteStore::open(&path).unwrap())
+            .store(SqliteStore::open(path).unwrap())
             .start();
         let mut app = App::connect(&server).await;
         Driver::default()
@@ -561,7 +709,7 @@ async fn a_restarted_daemon_serves_sessions_from_its_log_and_wakes_them() {
     // Second daemon, same file.
     let server = Server::builder()
         .agent(fake(&finished))
-        .store(SqliteStore::open(&path).unwrap())
+        .store(SqliteStore::open(path).unwrap())
         .start();
     let mut app = App::connect(&server).await;
     let listed = app.call(ext::METHOD_SESSIONS_LIST, json!({})).await;
@@ -602,10 +750,7 @@ async fn a_restarted_daemon_serves_sessions_from_its_log_and_wakes_them() {
         json!({"sessionId": session_of(&finished), "prompt": [{"type": "text", "text": "more"}]});
     let response = app.call("session/prompt", params).await;
     assert!(
-        response["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("session/prompt"),
+        refused_by_the_fake(&response),
         "the adapter was reached: {response}"
     );
     let listed = app.call(ext::METHOD_SESSIONS_LIST, json!({})).await;
@@ -618,12 +763,80 @@ async fn a_restarted_daemon_serves_sessions_from_its_log_and_wakes_them() {
     assert_eq!(woken["live"], json!(true));
 
     server.shutdown().await;
-    for suffix in ["", "-wal", "-shm"] {
-        let _ = fs::remove_file(format!("{}{suffix}", path.display()));
-    }
 }
 
+/// A transcript written in the test, from its frames.
+fn written(frames: &[Value]) -> Transcript {
+    let header = json!({"transcript": 1, "scenario": "unknown", "agent": "x", "harness": "x", "adapter": "x",
+        "protocol": 2, "model": "x", "prompts": [], "recordedAt": "2026-11-23"});
+    let text: Vec<String> = std::iter::once(&header)
+        .chain(frames.iter())
+        .map(Value::to_string)
+        .collect();
+    Transcript::parse(&text.join("\n")).unwrap()
+}
+
+/// A session in which the agent refuses a request with `refusal`, and the user answers an
+/// approval with an error. No recording has either.
+fn with_errors(refusal: &Value) -> Transcript {
+    written(&[
+        json!({"dir": "out", "t": 0, "m": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 2}}}),
+        json!({"dir": "in", "t": 1, "m": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": 2, "capabilities": {}}}}),
+        json!({"dir": "out", "t": 2, "m": {"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/work", "mcpServers": []}}}),
+        json!({"dir": "in", "t": 3, "m": {"jsonrpc": "2.0", "id": 2, "result": {"sessionId": "s1"}}}),
+        json!({"dir": "out", "t": 4, "m": {"jsonrpc": "2.0", "id": 3, "method": "_acme/checkpoint/create", "params": {"sessionId": "s1"}}}),
+        json!({"dir": "in", "t": 5, "m": {"jsonrpc": "2.0", "id": 3, "error": refusal}}),
+        json!({"dir": "in", "t": 6, "m": {"jsonrpc": "2.0", "id": 7, "method": "session/request_permission",
+            "params": {"sessionId": "s1", "title": "rm", "options": []}}}),
+        json!({"dir": "out", "t": 7, "m": {"jsonrpc": "2.0", "id": 7, "error": {"code": -32000, "message": "this app cannot ask"}}}),
+        json!({"dir": "in", "t": 8, "m": {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": "s1", "update": {
+            "sessionUpdate": "agent_message_chunk", "messageId": "m1", "content": {"type": "text", "text": "then not"}}}}}),
+    ])
+}
+
+async fn an_error_passes_through_as_that_error_in_both_directions() {
+    let refusal =
+        json!({"code": -32050, "message": "no checkpoints here", "data": {"why": [1, 2]}});
+    let transcript = with_errors(&refusal);
+    let server = Server::builder().agent(fake(&transcript)).start();
+
+    // The driver checks the agent's error as it reaches the app, and answers the approval
+    // with the error the transcript has. The fake goes on only once it has that answer.
+    let mut live = App::connect(&server).await;
+    Driver::default().play(&mut live, &transcript.frames).await;
+    let error = live
+        .log
+        .iter()
+        .find(|frame| frame["dir"] == "in" && frame["m"].get("error").is_some())
+        .expect("an error came in");
+    assert_eq!(error["m"]["error"], refusal);
+
+    // The log has the user's answer as the error it was.
+    let mut late = App::connect(&server).await;
+    late.attach("s1").await;
+    for app in [&live, &late] {
+        let (_, root) = app.mirror.conversation.root().unwrap();
+        let (_, approval) = root.requests.first().expect("the approval");
+        assert_eq!(
+            approval.outcome,
+            Some(json!({"code": -32000, "message": "this app cannot ask"}))
+        );
+    }
+    server.shutdown().await;
+}
+
+/// The driver itself: it must not take one error for another, which it did while it
+/// compared only `result`, absent from both.
 #[tokio::test]
+#[should_panic(expected = "passed on unchanged")]
+async fn the_driver_tells_one_error_from_another() {
+    let sent = with_errors(&json!({"code": -32050, "message": "no checkpoints here"}));
+    let expected = with_errors(&json!({"code": -32603, "message": "something else"}));
+    let server = Server::builder().agent(fake(&sent)).start();
+    let mut app = App::connect(&server).await;
+    Driver::default().play(&mut app, &expected.frames).await;
+}
+
 async fn content_the_daemon_does_not_know_passes_through() {
     let frames = [
         json!({"dir": "out", "t": 0, "m": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 2}}}),
@@ -638,13 +851,7 @@ async fn content_the_daemon_does_not_know_passes_through() {
             "_meta": {"x.acme": {"cost": 3}}}}}}),
         json!({"dir": "in", "t": 7, "m": {"jsonrpc": "2.0", "id": 3, "result": {"checkpointId": "c1", "extra": [true]}}}),
     ];
-    let header = json!({"transcript": 1, "scenario": "unknown", "agent": "x", "harness": "x", "adapter": "x",
-        "protocol": 2, "model": "x", "prompts": [], "recordedAt": "2026-11-23"});
-    let text: Vec<String> = std::iter::once(&header)
-        .chain(frames.iter())
-        .map(Value::to_string)
-        .collect();
-    let transcript = Transcript::parse(&text.join("\n")).unwrap();
+    let transcript = written(&frames);
     let server = Server::builder().agent(fake(&transcript)).start();
 
     // The driver checks that the unknown method's answer and both updates arrive unchanged.
@@ -668,30 +875,11 @@ async fn content_the_daemon_does_not_know_passes_through() {
     server.shutdown().await;
 }
 
-/// A launcher whose adapter side is handed to the test, to script what the adapter does.
-struct Scripted(mpsc::UnboundedSender<Link>);
-
-impl Launcher for Scripted {
-    fn launch(&self) -> std::io::Result<Running> {
-        let (ours, theirs) = Link::pair();
-        self.0.send(theirs).map_err(std::io::Error::other)?;
-        Ok(Running {
-            link: ours,
-            guard: None,
-        })
-    }
-}
-
-#[tokio::test]
 async fn when_the_adapter_dies_its_sessions_are_closed_cleanly_and_the_next_request_restarts_it() {
-    let (launched, mut adapters) = mpsc::unbounded_channel();
-    let spec = AgentSpec {
-        id: "claude".into(),
-        name: "Scripted".into(),
-        harness: None,
-        launcher: Arc::new(Scripted(launched)),
-    };
-    let server = Server::builder().agent(spec).start();
+    let (starts, mut adapters) = mpsc::unbounded_channel();
+    let server = Server::builder()
+        .agent(agent("claude", None, starts))
+        .start();
     let mut app = App::connect(&server).await;
 
     // The adapter starts on the app's first request and answers the daemon's `initialize`.
@@ -701,8 +889,8 @@ async fn when_the_adapter_dies_its_sessions_are_closed_cleanly_and_the_next_requ
             json!({"protocolVersion": 2, "info": {"name": "test"}}),
         )
         .await;
-    let mut adapter = adapters.recv().await.unwrap();
-    let asked = adapter.rx.recv().await.unwrap();
+    let mut adapter = launched(&mut adapters).await;
+    let asked = common::next(&mut adapter).await;
     assert_eq!(asked["method"], "initialize");
     assert_eq!(asked["params"]["protocolVersion"], json!(2));
     let answer = json!({"jsonrpc": "2.0", "id": asked["id"], "result": {"protocolVersion": 2, "capabilities": {"session": {"fork": {}}}}});
@@ -724,7 +912,7 @@ async fn when_the_adapter_dies_its_sessions_are_closed_cleanly_and_the_next_requ
             json!({"cwd": "/work", "mcpServers": servers}),
         )
         .await;
-    let asked = adapter.rx.recv().await.unwrap();
+    let asked = common::next(&mut adapter).await;
     assert_eq!(asked["method"], "session/new");
     // An update that overtakes the response is kept, not lost.
     for message in [
@@ -742,7 +930,7 @@ async fn when_the_adapter_dies_its_sessions_are_closed_cleanly_and_the_next_requ
     let (_, root) = app.mirror.conversation.root().unwrap();
     assert_eq!(root.values["state"]["state"], json!("running"));
 
-    // The adapter dies.
+    // The adapter dies. The app is told when the daemon has noticed.
     drop(adapter);
     let stopped = app
         .until(|message| message["params"]["update"]["stopReason"] == "cancelled")
@@ -770,13 +958,13 @@ async fn when_the_adapter_dies_its_sessions_are_closed_cleanly_and_the_next_requ
     let prompt = app
         .request("session/prompt", json!({"sessionId": "s1", "prompt": []}))
         .await;
-    let mut adapter = adapters.recv().await.unwrap();
+    let mut adapter = launched(&mut adapters).await;
     for (method, result) in [
         ("initialize", json!({"protocolVersion": 2})),
         ("session/resume", json!({})),
         ("session/prompt", json!({"messageId": "m1"})),
     ] {
-        let asked = adapter.rx.recv().await.unwrap();
+        let asked = common::next(&mut adapter).await;
         assert_eq!(asked["method"], method);
         if method == "session/resume" {
             assert_eq!(
@@ -793,7 +981,6 @@ async fn when_the_adapter_dies_its_sessions_are_closed_cleanly_and_the_next_requ
     server.shutdown().await;
 }
 
-#[tokio::test]
 async fn an_observer_reads_everything_and_changes_nothing() {
     let transcript = transcript("approval_denied");
     let session = session_of(&transcript);
@@ -868,7 +1055,6 @@ async fn an_observer_reads_everything_and_changes_nothing() {
     server.shutdown().await;
 }
 
-#[tokio::test]
 async fn sessions_only_the_harness_knows_are_listed_and_adopted_when_opened() {
     for (name, transcript) in all_transcripts() {
         // A replay from the harness has the updates but not the approvals and questions, so
@@ -919,7 +1105,6 @@ async fn sessions_only_the_harness_knows_are_listed_and_adopted_when_opened() {
     }
 }
 
-#[tokio::test]
 async fn every_app_is_told_when_a_session_appears_or_its_summary_changes() {
     let transcript = transcript("simple");
     let session = session_of(&transcript);
@@ -953,7 +1138,6 @@ async fn every_app_is_told_when_a_session_appears_or_its_summary_changes() {
     server.shutdown().await;
 }
 
-#[tokio::test]
 async fn sessions_unused_for_longer_than_the_retention_time_are_removed() {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1000,7 +1184,146 @@ async fn sessions_unused_for_longer_than_the_retention_time_are_removed() {
     panic!("the old session was not removed");
 }
 
-#[tokio::test]
+/// A store in which every session reads as last used three days ago once `aged` is set.
+struct Aging {
+    inner: MemoryStore,
+    aged: Arc<AtomicBool>,
+}
+
+impl Store for Aging {
+    fn put_session(&mut self, record: &SessionRecord) -> Result<(), StoreError> {
+        self.inner.put_session(record)
+    }
+    fn sessions(&self) -> Result<Vec<SessionRecord>, StoreError> {
+        let mut sessions = self.inner.sessions()?;
+        if self.aged.load(Ordering::SeqCst) {
+            for session in &mut sessions {
+                session.updated_at = session.updated_at.saturating_sub(3 * 86_400_000);
+            }
+        }
+        Ok(sessions)
+    }
+    fn session(&self, session_id: &str) -> Result<Option<SessionRecord>, StoreError> {
+        self.inner.session(session_id)
+    }
+    fn delete_session(&mut self, session_id: &str) -> Result<(), StoreError> {
+        self.inner.delete_session(session_id)
+    }
+    fn append(
+        &mut self,
+        root: &str,
+        session_id: &str,
+        record: &Record,
+        at: u64,
+    ) -> Result<u64, StoreError> {
+        self.inner.append(root, session_id, record, at)
+    }
+    fn after(&self, root: &str, seq: u64) -> Result<Vec<LogEntry>, StoreError> {
+        self.inner.after(root, seq)
+    }
+}
+
+/// The clean-up runs at start and then every hour, so this test moves the clock: it runs on
+/// one thread only, where tokio's clock can be paused.
+#[tokio::test(start_paused = true)]
+async fn a_session_in_use_is_not_removed_however_long_ago_it_was_last_written() {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let mut inner = MemoryStore::default();
+    for id in ["unused", "left", "watched", "live", "waking"] {
+        let record = SessionRecord {
+            session_id: id.into(),
+            agent_id: "claude".into(),
+            cwd: "/work".into(),
+            title: None,
+            state: Some("idle".into()),
+            setup: json!({}),
+            head_seq: 0,
+            created_at: now,
+            updated_at: now,
+        };
+        inner.put_session(&record).unwrap();
+    }
+    let aged = Arc::new(AtomicBool::new(false));
+    let store = Aging {
+        inner,
+        aged: aged.clone(),
+    };
+    let (starts, mut adapters) = mpsc::unbounded_channel();
+    let server = Server::builder()
+        .agent(agent("claude", None, starts))
+        .store(store)
+        .retention(Duration::from_secs(86_400))
+        .start();
+    let attached = async |id: &str| {
+        let (mut app, theirs) = Link::pair();
+        server.connect(theirs);
+        let attach = json!({"sessionId": id});
+        ask(&app, 1, ext::METHOD_SESSION_ATTACH, attach).await;
+        let (answered, _) = response(&mut app, 1).await;
+        assert!(answered["result"].is_object(), "{id}: {answered}");
+        app
+    };
+
+    // One session has an app attached, and one had: that app left.
+    let _watcher = attached("watched").await;
+    gone(attached("left").await).await;
+    // One is live: its adapter has it open, though no app is attached.
+    let (mut user, theirs) = Link::pair();
+    server.connect(theirs);
+    let title = json!({"sessionId": "live", "title": "kept"});
+    ask(&user, 2, "session/set_title", title).await;
+    let mut adapter = started(&mut adapters).await;
+    for method in ["session/resume", "session/set_title"] {
+        let asked = common::next(&mut adapter).await;
+        assert_eq!(asked["method"], method);
+        answer(&adapter, &asked, json!({})).await;
+    }
+    response(&mut user, 2).await;
+    // One is being woken for a prompt: the adapter has not answered the resume yet.
+    let prompt = json!({"sessionId": "waking", "prompt": []});
+    ask(&user, 3, "session/prompt", prompt).await;
+    let resume = common::next(&mut adapter).await;
+    assert_eq!(resume["method"], "session/resume");
+    assert_eq!(resume["params"]["sessionId"], "waking");
+
+    // The clean-up at start is over when nothing is left to do, which is when the clock
+    // moves. Then all five become old, and an hour later the next clean-up finds them so.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    aged.store(true, Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+
+    ask(
+        &user,
+        4,
+        ext::METHOD_SESSIONS_LIST,
+        json!({"loggedOnly": true}),
+    )
+    .await;
+    let (listed, _) = response(&mut user, 4).await;
+    let mut kept: Vec<&str> = listed["result"]["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|session| session["sessionId"].as_str())
+        .collect();
+    kept.sort_unstable();
+    assert_eq!(
+        kept,
+        ["live", "waking", "watched"],
+        "the two nobody uses are removed, and only those"
+    );
+
+    // What was under way goes on: the session that was being woken gets its prompt.
+    answer(&adapter, &resume, json!({})).await;
+    let prompted = common::next(&mut adapter).await;
+    assert_eq!(prompted["method"], "session/prompt");
+    assert_eq!(prompted["params"]["sessionId"], "waking");
+    server.shutdown().await;
+}
+
 async fn an_extension_adds_its_own_items_and_serves_its_own_methods() {
     let transcript = transcript("simple");
     let session = session_of(&transcript);
@@ -1172,7 +1495,6 @@ impl Launcher for Shared {
     }
 }
 
-#[tokio::test]
 async fn a_session_open_in_another_process_is_not_acted_on_but_can_be_forked() {
     let transcript = transcript("simple");
     let session = session_of(&transcript);
@@ -1254,15 +1576,16 @@ async fn a_session_open_in_another_process_is_not_acted_on_but_can_be_forked() {
     };
     assert_eq!(about(&copy)["openElsewhere"], json!(false));
     assert_eq!(about(&copy)["live"], json!(true));
-    // A prompt for the copy reaches the agent. (The fake has nothing recorded for it.)
+    // A prompt for the copy reaches the agent: the answer is the fake's own, which has
+    // nothing recorded for it, and not a refusal of the daemon's.
     let prompt_copy = json!({"sessionId": copy, "prompt": [{"type": "text", "text": "more"}]});
     let reached = app.call("session/prompt", prompt_copy).await;
-    assert_eq!(reached["error"]["code"], json!(-32603), "{reached}");
+    assert!(refused_by_the_fake(&reached), "{reached}");
 
     // Once the other process is gone, the original can be used again.
     *elsewhere.lock().unwrap() = None;
     let reached = app.call("session/prompt", prompt.clone()).await;
-    assert_eq!(reached["error"]["code"], json!(-32603), "{reached}");
+    assert!(refused_by_the_fake(&reached), "{reached}");
     server.shutdown().await;
 
     // A daemon told to act anyway does not refuse.
@@ -1274,6 +1597,22 @@ async fn a_session_open_in_another_process_is_not_acted_on_but_can_be_forked() {
     let mut app = App::connect(&server).await;
     Driver::default().play(&mut app, &transcript.frames).await;
     let reached = app.call("session/prompt", prompt).await;
-    assert_eq!(reached["error"]["code"], json!(-32603), "{reached}");
+    assert!(refused_by_the_fake(&reached), "{reached}");
     server.shutdown().await;
 }
+
+common::on_both_runtimes!(
+    an_error_passes_through_as_that_error_in_both_directions,
+    every_recorded_session_passes_through_unchanged_and_replays_the_same,
+    an_app_that_lost_its_connection_catches_up_from_where_it_was,
+    an_unanswered_approval_waits_and_the_first_answer_wins,
+    a_restarted_daemon_serves_sessions_from_its_log_and_wakes_them,
+    content_the_daemon_does_not_know_passes_through,
+    when_the_adapter_dies_its_sessions_are_closed_cleanly_and_the_next_request_restarts_it,
+    an_observer_reads_everything_and_changes_nothing,
+    sessions_only_the_harness_knows_are_listed_and_adopted_when_opened,
+    every_app_is_told_when_a_session_appears_or_its_summary_changes,
+    sessions_unused_for_longer_than_the_retention_time_are_removed,
+    an_extension_adds_its_own_items_and_serves_its_own_methods,
+    a_session_open_in_another_process_is_not_acted_on_but_can_be_forked,
+);

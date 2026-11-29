@@ -15,7 +15,7 @@ use archipel_server::{
     },
 };
 use archipel_transport::Link;
-use common::{agent, answer, ask, next, response, started, update};
+use common::{agent, answer, ask, gone, next, response, started, update};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -647,7 +647,6 @@ async fn next_of_session(app: &mut Link) -> Value {
     }
 }
 
-#[tokio::test]
 async fn a_request_is_changed_refused_or_answered_before_it_reaches_the_adapter() {
     let mut t = Setup::with(&["a"]).await;
 
@@ -683,7 +682,6 @@ async fn a_request_is_changed_refused_or_answered_before_it_reaches_the_adapter(
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn a_response_is_changed_on_its_way_back_and_names_its_request() {
     let mut t = Setup::with(&["a"]).await;
 
@@ -726,7 +724,6 @@ async fn a_response_is_changed_on_its_way_back_and_names_its_request() {
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn the_daemons_own_requests_pass_the_addons_too() {
     let trace = Trace::default();
     let (launched, mut adapters) = mpsc::unbounded_channel();
@@ -741,7 +738,7 @@ async fn the_daemons_own_requests_pass_the_addons_too() {
     // advertises. An app is shown the adapter's capabilities as the addon left them.
     let hello = json!({"protocolVersion": 2, "info": {"name": "test"}});
     ask(&app, 1, "initialize", hello).await;
-    let mut adapter = adapters.recv().await.unwrap();
+    let mut adapter = common::launched(&mut adapters).await;
     let asked = next(&mut adapter).await;
     assert_eq!(asked["method"], "initialize");
     assert_eq!(asked["params"]["capabilities"]["a"], json!(true));
@@ -772,7 +769,7 @@ async fn the_daemons_own_requests_pass_the_addons_too() {
     response(&mut app, 2).await;
 
     // The `session/resume` that wakes a session after its adapter died, with the log to read.
-    drop(adapter);
+    gone(adapter).await;
     ask(&app, 3, "session/prompt", prompt("plain")).await;
     let mut adapter = started(&mut adapters).await;
     let resume = next(&mut adapter).await;
@@ -782,7 +779,6 @@ async fn the_daemons_own_requests_pass_the_addons_too() {
     server.shutdown().await;
 }
 
-#[tokio::test]
 async fn an_update_is_changed_or_dropped_before_the_log_and_the_apps_see_it() {
     let mut t = Setup::with(&["a"]).await;
     let id = t.prompt("plain").await;
@@ -828,7 +824,6 @@ async fn approval(adapter: &Link, title: &str) {
     adapter.tx.send(request).await.unwrap();
 }
 
-#[tokio::test]
 async fn a_request_of_the_adapter_is_changed_or_answered_in_the_users_place() {
     let mut t = Setup::with(&["a"]).await;
 
@@ -892,7 +887,6 @@ async fn a_request_of_the_adapter_is_changed_or_answered_in_the_users_place() {
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn a_notification_from_an_app_is_changed_or_dropped() {
     let mut t = Setup::with(&["a"]).await;
     let cancel = |word: &str| json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "s1", "word": word}});
@@ -908,7 +902,6 @@ async fn a_notification_from_an_app_is_changed_or_dropped() {
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn an_addon_makes_requests_of_its_own_and_gets_the_answers() {
     let mut t = Setup::with(&["a"]).await;
 
@@ -939,6 +932,9 @@ async fn an_addon_makes_requests_of_its_own_and_gets_the_answers() {
     t.adapter_dies();
     let (failed, _) = response(&mut t.app, id).await;
     assert!(failed["error"].is_object());
+    // The app is answered before the addon is told, in the same step of the daemon's: wait
+    // for that step to be over.
+    t.app_handled().await;
     assert!(
         t.traced()
             .contains(&"a reply ping error: the agent process stopped".to_owned()),
@@ -947,7 +943,6 @@ async fn an_addon_makes_requests_of_its_own_and_gets_the_answers() {
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn a_held_request_waits_for_the_addon_while_others_go_on() {
     let mut t = Setup::with(&["a"]).await;
 
@@ -993,7 +988,6 @@ async fn a_held_request_waits_for_the_addon_while_others_go_on() {
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn an_addon_adds_updates_of_its_own_to_a_session() {
     let mut t = Setup::with(&["a"]).await;
     let id = t.prompt("a:append").await;
@@ -1022,7 +1016,6 @@ async fn an_addon_adds_updates_of_its_own_to_a_session() {
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn an_addon_serves_methods_of_its_own() {
     let mut t = Setup::with(&["a"]).await;
 
@@ -1064,7 +1057,6 @@ async fn an_addon_serves_methods_of_its_own() {
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn addons_are_layers_with_the_first_added_nearest_the_app() {
     let mut t = Setup::with(&["a", "b"]).await;
 
@@ -1196,7 +1188,6 @@ async fn addons_are_layers_with_the_first_added_nearest_the_app() {
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn an_addon_is_only_shown_the_agents_it_applies_to() {
     let trace = Trace::default();
     let (launched, mut adapters) = mpsc::unbounded_channel();
@@ -1229,7 +1220,6 @@ async fn an_addon_is_only_shown_the_agents_it_applies_to() {
     server.shutdown().await;
 }
 
-#[tokio::test]
 async fn a_response_is_held_and_released() {
     let mut t = Setup::with(&["a"]).await;
 
@@ -1283,7 +1273,6 @@ async fn a_response_is_held_and_released() {
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn an_update_is_held_and_released_or_discarded() {
     let mut t = Setup::with(&["a"]).await;
 
@@ -1320,7 +1309,6 @@ async fn an_update_is_held_and_released_or_discarded() {
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn a_notification_is_held_and_one_for_the_addons_stays_with_them() {
     let mut t = Setup::with(&["a"]).await;
     let cancel = |word: &str| json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": "s1", "word": word}});
@@ -1340,7 +1328,6 @@ async fn a_notification_is_held_and_one_for_the_addons_stays_with_them() {
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn a_request_of_the_adapter_and_its_answer_are_held() {
     let mut t = Setup::with(&["a"]).await;
 
@@ -1408,7 +1395,6 @@ async fn a_request_of_the_adapter_and_its_answer_are_held() {
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn an_addon_sends_notifications_of_its_own_both_ways() {
     let mut t = Setup::with(&["a", "b"]).await;
 
@@ -1465,7 +1451,6 @@ async fn an_addon_sends_notifications_of_its_own_both_ways() {
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn an_adapters_other_notifications_are_shown_to_addons() {
     let mut t = Setup::with(&["a"]).await;
     let notify =
@@ -1524,7 +1509,6 @@ async fn an_adapters_other_notifications_are_shown_to_addons() {
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn an_addon_takes_back_a_question_nobody_answered() {
     let mut t = Setup::with(&["a", "b"]).await;
     let id = t.prompt_about("b:ask", "s1", "delete?").await;
@@ -1573,7 +1557,6 @@ async fn an_addon_takes_back_a_question_nobody_answered() {
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn a_subagent_an_addon_announces_is_a_session_it_can_add_to() {
     let mut t = Setup::with(&["a"]).await;
     let id = t.prompt("a:subagent").await;
@@ -1594,7 +1577,6 @@ async fn a_subagent_an_addon_announces_is_a_session_it_can_add_to() {
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn an_addon_asks_the_user_and_gets_the_answer() {
     let mut t = Setup::with(&["a", "b"]).await;
     let replied = |traced: &[String], with: &str| {
@@ -1672,7 +1654,6 @@ async fn an_addon_asks_the_user_and_gets_the_answer() {
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn an_addon_is_woken_after_a_time_and_told_when_the_adapter_stops() {
     let mut t = Setup::with(&["a"]).await;
 
@@ -1680,8 +1661,11 @@ async fn an_addon_is_woken_after_a_time_and_told_when_the_adapter_stops() {
     let id = t.prompt("a:wake").await;
     let asked = next(&mut t.adapter).await;
     answer(&t.adapter, &asked, json!({})).await;
-    response(&mut t.app, id).await;
-    until(&mut t.app, "x.probe.woke").await;
+    let (_, before) = response(&mut t.app, id).await;
+    // The timer is a millisecond long: it may have run before the adapter's answer came.
+    if !kinds(&before).contains(&"x.probe.woke") {
+        until(&mut t.app, "x.probe.woke").await;
+    }
     assert!(t.traced().contains(&"a timer".to_owned()));
 
     // A time limit on a hold, which the daemon itself does not have.
@@ -1704,7 +1688,6 @@ async fn an_addon_is_woken_after_a_time_and_told_when_the_adapter_stops() {
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn an_addon_reads_the_log_and_who_a_message_is_from() {
     let mut t = Setup::with(&["a"]).await;
     update(&t.adapter, "s1", chunk("said")).await;
@@ -1724,7 +1707,6 @@ async fn an_addon_reads_the_log_and_who_a_message_is_from() {
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn a_held_method_call_is_answered_passed_on_or_dropped() {
     let mut t = Setup::with(&["a"]).await;
     let ends = [
@@ -1750,7 +1732,6 @@ async fn a_held_method_call_is_answered_passed_on_or_dropped() {
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn only_the_addon_that_holds_a_message_ends_the_hold() {
     let mut t = Setup::with(&["a", "b"]).await;
     let id = t.prompt("a:hold-forever").await;
@@ -1792,7 +1773,6 @@ async fn only_the_addon_that_holds_a_message_ends_the_hold() {
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn a_held_method_call_goes_on_with_other_params() {
     let mut t = Setup::with(&["a", "b"]).await;
     ask(&t.app, 60, "_x/probe/later", json!({"to": "a:me"})).await;
@@ -1804,7 +1784,6 @@ async fn a_held_method_call_goes_on_with_other_params() {
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn a_held_request_of_the_user_is_changed_dropped_or_ends_with_the_adapter() {
     let mut t = Setup::with(&["a", "b"]).await;
 
@@ -1867,7 +1846,6 @@ async fn a_held_request_of_the_user_is_changed_dropped_or_ends_with_the_adapter(
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn a_request_to_an_adapter_that_is_not_running_fails_at_once() {
     let mut t = Setup::with(&["a"]).await;
     let id = t.prompt("a:ping-after-stop").await;
@@ -1921,7 +1899,6 @@ impl Addon for ByAdapter {
     }
 }
 
-#[tokio::test]
 async fn an_addon_that_knows_its_agent_by_the_adapters_name_is_told_when_it_stops() {
     let trace = Trace::default();
     let (launched, mut adapters) = mpsc::unbounded_channel();
@@ -1940,7 +1917,7 @@ async fn an_addon_that_knows_its_agent_by_the_adapters_name_is_told_when_it_stop
     // The adapter's process ends. The addon is told, with the adapter that stopped: by the
     // time the hook runs the agent has no adapter any more, and the addon would otherwise
     // not be recognised as the one this is for.
-    drop(adapter);
+    gone(adapter).await;
     ask(&app, 2, "session/prompt", prompt("again")).await;
     let mut adapter = common::launched(&mut adapters).await;
     assert_eq!(next(&mut adapter).await["method"], "initialize");
@@ -1993,7 +1970,6 @@ impl Addon for Echo {
     }
 }
 
-#[tokio::test]
 async fn addons_that_set_each_other_off_without_end_are_stopped_and_the_daemon_lives() {
     let replies = Arc::new(Mutex::new(0));
     let (launched, mut adapters) = mpsc::unbounded_channel();
@@ -2085,7 +2061,6 @@ impl Addon for Picky {
     }
 }
 
-#[tokio::test]
 async fn a_refusal_carries_the_addons_own_data_next_to_its_id() {
     let (launched, mut adapters) = mpsc::unbounded_channel();
     let server = Server::builder()
@@ -2143,3 +2118,37 @@ async fn a_refusal_carries_the_addons_own_data_next_to_its_id() {
     );
     server.shutdown().await;
 }
+
+common::on_both_runtimes!(
+    a_request_is_changed_refused_or_answered_before_it_reaches_the_adapter,
+    a_response_is_changed_on_its_way_back_and_names_its_request,
+    the_daemons_own_requests_pass_the_addons_too,
+    an_update_is_changed_or_dropped_before_the_log_and_the_apps_see_it,
+    a_request_of_the_adapter_is_changed_or_answered_in_the_users_place,
+    a_notification_from_an_app_is_changed_or_dropped,
+    an_addon_makes_requests_of_its_own_and_gets_the_answers,
+    a_held_request_waits_for_the_addon_while_others_go_on,
+    an_addon_adds_updates_of_its_own_to_a_session,
+    an_addon_serves_methods_of_its_own,
+    addons_are_layers_with_the_first_added_nearest_the_app,
+    an_addon_is_only_shown_the_agents_it_applies_to,
+    a_response_is_held_and_released,
+    an_update_is_held_and_released_or_discarded,
+    a_notification_is_held_and_one_for_the_addons_stays_with_them,
+    a_request_of_the_adapter_and_its_answer_are_held,
+    an_addon_sends_notifications_of_its_own_both_ways,
+    an_adapters_other_notifications_are_shown_to_addons,
+    an_addon_takes_back_a_question_nobody_answered,
+    a_subagent_an_addon_announces_is_a_session_it_can_add_to,
+    an_addon_asks_the_user_and_gets_the_answer,
+    an_addon_is_woken_after_a_time_and_told_when_the_adapter_stops,
+    an_addon_reads_the_log_and_who_a_message_is_from,
+    a_held_method_call_is_answered_passed_on_or_dropped,
+    only_the_addon_that_holds_a_message_ends_the_hold,
+    a_held_method_call_goes_on_with_other_params,
+    a_held_request_of_the_user_is_changed_dropped_or_ends_with_the_adapter,
+    a_request_to_an_adapter_that_is_not_running_fails_at_once,
+    an_addon_that_knows_its_agent_by_the_adapters_name_is_told_when_it_stops,
+    addons_that_set_each_other_off_without_end_are_stopped_and_the_daemon_lives,
+    a_refusal_carries_the_addons_own_data_next_to_its_id,
+);

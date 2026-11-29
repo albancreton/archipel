@@ -24,7 +24,6 @@ async fn settled(app: &mut Link, id: u64) {
     response(app, id).await;
 }
 
-#[tokio::test]
 async fn an_agent_cannot_take_or_write_into_another_agents_session() {
     let (first_launched, mut firsts) = mpsc::unbounded_channel();
     let (second_launched, mut seconds) = mpsc::unbounded_channel();
@@ -153,7 +152,6 @@ async fn adopting(app: &mut Link, adapters: &mut mpsc::UnboundedReceiver<Link>) 
     (adapter, resume)
 }
 
-#[tokio::test]
 async fn a_session_left_half_loaded_by_a_daemon_that_stopped_is_loaded_afresh() {
     let store = Kept::default();
     let logged = json!({"loggedOnly": true});
@@ -204,3 +202,8 @@ async fn a_session_left_half_loaded_by_a_daemon_that_stopped_is_loaded_afresh() 
     assert_eq!(listed["result"]["sessions"][0]["headSeq"], 2);
     server.shutdown().await;
 }
+
+common::on_both_runtimes!(
+    an_agent_cannot_take_or_write_into_another_agents_session,
+    a_session_left_half_loaded_by_a_daemon_that_stopped_is_loaded_afresh,
+);

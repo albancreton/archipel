@@ -26,7 +26,6 @@ async fn logged(app: &mut Link, id: u64) -> Vec<Value> {
         .collect()
 }
 
-#[tokio::test]
 async fn a_deleted_session_leaves_the_log_once_the_harness_agrees_and_every_app_is_told() {
     let (launched, mut adapters) = mpsc::unbounded_channel();
     let server = Server::builder()
@@ -94,3 +93,7 @@ async fn a_deleted_session_leaves_the_log_once_the_harness_agrees_and_every_app_
 
     server.shutdown().await;
 }
+
+common::on_both_runtimes!(
+    a_deleted_session_leaves_the_log_once_the_harness_agrees_and_every_app_is_told,
+);

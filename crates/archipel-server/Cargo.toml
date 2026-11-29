@@ -21,4 +21,4 @@ archipel-schema = { version = "0.2.0", path = "../archipel-schema" }
 workspace = true
 
 [dev-dependencies]
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "sync", "test-util"] }
