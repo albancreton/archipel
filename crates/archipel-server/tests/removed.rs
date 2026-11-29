@@ -108,7 +108,6 @@ async fn daemon(
     (server, app, adapter, trace)
 }
 
-#[tokio::test]
 async fn a_deleted_session_ends_what_waited_on_it_and_every_addon_is_told() {
     // On an agent the addon does not apply to: it is told all the same.
     for agent_id in ["claude", "other"] {
@@ -150,7 +149,6 @@ async fn a_deleted_session_ends_what_waited_on_it_and_every_addon_is_told() {
     }
 }
 
-#[tokio::test]
 async fn a_pruned_session_is_made_known_to_the_addons() {
     let mut store = MemoryStore::default();
     let record = SessionRecord {
@@ -192,7 +190,6 @@ async fn refuse(adapter: &mut Link, method: &str) -> Value {
     asked
 }
 
-#[tokio::test]
 async fn a_session_that_could_not_be_loaded_from_its_harness_is_dropped_for_all_to_know() {
     let (server, mut app, mut adapter, trace) = daemon("claude", MemoryStore::default()).await;
     let (mut other, theirs) = Link::pair();
@@ -240,3 +237,9 @@ async fn a_session_that_could_not_be_loaded_from_its_harness_is_dropped_for_all_
     assert_eq!(told[2], "removed f1 [] Forgotten of claude known=false");
     server.shutdown().await;
 }
+
+common::on_both_runtimes!(
+    a_deleted_session_ends_what_waited_on_it_and_every_addon_is_told,
+    a_pruned_session_is_made_known_to_the_addons,
+    a_session_that_could_not_be_loaded_from_its_harness_is_dropped_for_all_to_know,
+);

@@ -13,14 +13,11 @@ use archipel_server::{
     addon::{Cx, Info, Keep, Kind, ToApp},
 };
 use archipel_transport::{Link, QUEUE};
-use common::{agent, answer, ask, next, response, started, update};
+use common::{agent, answer, ask, next, response, started, update, within};
 use serde_json::{Value, json};
-use std::{
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
 };
 use tokio::sync::mpsc;
 
@@ -85,7 +82,7 @@ async fn woken(app: &mut Link, adapters: &mut mpsc::UnboundedReceiver<Link>) -> 
     adapter
 }
 
-async fn a_long_replay_arrives_whole() {
+async fn a_replay_longer_than_an_apps_queue_arrives_whole() {
     let (launched, mut adapters) = mpsc::unbounded_channel();
     let server = Server::builder()
         .agent(agent("claude", None, launched))
@@ -140,17 +137,7 @@ async fn a_long_replay_arrives_whole() {
     server.shutdown().await;
 }
 
-#[tokio::test]
-async fn a_replay_longer_than_an_apps_queue_arrives_whole() {
-    a_long_replay_arrives_whole().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_replay_longer_than_an_apps_queue_arrives_whole_on_several_threads() {
-    a_long_replay_arrives_whole().await;
-}
-
-async fn an_app_that_reads_nothing_is_dropped() {
+async fn an_app_that_reads_nothing_of_its_replay_is_dropped() {
     let (launched, mut adapters) = mpsc::unbounded_channel();
     let server = Server::builder()
         .agent(agent("claude", None, launched))
@@ -167,6 +154,10 @@ async fn an_app_that_reads_nothing_is_dropped() {
     server.connect(theirs);
     let attach = json!({"sessionId": "s1"});
     ask(&stuck, 1, ext::METHOD_SESSION_ATTACH, attach).await;
+    // It reads the answer and nothing after it. With the answer the replay has begun: were
+    // the attach handled only after what the session says next, all of it would be one
+    // replay, which waits for an app however long it takes.
+    response(&mut stuck, 1).await;
     // The replay waits for it. Meanwhile the session says more than a queue holds, which
     // the daemon has handled once the app that reads has all of it.
     let more = QUEUE as u64 + 5;
@@ -181,24 +172,14 @@ async fn an_app_that_reads_nothing_is_dropped() {
 
     // The connection ends after what was already queued, well short of the whole replay.
     let mut got = 0;
-    let ended = tokio::time::timeout(Duration::from_secs(10), async {
+    within("the app that reads nothing to be let go of", async {
         while stuck.rx.recv().await.is_some() {
             got += 1;
         }
-    });
-    ended.await.expect("the app was let go of");
+    })
+    .await;
     assert!(got <= QUEUE + 1, "{got} messages");
     server.shutdown().await;
-}
-
-#[tokio::test]
-async fn an_app_that_reads_nothing_of_its_replay_is_dropped() {
-    an_app_that_reads_nothing_is_dropped().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_app_that_reads_nothing_of_its_replay_is_dropped_on_several_threads() {
-    an_app_that_reads_nothing_is_dropped().await;
 }
 
 /// A store whose log cannot be read while `broken` is set.
@@ -237,7 +218,6 @@ impl Store for Unreadable {
     }
 }
 
-#[tokio::test]
 async fn a_log_that_cannot_be_read_is_an_error_and_not_an_empty_replay() {
     let (launched, _adapters) = mpsc::unbounded_channel();
     let broken = Arc::new(AtomicBool::new(true));
@@ -317,7 +297,6 @@ impl Addon for NoteAfterReplay {
     }
 }
 
-#[tokio::test]
 async fn what_an_addon_adds_during_a_replay_reaches_the_app_that_attaches() {
     let (launched, _adapters) = mpsc::unbounded_channel();
     let server = Server::builder()
@@ -342,3 +321,10 @@ async fn what_an_addon_adds_during_a_replay_reaches_the_app_that_attaches() {
     assert_eq!(seq(&note), Some(4));
     server.shutdown().await;
 }
+
+common::on_both_runtimes!(
+    a_replay_longer_than_an_apps_queue_arrives_whole,
+    an_app_that_reads_nothing_of_its_replay_is_dropped,
+    a_log_that_cannot_be_read_is_an_error_and_not_an_empty_replay,
+    what_an_addon_adds_during_a_replay_reaches_the_app_that_attaches,
+);

@@ -40,7 +40,6 @@ fn ids(listed: &Value) -> Vec<&str> {
         .collect()
 }
 
-#[tokio::test]
 async fn the_session_list_comes_in_pages_when_asked_with_a_limit() {
     let (launched, mut adapters) = mpsc::unbounded_channel();
     let server = Server::builder()
@@ -106,7 +105,6 @@ async fn the_session_list_comes_in_pages_when_asked_with_a_limit() {
     server.shutdown().await;
 }
 
-#[tokio::test]
 async fn sessions_are_ordered_by_when_they_were_updated_however_the_time_is_written() {
     let (launched, mut adapters) = mpsc::unbounded_channel();
     let server = Server::builder()
@@ -167,7 +165,6 @@ impl Launcher for Counting {
     }
 }
 
-#[tokio::test]
 async fn a_page_looks_for_other_processes_only_for_the_sessions_it_returns() {
     let (launched, mut adapters) = mpsc::unbounded_channel();
     let asked = Arc::new(AtomicUsize::new(0));
@@ -202,3 +199,9 @@ async fn a_page_looks_for_other_processes_only_for_the_sessions_it_returns() {
     assert_eq!(open, [&json!(true), &json!(false)]);
     server.shutdown().await;
 }
+
+common::on_both_runtimes!(
+    the_session_list_comes_in_pages_when_asked_with_a_limit,
+    sessions_are_ordered_by_when_they_were_updated_however_the_time_is_written,
+    a_page_looks_for_other_processes_only_for_the_sessions_it_returns,
+);

@@ -11,7 +11,7 @@ use archipel_core::{
 use archipel_schema::ext;
 use archipel_server::Server;
 use archipel_transport::Link;
-use common::{agent, answer, ask, next, response, started, update};
+use common::{agent, answer, ask, gone, next, response, started, update, within};
 use serde_json::{Value, json};
 use std::sync::{
     Arc,
@@ -41,7 +41,6 @@ enum Step {
     Options,
 }
 
-#[tokio::test]
 async fn an_adapter_that_dies_fails_what_waited_on_it_and_the_next_request_starts_another() {
     for step in [
         Step::Initialize,
@@ -64,7 +63,7 @@ async fn an_adapter_that_dies_fails_what_waited_on_it_and_the_next_request_start
         let adapter = match step {
             Step::Initialize => {
                 ask(&app, 50, "session/new", json!({"cwd": "/work"})).await;
-                let mut adapter = adapters.recv().await.unwrap();
+                let mut adapter = common::launched(&mut adapters).await;
                 assert_eq!(next(&mut adapter).await["method"], "initialize");
                 adapter
             }
@@ -76,7 +75,8 @@ async fn an_adapter_that_dies_fails_what_waited_on_it_and_the_next_request_start
             }
             Step::Resume => {
                 // The session loses its process, so the next prompt has to wake it first.
-                drop(session(&mut app, &mut adapters).await);
+                // The daemon must know of the loss by then, or it sends the prompt there.
+                gone(session(&mut app, &mut adapters).await).await;
                 ask(&app, 50, "session/prompt", prompt.clone()).await;
                 let mut adapter = started(&mut adapters).await;
                 assert_eq!(next(&mut adapter).await["method"], "session/resume");
@@ -162,7 +162,6 @@ impl Launcher for Flaky {
     }
 }
 
-#[tokio::test]
 async fn an_adapter_that_cannot_be_started_is_reported_and_tried_again_on_the_next_request() {
     let (launched, mut adapters) = mpsc::unbounded_channel();
     let broken = Arc::new(AtomicBool::new(true));
@@ -221,7 +220,6 @@ async fn an_adapter_that_cannot_be_started_is_reported_and_tried_again_on_the_ne
     server.shutdown().await;
 }
 
-#[tokio::test]
 async fn what_an_adapter_should_not_send_is_survived() {
     let (launched, mut adapters) = mpsc::unbounded_channel();
     let server = Server::builder()
@@ -268,7 +266,6 @@ async fn what_an_adapter_should_not_send_is_survived() {
     server.shutdown().await;
 }
 
-#[tokio::test]
 async fn an_app_that_stops_reading_is_disconnected_and_catches_up_when_it_returns() {
     let (launched, mut adapters) = mpsc::unbounded_channel();
     let server = Server::builder()
@@ -313,14 +310,17 @@ async fn an_app_that_stops_reading_is_disconnected_and_catches_up_when_it_return
 
     // The slow one was cut off: its connection ends after what was queued for it.
     let mut last = 0;
-    while let Some(message) = slow.rx.recv().await {
-        if let Some(seq) = message
-            .pointer("/params/_meta/archipel/seq")
-            .and_then(Value::as_u64)
-        {
-            last = seq;
+    within("the app that reads nothing to be cut off", async {
+        while let Some(message) = slow.rx.recv().await {
+            if let Some(seq) = message
+                .pointer("/params/_meta/archipel/seq")
+                .and_then(Value::as_u64)
+            {
+                last = seq;
+            }
         }
-    }
+    })
+    .await;
     assert!(last < before + total, "it did not get everything");
 
     // It comes back and asks for what it missed: exactly the rest, in order.
@@ -392,7 +392,6 @@ impl Store for Unreliable {
     }
 }
 
-#[tokio::test]
 async fn a_store_that_fails_is_reported_to_the_apps_and_the_daemon_carries_on() {
     let (launched, mut adapters) = mpsc::unbounded_channel();
     let broken = Arc::new(AtomicBool::new(false));
@@ -555,7 +554,6 @@ async fn given_up(app: &mut Link) -> Value {
     resolved.unwrap()
 }
 
-#[tokio::test]
 async fn an_answer_the_adapter_cannot_take_is_not_recorded_as_given() {
     let (launched, mut adapters) = mpsc::unbounded_channel();
     let spec = AgentSpec {
@@ -604,7 +602,6 @@ async fn an_answer_the_adapter_cannot_take_is_not_recorded_as_given() {
     server.shutdown().await;
 }
 
-#[tokio::test]
 async fn a_cancel_the_adapter_cannot_take_ends_the_turn_instead_of_being_lost() {
     let (launched, mut adapters) = mpsc::unbounded_channel();
     let spec = AgentSpec {
@@ -624,7 +621,6 @@ async fn a_cancel_the_adapter_cannot_take_ends_the_turn_instead_of_being_lost() 
     server.shutdown().await;
 }
 
-#[tokio::test]
 async fn a_session_whose_copy_cannot_be_removed_is_not_reported_as_deleted() {
     let (launched, mut adapters) = mpsc::unbounded_channel();
     let broken = Arc::new(AtomicBool::new(false));
@@ -677,3 +673,14 @@ async fn a_session_whose_copy_cannot_be_removed_is_not_reported_as_deleted() {
     assert_eq!(listed["result"]["sessions"], json!([]));
     server.shutdown().await;
 }
+
+common::on_both_runtimes!(
+    an_adapter_that_dies_fails_what_waited_on_it_and_the_next_request_starts_another,
+    an_adapter_that_cannot_be_started_is_reported_and_tried_again_on_the_next_request,
+    what_an_adapter_should_not_send_is_survived,
+    an_app_that_stops_reading_is_disconnected_and_catches_up_when_it_returns,
+    a_store_that_fails_is_reported_to_the_apps_and_the_daemon_carries_on,
+    an_answer_the_adapter_cannot_take_is_not_recorded_as_given,
+    a_cancel_the_adapter_cannot_take_ends_the_turn_instead_of_being_lost,
+    a_session_whose_copy_cannot_be_removed_is_not_reported_as_deleted,
+);

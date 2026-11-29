@@ -14,7 +14,7 @@ use archipel_server::{
     },
 };
 use archipel_transport::Link;
-use common::{agent, answer, ask, next, response, started, update};
+use common::{agent, answer, ask, gone, next, response, started, update, within};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -334,7 +334,6 @@ fn selected(option: &str) -> Value {
 
 const DROPPED: &str = "an addon dropped the message";
 
-#[tokio::test]
 async fn an_apps_request_is_changed_answered_refused_or_held_before_the_daemon_handles_it() {
     let mut t = Setup::with(&["d1"]).await;
 
@@ -378,7 +377,6 @@ async fn an_apps_request_is_changed_answered_refused_or_held_before_the_daemon_h
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn the_daemons_own_answers_are_changed_or_held_and_may_depend_on_the_app() {
     let mut t = Setup::with(&["d1"]).await;
 
@@ -439,7 +437,6 @@ async fn the_daemons_own_answers_are_changed_or_held_and_may_depend_on_the_app()
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn what_an_app_is_sent_is_changed_dropped_or_held_per_app_live_and_on_replay() {
     let mut t = Setup::with(&["d1"]).await;
     let (mut observer, _) = t.attached(Scope::Observe).await;
@@ -456,18 +453,21 @@ async fn what_an_app_is_sent_is_changed_dropped_or_held_per_app_live_and_on_repl
 
     // On replay the same holds. The log has the update as it was: the addon's change is
     // made once on the way out, not stored.
-    let (_, replayed) = t.attached(Scope::Interact).await;
+    let (second, replayed) = t.attached(Scope::Interact).await;
     assert_eq!(
         kinds(&replayed),
         ["secret", "agent_message_chunk", "marker"]
     );
     assert_eq!(updates(&replayed)[1]["content"]["text"], "said~d1");
-    let (_, replayed) = t.attached(Scope::Observe).await;
+    let (third, replayed) = t.attached(Scope::Observe).await;
     assert_eq!(kinds(&replayed), ["agent_message_chunk", "marker"]);
 
-    // Held for one app: that app gets it when the addon lets go. `observer` was dropped by
-    // now, so only the first app is attached.
-    drop(observer);
+    // Held for one app: that app gets it when the addon lets go. The others have left and
+    // the daemon knows it, so only the first app is attached. (Were one still there, the
+    // door would hold the update for it too and let go of the wrong one.)
+    for left in [observer, second, third] {
+        gone(left).await;
+    }
     update(&t.adapter, "s1", json!({"sessionUpdate": "slow"})).await;
     update(&t.adapter, "s1", json!({"sessionUpdate": "marker"})).await;
     let seen = until_update(&mut t.app, "marker").await;
@@ -477,7 +477,6 @@ async fn what_an_app_is_sent_is_changed_dropped_or_held_per_app_live_and_on_repl
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn an_apps_notifications_and_answers_are_stopped_before_the_daemon() {
     let mut t = Setup::with(&["d1"]).await;
 
@@ -515,7 +514,6 @@ async fn an_apps_notifications_and_answers_are_stopped_before_the_daemon() {
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn an_addon_asks_the_daemon_what_an_app_would() {
     let mut t = Setup::with(&["d1"]).await;
 
@@ -579,7 +577,6 @@ async fn an_addon_asks_the_daemon_what_an_app_would() {
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn the_app_side_has_the_same_layers_and_comes_before_the_adapter_side() {
     let mut t = Setup::with(&["d1", "d2"]).await;
 
@@ -627,7 +624,6 @@ async fn the_app_side_has_the_same_layers_and_comes_before_the_adapter_side() {
     t.server.shutdown().await;
 }
 
-#[tokio::test]
 async fn held_messages_on_the_app_side_are_released_changed_or_dropped() {
     let mut t = Setup::with(&["d1"]).await;
 
@@ -681,7 +677,9 @@ async fn held_messages_on_the_app_side_are_released_changed_or_dropped() {
     t.server.shutdown().await;
 }
 
-#[tokio::test]
+/// What the door `d1` notes when it is shown the request it then holds.
+const HELD: &str = "d1 app_request _archipel/agents/list";
+
 async fn an_addon_knows_each_apps_scope_and_an_app_that_leaves_is_forgotten() {
     let mut t = Setup::with(&["d1"]).await;
     for (scope, name) in [(Scope::Interact, "interact"), (Scope::Extend, "extend")] {
@@ -696,7 +694,8 @@ async fn an_addon_knows_each_apps_scope_and_an_app_that_leaves_is_forgotten() {
     t.app.tx.send(json!({"jsonrpc": "2.0"})).await.unwrap();
 
     // An app leaves with one request held for it and one at the adapter. Neither the
-    // release nor the adapter's answer has anywhere to go, and nothing else is disturbed.
+    // release nor the adapter's answer has anywhere to go: no answer is made for the app
+    // that left, and nothing else is disturbed.
     let (leaving, _) = t.attached(Scope::Interact).await;
     ask(&leaving, 5, "session/prompt", prompt("plain")).await;
     let asked = next(&mut t.adapter).await;
@@ -707,13 +706,16 @@ async fn an_addon_knows_each_apps_scope_and_an_app_that_leaves_is_forgotten() {
         json!({"to": "d1:hold"}),
     )
     .await;
-    // Wait for the daemon to have both, then for it to notice the app is gone.
-    ask(&t.app, 20, "_archipel/agents/list", json!({})).await;
-    response(&mut t.app, 20).await;
-    drop(leaving);
-    for _ in 0..10 {
-        tokio::task::yield_now().await;
-    }
+    // Wait for the daemon to have both: the door holds the second when it has seen it.
+    within("the door to hold the request", async {
+        while !t.trace.lock().unwrap().iter().any(|line| line == HELD) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    // Then the app leaves, and the daemon has noticed when `gone` returns.
+    gone(leaving).await;
+    t.traced();
     t.release("pass", Value::Null).await;
     answer(&t.adapter, &asked, json!({})).await;
     ask(&t.app, 21, "session/prompt", prompt("plain")).await;
@@ -721,5 +723,24 @@ async fn an_addon_knows_each_apps_scope_and_an_app_that_leaves_is_forgotten() {
     answer(&t.adapter, &asked, json!({"stopReason": "end_turn"})).await;
     let (done, _) = response(&mut t.app, 21).await;
     assert_eq!(done["result"], json!({"stopReason": "end_turn"}));
+    // Had the daemon kept anything of the app that left, the door would have been shown an
+    // answer on its way there: to the request it let go of, or to the prompt.
+    let traced = t.traced();
+    let answers: Vec<&String> = traced
+        .iter()
+        .filter(|line| line.contains("app_response"))
+        .collect();
+    assert_eq!(answers, ["d1 app_response session/prompt"], "{traced:?}");
     t.server.shutdown().await;
 }
+
+common::on_both_runtimes!(
+    an_apps_request_is_changed_answered_refused_or_held_before_the_daemon_handles_it,
+    the_daemons_own_answers_are_changed_or_held_and_may_depend_on_the_app,
+    what_an_app_is_sent_is_changed_dropped_or_held_per_app_live_and_on_replay,
+    an_apps_notifications_and_answers_are_stopped_before_the_daemon,
+    an_addon_asks_the_daemon_what_an_app_would,
+    the_app_side_has_the_same_layers_and_comes_before_the_adapter_side,
+    held_messages_on_the_app_side_are_released_changed_or_dropped,
+    an_addon_knows_each_apps_scope_and_an_app_that_leaves_is_forgotten,
+);
