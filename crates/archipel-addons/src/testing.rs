@@ -1,0 +1,76 @@
+//! What the addons' tests share.
+
+use archipel_addon_api::{Agent, Origin, Sessions, Update};
+use serde_json::Value;
+
+pub struct NoLog;
+
+impl Sessions for NoLog {
+    fn last_update(&self, _session_id: &str, _kind: &str) -> Option<Value> {
+        None
+    }
+}
+
+pub fn agent(harness: Option<&'static str>, adapter: Option<&'static str>) -> Agent<'static> {
+    Agent {
+        id: "agy",
+        harness,
+        adapter,
+        version: None,
+        capabilities: None,
+        os: "macos",
+    }
+}
+
+/// An update of the session `s` from an adapter.
+pub fn update(id: u64, body: &mut Value) -> Update<'_> {
+    Update {
+        id,
+        agent: agent(None, Some("Antigravity ACP Server")),
+        from: Origin::Adapter,
+        session_id: "s",
+        update: body,
+    }
+}
+
+/// Every message of a recorded session of `set` (such as `pi-v2`), with its direction:
+/// `{"dir": "in" | "out", "m": …}`.
+pub fn frames(set: &str, scenario: &str) -> Vec<Value> {
+    let path = format!(
+        "{}/../../testdata/transcripts/{set}/{scenario}.ndjson",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
+    text.lines()
+        .skip(1)
+        .map(|line| {
+            serde_json::from_str::<Value>(line).unwrap_or_else(|error| panic!("{path}: {error}"))
+        })
+        .collect()
+}
+
+/// The updates of a recorded session of `set`, with the session each is for.
+pub fn recorded_of(set: &str, scenario: &str) -> Vec<(String, Value)> {
+    frames(set, scenario)
+        .into_iter()
+        .filter(|frame| frame["m"]["method"] == "session/update")
+        .map(|frame| {
+            let params = &frame["m"]["params"];
+            (
+                params["sessionId"].as_str().unwrap_or_default().to_owned(),
+                params["update"].clone(),
+            )
+        })
+        .collect()
+}
+
+/// The updates of a recorded Antigravity session.
+pub fn recorded(scenario: &str) -> Vec<(String, Value)> {
+    recorded_of("antigravity-v2", scenario)
+}
+
+#[test]
+fn the_log_the_tests_share_is_empty() {
+    assert!(NoLog.last_update("s", "state_update").is_none());
+    assert!(NoLog.updates("s").is_empty());
+}

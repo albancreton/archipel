@@ -14,8 +14,8 @@ One file per recorded session: every JSON-RPC message between a client and an AC
 | Set | Recorded from | With |
 |---|---|---|
 | `claude-v2/` | Claude Code 2.1.330 through `@agentclientprotocol/claude-agent-acp` 0.109.1, ACP v2, Haiku | `tools/record/v2rec.mjs` |
-| `pi-v2/` | The Pi recordings in `adapters/pi-v1`, as the Pi profile translates them to ACP v2 | the test `recorded_pi_sessions_come_out_as_acp_v2` |
-| `antigravity-v2/` | The Antigravity recordings in `adapters/antigravity-v1`, as any ACP v1 adapter is translated to ACP v2 | the test `a_v1_adapter_is_translated_without_being_told_so` |
+| `pi-v2/` | The Pi recordings in `adapters/pi-v1`, as the Pi profile translates them to ACP v2. | the test `recorded_pi_sessions_come_out_as_acp_v2` |
+| `antigravity-v2/` | The Antigravity recordings in `adapters/antigravity-v1`, as any ACP v1 adapter is translated to ACP v2. Steps, subagents and questions are still tool calls in them: the `antigravity.*` addons change that, in the daemon | the test `a_v1_adapter_is_translated_without_being_told_so` |
 
 The scenario names and several prompts are taken from or modelled on T3 Code's replay fixtures (MIT, Copyright (c) 2026 T3 Tools Inc.).
 
@@ -28,7 +28,7 @@ A transcript can also stand in for an adapter: `archipeld --fake <transcript>` r
 Recordings of adapters that do not speak ACP v2, in the same file format.
 
 - `pi-v1/` holds twelve sessions of Pi 1.6.0 through `pi-acp` 0.0.35 (ACP v1). They are the input of the Pi profile's tests; its output is `transcripts/pi-v2/`.
-- `antigravity-v1/` holds fourteen sessions of Google's Antigravity CLI 1.5.18 (`agy acp`, ACP v1) on Gemini 3.8 Flash, made with `tools/record/v1rec.mjs`. They are the input of the tests of the v1 translation (`crates/archipel-agents/tests/v1.rs`), which has no code for Antigravity; its output is `transcripts/antigravity-v2/`.
+- `antigravity-v1/` holds fourteen sessions of Google's Antigravity CLI (`agy acp`, ACP v1) on Gemini 3.8 Flash, made with `tools/record/v1rec.mjs`: thirteen with 1.5.18, and `question` with 1.5.20, recorded again with the answer as a second message. They are the input of the tests of the v1 translation (`crates/archipel-agents/tests/v1.rs`), which has no code for Antigravity; its output is `transcripts/antigravity-v2/`.
 
 ## vectors/
 

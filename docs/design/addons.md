@@ -89,9 +89,10 @@ Through the context every hook receives (`Cx`), an addon sends what an app or an
 |---|---|---|
 | The app | `cx.call(method, params)` | A request to the adapter. The answer arrives in the hook `reply`. If the adapter stops first, the reply is an error |
 | The app | `cx.notify(method, params)` | A notification to the adapter, such as `session/cancel` |
-| The adapter | `cx.append(session, update)` | An update added to a session: logged, replayed and sent to apps like the adapter's, marked `_meta.archipel = {origin: "addon", addon: <id>}` |
+| The adapter | `cx.append(session, update)` | An update added to a session: logged, replayed and sent to apps like the adapter's, marked `_meta.archipel = {origin: "addon", addon: <id>}`. A `subagent_update` announces a subagent's session, as an adapter's does, and the addon can then add to that session too |
 | The adapter | `cx.announce(method, params)` | A notification to apps that is not a session update. Not logged. With a `sessionId` it goes to the apps attached to that session, otherwise to every app |
 | The adapter | `cx.ask(method, params)` | A request for the user to answer, handled exactly like an adapter's approval: logged in the session its `sessionId` names, marked as the addon's, shown to every attached app, first answer wins. The answer arrives in `reply`. If the session's adapter stops first, the reply is a cancellation |
+| The adapter | `cx.withdraw(id)` | Takes back a question asked with `cx.ask` that nobody answered yet. The log records it as cancelled by the addon, which tells the apps it is over, and `reply` is not called. Only the addon that asked can |
 
 | An app, towards the daemon | `cx.app_call(method, params)` | A request the daemon handles as if an app had made it: `session/new`, `session/prompt`, `_archipel/sessions/list`. Unlike `cx.call`, the daemon does its part: it records a new session, wakes one that is not live. The answer arrives in `reply`. It does not pass the app-side hooks; what the daemon sends an adapter for it passes every addon's `request`, marked as from this addon |
 | The daemon, towards one app | `cx.tell(app, method, params)` | A notification to that app alone. Not logged |
@@ -124,7 +125,7 @@ The first addon added is nearest the app, the last nearest the adapter. A messag
 - The daemon puts no time limit on a hold. A held message that is never released stays held, unless its adapter stops: then held requests and responses fail, a held answer is recorded as cancelled, and the rest is dropped. An addon that wants a limit sets a timer.
 - An addon keeps no state that must survive a restart. What it needs to know about a session it reads from the log.
 - What an addon sends goes to the adapter of the message it is looking at. For a method call or a notification under `_x/` that is the adapter of the session the params name, or the first agent.
-- Ids are `<scope>.<name>`: `acp.` for any adapter, `claude.`, `pi.` for one harness, anything else for a consumer's own.
+- Ids are `<scope>.<name>`: `acp.` for any adapter, `claude.`, `pi.`, `antigravity.` for one harness, anything else for a consumer's own.
 - While `initialize` itself passes the hooks, the adapter's name, version and capabilities are not known yet, so an addon that limits itself by those does not see it.
 
 ### Where the interface ends
@@ -152,7 +153,7 @@ The second exists because the first is not enough: with every line run, two of t
 
 | Source | How it gets into a daemon |
 |---|---|
-| The library: `crates/archipel-addons`, one file per addon under `acp/`, `claude/`, `pi/` | `archipel_addons::all()`, which `archipeld` uses |
+| The library: `crates/archipel-addons`, one file per addon under `acp/`, `pi/`, `antigravity/` | `archipel_addons::all()`, which `archipeld` uses |
 | A consumer's own crate | Their own daemon binary: `archipeld::main(addons)` is the whole `archipeld` program with a list of addons, so the binary is five lines. `examples/own-daemon` |
 | A consumer who embeds the daemon | `Server::builder().addon(…)` |
 
@@ -178,5 +179,9 @@ A platform-specific fault is handled inside the addon: `applies` gets the operat
 |---|---|---|---|---|
 | `acp.restore-settings` | fix | Any adapter that advertises `session.options` (Claude's does) | Adds the session's last logged settings to the `session/resume` that wakes it, model first | The `configOptions` field on `session/resume` is stable in ACP, and then this moves into the core; or adapters restore settings themselves |
 | `pi.check-setting-values` | fix | Pi | Refuses a value that a setting does not offer, with error -32602 | `pi-acp` refuses it |
+| `antigravity.steps-as-plan` | fix | Antigravity | Turns each use of the agent's `update_steps` tool into a plan with entries, and drops the tool call | The adapter sends the steps as an ACP plan |
+| `antigravity.subagent-item` | fix | Antigravity | Turns the agent's `invoke_subagent` tool call into a subagent session with its task. The subagent counts as running until the turn ends: the adapter says nothing more about it | The adapter announces subagents as ACP sessions |
+| `antigravity.command-terminal` | fix | Antigravity | Makes a terminal from a command's result, with only what the command printed and its exit code, and points the tool call at it. The output still arrives when the command ends | The adapter sends a command's output as an ACP terminal |
+| `antigravity.question-form` | fix | Antigravity | Asks the agent's question as a form when the turn would end, keeps the turn in `requires_action`, and sends the answer as the next message | The adapter asks with `elicitation/create` |
 
-Both were checked against the real harnesses, on and off: `docs/research/24-addons.md`.
+The first two were checked against the real harnesses, on and off: `docs/research/24-addons.md`. The Antigravity ones were checked the same way, and through the daemon program with recorded sessions (`crates/archipeld/tests/harness_addons.rs`).

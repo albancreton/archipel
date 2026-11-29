@@ -488,6 +488,9 @@ pub enum Effect {
     Discard {
         id: u64,
     },
+    Withdraw {
+        id: u64,
+    },
 }
 
 /// What a hook can read and do besides the message it was given.
@@ -588,6 +591,14 @@ impl<'a> Cx<'a> {
             params,
         });
         id
+    }
+
+    /// Takes back a question asked with [`Cx::ask`] that nobody has answered yet: the log
+    /// records it as cancelled by this addon, the apps are told it is over, and
+    /// [`Addon::reply`] is not called for it. One that is answered already, or that an addon
+    /// nearer the app holds, stays as it is.
+    pub fn withdraw(&mut self, id: u64) {
+        self.effects.push(Effect::Withdraw { id });
     }
 
     /// Makes a request of the daemon the way an app would: `session/new`, `session/prompt`,
@@ -834,6 +845,7 @@ mod tests {
         cx.release(1, Verdict::Pass);
         cx.release_with(2, json!(8));
         cx.discard(3);
+        cx.withdraw(8);
         let text = |value: &str| value.to_owned();
         let expected = [
             Effect::Call {
@@ -881,10 +893,11 @@ mod tests {
                 content: json!(8),
             },
             Effect::Discard { id: 3 },
+            Effect::Withdraw { id: 8 },
         ];
         assert_eq!(cx.effects(), expected);
         let (effects, next) = cx.finish();
-        assert_eq!((effects.len(), next), (11, 11));
+        assert_eq!((effects.len(), next), (12, 11));
     }
 
     #[test]

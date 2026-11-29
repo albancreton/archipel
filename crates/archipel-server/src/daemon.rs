@@ -2584,6 +2584,33 @@ impl Daemon {
                 self.release(index, id, Release::Pass(Some(content)));
             }
             addon::Effect::Discard { id } => self.release(index, id, Release::Discard),
+            addon::Effect::Withdraw { id } => self.withdraw(index, id),
+        }
+    }
+
+    /// The addon at layer `index` takes back a question it asked and nobody answered. The
+    /// log says it was cancelled and by whom, which is how the apps learn it is over.
+    fn withdraw(&mut self, index: usize, id: u64) {
+        let asked = |pending: &Pending| match pending.ask.asker {
+            Asker::Addon { addon, id: asked } => addon == index && asked == id,
+            Asker::Adapter(_) => false,
+        };
+        let found = self.sessions.iter().find_map(|(root, session)| {
+            let (request_id, _) = session.pending.iter().find(|(_, pending)| asked(pending))?;
+            Some((root.clone(), request_id.clone()))
+        });
+        let Some((root, request_id)) = found else {
+            return;
+        };
+        self.requests.remove(&request_id);
+        let pending = self
+            .sessions
+            .get_mut(&root)
+            .and_then(|session| session.pending.shift_remove(&request_id));
+        if let Some(pending) = pending {
+            let outcome = wire::cancelled(&pending.ask.method);
+            let by = format!("addon {}", self.addon_id(index));
+            self.resolve(&root, &pending.entry, outcome, Some(by));
         }
     }
 
@@ -2905,8 +2932,13 @@ impl Daemon {
             (What::Update(session_id), _) => {
                 if let Some(root) = self.roots.get(&session_id).cloned() {
                     let update = message.body;
+                    // A subagent an addon announced, or made of what the adapter said, is a
+                    // session of this conversation like one the adapter announced.
+                    if let Some(child) = subagent_session(&update) {
+                        self.roots.insert(child.to_owned(), root.clone());
+                    }
                     self.log(&root, &session_id, Record::Update { update });
-                }
+                } // cov: only an update held until its session was deleted gets here without one
             }
             // An addon's own goes to the apps of the session it names, or to all of them.
             (What::AgentNotification(method), Source::Addon(_)) => {

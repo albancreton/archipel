@@ -236,12 +236,53 @@
     ]
   },
   "todos.listed": {
-    "plans": [],
+    "plans": [
+      {
+        "type": "items",
+        "entries": [
+          "completed",
+          "pending",
+          "pending"
+        ]
+      }
+    ],
     "toolCallKinds": [
       "execute",
       "other",
       "read"
+    ],
+    "plansUnaided": [],
+    "toolCallKindsUnaided": [
+      "execute",
+      "other"
     ]
+  },
+  "subagent.shown": {
+    "subagents": 1,
+    "statesAfterTheTurn": [
+      "idle"
+    ],
+    "taskShown": true,
+    "subagentsUnaided": 0,
+    "statesAfterTheTurnUnaided": [],
+    "taskShownUnaided": false
+  },
+  "question.asked": {
+    "formAsked": true,
+    "choices": [
+      "Red",
+      "Blue"
+    ],
+    "stateWhileItWaits": "requires_action",
+    "agentGotTheAnswer": true,
+    "userMessages": 2,
+    "questionCallStatus": "completed",
+    "formAskedUnaided": false,
+    "choicesUnaided": null,
+    "stateWhileItWaitsUnaided": null,
+    "agentGotTheAnswerUnaided": null,
+    "userMessagesUnaided": 1,
+    "questionCallStatusUnaided": "pending"
   },
   "approval.answered": {
     "optionKinds": [
@@ -314,8 +355,14 @@
   "shell.output_streams": {
     "approvalAsked": true,
     "outputBeforeTheCommandEnded": false,
-    "allOutputAtTheEnd": false,
-    "terminalItems": 0
+    "allOutputAtTheEnd": true,
+    "onlyTheCommandsOutput": true,
+    "terminalItems": 1,
+    "approvalAskedUnaided": true,
+    "outputBeforeTheCommandEndedUnaided": false,
+    "allOutputAtTheEndUnaided": false,
+    "onlyTheCommandsOutputUnaided": true,
+    "terminalItemsUnaided": 0
   },
   "reasoning.arrives": {
     "reasoningItems": true

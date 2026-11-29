@@ -29,6 +29,9 @@ MUTATIONS = [
  ("held approval logged while held", "                Some(addon::Verdict::Hold) => {\n                    return self.hold(index, agent_id, ask.request, HeldWhat::Ask(ask.into()));", "                Some(addon::Verdict::Hold) => {\n                    self.log_ask(&ask);\n                    return self.hold(index, agent_id, ask.request, HeldWhat::Ask(ask.into()));"),
  ("stopped hook not called", "                addon.stopped(cx, &agent, why);", ""),
  ("announce with a session goes to every app", "                    .map(|session| session.subscribers.iter().copied().collect());", "                    .map(|_| self.clients.keys().copied().collect());"),
+ ("an addon takes back another addon's question", "            Asker::Addon { addon, id: asked } => addon == index && asked == id,", "            Asker::Addon { id: asked, .. } => asked == id,"),
+ ("a taken-back question is not recorded as cancelled", "            self.resolve(&root, &pending.entry, outcome, Some(by));", "            let _ = (outcome, by, &pending.entry);"),
+ ("a subagent an addon announces is not a session", "                    if let Some(child) = subagent_session(&update) {\n                        self.roots.insert(child.to_owned(), root.clone());\n                    }\n                    self.log(&root, &session_id, Record::Update { update });", "                    self.log(&root, &session_id, Record::Update { update });"),
  ("app_call passes the app-side hooks", "                self.handle(client, wire::request(id, &method, params));", "                self.client_message(client, wire::request(id, &method, params));"),
 ]
 

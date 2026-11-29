@@ -71,7 +71,7 @@ No profile was written. Nothing Antigravity does needed code of its own to work.
 
 ## What Antigravity does its own way
 
-Seen in the recordings. None of it is repaired; each would be an addon.
+Seen in the recordings. The translation repairs none of it. Questions, steps, subagents and command output have since got an addon each.
 
 - **A question is not a request.** Asked to use its question tool, it sends an `ask_question` tool call, writes the question and its choices as text, and ends the turn. The answer is the next prompt. The tool call stays `pending` for good. Offering `elicitation` in the greeting was tried once and changed nothing that could be seen.
 - **Steps are a tool call.** In plan mode it keeps its list with `update_steps` (`steps` with `title` and `status`) and writes the plan as a Markdown file in its own folder. v1 has a `plan` update; it does not use it. So no `plan` item appears.
@@ -86,7 +86,6 @@ Seen in the recordings. None of it is repaired; each would be an addon.
 ## Not done
 
 - **A logged-out adapter is `ready` until something is refused.** There is nothing to ask a v1 adapter before that.
-- **Questions, plans and subagents from Antigravity as what they are**, see above. The first would need the answer sent as a prompt; the second is a small addon that reads `update_steps`.
 - **Settings before the first session.** `session/options` cannot be answered until a session was started in that run of the adapter.
 - **A v1 adapter that asks the client to read files or run commands** (`fs/*`, `terminal/*`). The greeting says the daemon does neither.
 - **Antigravity through anything but a free account**, and on any machine but this Mac.

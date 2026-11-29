@@ -25,7 +25,8 @@ const SCENARIOS = {
   approval_command: { mode: "default", prompts: ["Run this exact shell command: printf 'approval fixture' > probe-write.txt  Then reply with exactly: done."] },
   approval_denied: { mode: "default", deny: true, prompts: ["Run this exact shell command: printf 'denied fixture' > probe-denied.txt  Then reply with exactly one word saying whether it ran: yes or no."] },
   files: { mode: "default", prompts: ["Read package.json, then search this directory for the word strict, then edit package.json to change the version to 1.0.1. Then reply with exactly: done."] },
-  question: { mode: "default", prompts: ["Ask me one multiple-choice question with your question tool: which colour I prefer, with options Red and Blue. Then reply with exactly the option I chose."] },
+  // Antigravity ends the turn with its question, so the answer is a second prompt.
+  question: { mode: "default", prompts: ["Ask me one multiple-choice question with your question tool: which colour I prefer, with options Red and Blue. Then reply with exactly the option I chose.", "Red"] },
   subagent: { mode: "auto", prompts: ["Spawn one subagent whose only task is to read package.json and reply with its name field. Wait for its result, then reply with exactly what it said."] },
   plan: { mode: "plan", prompts: ["Plan how to add a NOTES.md with a one-line description to this directory. Keep the plan to three bullet points and present it for approval."] },
   web_search: { mode: "auto", prompts: ["Search the web for the current stable Node.js LTS version, then answer in one short sentence."] },

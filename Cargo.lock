@@ -45,6 +45,7 @@ name = "archipel-addons"
 version = "0.2.0"
 dependencies = [
  "archipel-addon-api",
+ "base64",
  "serde_json",
 ]
 

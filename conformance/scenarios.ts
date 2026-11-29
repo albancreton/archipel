@@ -79,6 +79,20 @@ async function reopen(t: Run, shared: Map<string, unknown>, addons: Record<strin
     shared.set("reopened", { sessionId: sessions.effortAndMode.id, chosen: chosen.effortAndMode });
 }
 
+/**
+ * What the harness does by itself: runs `look` in a daemon with the addons `addons` switched
+ * off, then puts the addons back as shipped. When `look` starts to see what an addon adds,
+ * that addon can go.
+ */
+async function unaided(t: Run, addons: string[], look: () => Promise<void>): Promise<void> {
+  try {
+    await t.restartDaemon(Object.fromEntries(addons.map((addon) => [addon, false])));
+    await look();
+  } finally {
+    await t.restartDaemon();
+  }
+}
+
 export const scenarios: Scenario[] = [
   {
     name: "settings.listed",
@@ -355,17 +369,86 @@ export const scenarios: Scenario[] = [
     agents: ["claude", "pi", "antigravity"],
     cost: "turn",
     async run(t) {
-      const session = await t.session(await t.app());
-      await turn(session, "Create three tasks with your task tools (TaskCreate, or TodoWrite if that is what you have; load them first if they are deferred): alpha, beta, gamma. Then mark alpha completed (TaskUpdate). Reply with exactly: done.");
-      const plans = [...(session.state.collections.get("plan")?.values() ?? [])] as JsonObject[];
-      t.fact("plans", plans.map((plan) => ({
-        type: plan["type"] ?? null,
-        entries: ((plan["entries"] as JsonObject[] | undefined) ?? []).map((entry) => String(entry["status"])).sort(),
-      })));
-      const tools = [...(session.state.collections.get("toolCall")?.values() ?? [])] as JsonObject[];
-      t.fact("toolCallKinds", [...new Set(tools.map((tool) => String(tool["kind"] ?? "")))].sort());
-      t.info("toolCallTitles", tools.map((tool) => String(tool["title"] ?? "")));
-      t.info("said", said(session).slice(0, 300));
+      const look = async (suffix: string) => {
+        const session = await t.session(await t.app());
+        await turn(session, "Create three tasks with your task tools (TaskCreate, or TodoWrite if that is what you have; load them first if they are deferred): alpha, beta, gamma. Then mark alpha completed (TaskUpdate). Reply with exactly: done.");
+        const plans = [...(session.state.collections.get("plan")?.values() ?? [])] as JsonObject[];
+        t.fact(`plans${suffix}`, plans.map((plan) => ({
+          type: plan["type"] ?? null,
+          entries: ((plan["entries"] as JsonObject[] | undefined) ?? []).map((entry) => String(entry["status"])).sort(),
+        })));
+        const tools = [...(session.state.collections.get("toolCall")?.values() ?? [])] as JsonObject[];
+        t.fact(`toolCallKinds${suffix}`, [...new Set(tools.map((tool) => String(tool["kind"] ?? "")))].sort());
+        t.info(`toolCallTitles${suffix}`, tools.map((tool) => String(tool["title"] ?? "")));
+        t.info(`said${suffix}`, said(session).slice(0, 300));
+      };
+      await look("");
+      if (t.id === "antigravity") await unaided(t, ["antigravity.steps-as-plan"], () => look("Unaided"));
+    },
+  },
+  {
+    name: "subagent.shown",
+    about: "When the agent starts a subagent, what reaches an app: a subagent with its task, or only a tool call?",
+    agents: ["claude", "antigravity"],
+    cost: "turn",
+    async run(t) {
+      const look = async (suffix: string) => {
+        const session = await t.session(await t.app());
+        const mode = settingOf(session, "mode");
+        const free = mode?.values.find((value) => value === "auto" || value === "bypassPermissions");
+        if (mode && free) await session.setConfigOption(mode.id, free);
+        await turn(session, "Spawn one subagent whose only task is to read package.json and reply with its name field. Wait for its result, then reply with exactly what it said.");
+        const subagents = [...(session.state.collections.get("subagent")?.values() ?? [])] as JsonObject[];
+        t.fact(`subagents${suffix}`, subagents.length);
+        t.fact(`statesAfterTheTurn${suffix}`, subagents.map((subagent) => (subagent["state"] as JsonObject | undefined)?.["state"] ?? null));
+        t.fact(`taskShown${suffix}`, count(session, "sessionMessage") > 0);
+        t.info(`titles${suffix}`, subagents.map((subagent) => String(subagent["title"] ?? "")));
+        t.info(`toolCallTitles${suffix}`, [...(session.state.collections.get("toolCall")?.values() ?? [])].map((tool) => String((tool as JsonObject)["title"] ?? "")));
+        t.info(`said${suffix}`, said(session).slice(0, 300));
+      };
+      await look("");
+      if (t.id === "antigravity") await unaided(t, ["antigravity.subagent-item"], () => look("Unaided"));
+    },
+  },
+  {
+    name: "question.asked",
+    about: "When the agent asks the user a question with options, does it reach an app as a form, and does the answer reach the agent?",
+    agents: ["claude", "antigravity"],
+    cost: "turn",
+    async run(t) {
+      const look = async (suffix: string) => {
+        const session = await t.session(await t.app());
+        const mode = settingOf(session, "mode");
+        if (mode?.values.includes("default")) await session.setConfigOption(mode.id, "default");
+        const answered = new Set<string>();
+        let choices: string[] | null = null;
+        let stateWhileItWaits: Json = null;
+        await turn(session, "Ask me one multiple-choice question with your question tool (AskUserQuestion if you have it): which colour I prefer, with the options Red and Blue. Then reply with exactly the option I chose.", (now) => {
+          for (const { requestId, request } of now.pendingRequests()) {
+            if (answered.has(requestId) || request.method !== "elicitation/create") continue;
+            answered.add(requestId);
+            stateWhileItWaits = now.turnState ?? null;
+            const fields = (((request.params as JsonObject)["requestedSchema"] as JsonObject | undefined)?.["properties"] ?? {}) as Record<string, JsonObject>;
+            const [name, field] = Object.entries(fields).find(([, value]) => Array.isArray(value["oneOf"])) ?? [];
+            choices = ((field?.["oneOf"] as JsonObject[] | undefined) ?? []).map((choice) => String(choice["const"]));
+            now.answer(requestId, name ? { action: "accept", content: { [name]: "Blue" } } : { action: "decline" });
+          }
+        });
+        t.fact(`formAsked${suffix}`, answered.size > 0);
+        t.fact(`choices${suffix}`, choices);
+        t.fact(`stateWhileItWaits${suffix}`, stateWhileItWaits);
+        const messages = [...(session.state.collections.get("agentMessage")?.values() ?? [])];
+        const last = JSON.stringify(messages.at(-1) ?? "");
+        t.fact(`agentGotTheAnswer${suffix}`, answered.size > 0 ? /blue/i.test(last) && !/red/i.test(last) : null);
+        t.fact(`userMessages${suffix}`, count(session, "userMessage"));
+        const tools = [...(session.state.collections.get("toolCall")?.values() ?? [])] as JsonObject[];
+        // The question is the last tool call; the model may look around before it asks.
+        t.fact(`questionCallStatus${suffix}`, String(tools.at(-1)?.["status"] ?? ""));
+        t.info(`toolCallTitles${suffix}`, tools.map((tool) => String(tool["title"] ?? "")));
+        t.info(`said${suffix}`, said(session).slice(0, 300));
+      };
+      await look("");
+      if (t.id === "antigravity") await unaided(t, ["antigravity.question-form"], () => look("Unaided"));
     },
   },
   {
@@ -623,27 +706,32 @@ export const scenarios: Scenario[] = [
     agents: ["claude", "pi", "antigravity"],
     cost: "turn",
     async run(t) {
-      const session = await t.session(await t.app());
-      const mode = settingOf(session, "mode");
-      if (mode?.values.includes("default")) await session.setConfigOption(mode.id, "default");
-      let early = false;
-      const ticks = (now: typeof session) =>
-        [...(now.state.collections.get("terminal")?.values() ?? [])].map((item) => {
-          const terminal = item as JsonObject;
-          const data = (terminal["output"] as JsonObject | undefined)?.["data"];
-          return { text: typeof data === "string" ? base64Text(data) : "", ended: terminal["exitStatus"] !== undefined };
-        });
-      const result = await turn(
-        session,
-        "Run this exact shell command, then reply with the single word done: for i in 1 2 3 4 5 6 7 8; do echo tick $i; sleep 1; done",
-        (now) => {
-          if (ticks(now).some((terminal) => terminal.text.includes("tick") && !terminal.ended)) early = true;
-        },
-      );
-      t.fact("approvalAsked", result.approvals > 0);
-      t.fact("outputBeforeTheCommandEnded", early);
-      t.fact("allOutputAtTheEnd", ticks(session).some((terminal) => terminal.text.includes("tick 8")));
-      t.fact("terminalItems", count(session, "terminal"));
+      const look = async (suffix: string) => {
+        const session = await t.session(await t.app());
+        const mode = settingOf(session, "mode");
+        if (mode?.values.includes("default")) await session.setConfigOption(mode.id, "default");
+        let early = false;
+        const ticks = (now: typeof session) =>
+          [...(now.state.collections.get("terminal")?.values() ?? [])].map((item) => {
+            const terminal = item as JsonObject;
+            const data = (terminal["output"] as JsonObject | undefined)?.["data"];
+            return { text: typeof data === "string" ? base64Text(data) : "", ended: terminal["exitStatus"] !== undefined };
+          });
+        const result = await turn(
+          session,
+          "Run this exact shell command, then reply with the single word done: for i in 1 2 3 4 5 6 7 8; do echo tick $i; sleep 1; done",
+          (now) => {
+            if (ticks(now).some((terminal) => terminal.text.includes("tick") && !terminal.ended)) early = true;
+          },
+        );
+        t.fact(`approvalAsked${suffix}`, result.approvals > 0);
+        t.fact(`outputBeforeTheCommandEnded${suffix}`, early);
+        t.fact(`allOutputAtTheEnd${suffix}`, ticks(session).some((terminal) => terminal.text.includes("tick 8")));
+        t.fact(`onlyTheCommandsOutput${suffix}`, ticks(session).every((terminal) => !/exited with code/i.test(terminal.text)));
+        t.fact(`terminalItems${suffix}`, count(session, "terminal"));
+      };
+      await look("");
+      if (t.id === "antigravity") await unaided(t, ["antigravity.command-terminal"], () => look("Unaided"));
     },
   },
   {

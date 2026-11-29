@@ -43,6 +43,8 @@ struct Probe {
     calls: HashMap<u64, &'static str>,
     /// The ids of the requests it saw, to check that a response names its request.
     seen: HashMap<u64, String>,
+    /// The question it last asked the user.
+    asked: Option<u64>,
 }
 
 impl Probe {
@@ -55,6 +57,7 @@ impl Probe {
             ping_after_stop: false,
             calls: HashMap::new(),
             seen: HashMap::new(),
+            asked: None,
         }
     }
 
@@ -169,6 +172,26 @@ impl Addon for Probe {
                     };
                     let ask = cx.ask(method, params);
                     self.calls.insert(ask, "ask");
+                    self.asked = Some(ask);
+                } else if self.told(&word, "withdraw-all") {
+                    // Every question there could be, whoever asked it.
+                    for id in 0..1000 {
+                        cx.withdraw(id);
+                    }
+                } else if self.told(&word, "withdraw") {
+                    cx.withdraw(u64::MAX); // One it never asked: nothing happens.
+                    if let Some(asked) = self.asked.take() {
+                        cx.withdraw(asked);
+                    }
+                } else if self.told(&word, "subagent") {
+                    cx.append(
+                        &session,
+                        json!({"sessionUpdate": "subagent_update", "sessionId": "helper-1", "title": "helper"}),
+                    );
+                    cx.append(
+                        "helper-1",
+                        json!({"sessionUpdate": "x.probe.note", "by": self.name}),
+                    );
                 } else if self.told(&word, "read") {
                     let kinds: Vec<Value> = cx
                         .updates(&session)
@@ -1498,6 +1521,76 @@ async fn an_adapters_other_notifications_are_shown_to_addons() {
     t.release("pass", Value::Null).await;
     t.app_handled().await;
     assert_eq!(t.readiness().await, "ready", "released");
+    t.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn an_addon_takes_back_a_question_nobody_answered() {
+    let mut t = Setup::with(&["a", "b"]).await;
+    let id = t.prompt_about("b:ask", "s1", "delete?").await;
+    let asked = next(&mut t.adapter).await;
+    let shown = until(&mut t.app, "session/request_permission").await;
+    answer(&t.adapter, &asked, json!({})).await;
+    response(&mut t.app, id).await;
+
+    // Only the addon that asked can take it back.
+    let id = t.prompt("a:withdraw-all").await;
+    let asked = next(&mut t.adapter).await;
+    answer(&t.adapter, &asked, json!({})).await;
+    let (_, before) = response(&mut t.app, id).await;
+    assert!(before.is_empty(), "{before:?}");
+
+    // The log says it was cancelled and by whom, which tells the apps it is over.
+    let id = t.prompt("b:withdraw").await;
+    let asked = next(&mut t.adapter).await;
+    let resolved = until(&mut t.app, "_archipel/request/resolved").await;
+    assert_eq!(resolved["params"]["requestId"], shown["id"]);
+    assert_eq!(resolved["params"]["resolvedBy"], "addon test.b");
+    assert_eq!(
+        resolved["params"]["outcome"],
+        json!({"outcome": {"outcome": "cancelled"}})
+    );
+    answer(&t.adapter, &asked, json!({})).await;
+    response(&mut t.app, id).await;
+
+    // An answer that comes after that counts for nothing, and the addon hears of neither.
+    let late = json!({"jsonrpc": "2.0", "id": shown["id"], "result": selected("yes")});
+    t.app.tx.send(late).await.unwrap();
+    let after = t.app_handled().await;
+    assert!(after.is_empty(), "{after:?}");
+    let traced = t.traced();
+    assert!(
+        !traced.iter().any(|line| line.starts_with("b reply ask")),
+        "{traced:?}"
+    );
+
+    // Taking back twice, or with nothing asked, does nothing.
+    let id = t.prompt("b:withdraw").await;
+    let asked = next(&mut t.adapter).await;
+    answer(&t.adapter, &asked, json!({})).await;
+    let (_, before) = response(&mut t.app, id).await;
+    assert!(before.is_empty(), "{before:?}");
+    t.server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_subagent_an_addon_announces_is_a_session_it_can_add_to() {
+    let mut t = Setup::with(&["a"]).await;
+    let id = t.prompt("a:subagent").await;
+    let asked = next(&mut t.adapter).await;
+    answer(&t.adapter, &asked, json!({})).await;
+    let (_, before) = response(&mut t.app, id).await;
+    assert_eq!(kinds(&before), ["subagent_update", "x.probe.note"]);
+    let sessions: Vec<&Value> = before
+        .iter()
+        .filter(|message| message["params"]["update"].is_object())
+        .map(|message| &message["params"]["sessionId"])
+        .collect();
+    assert_eq!(
+        sessions,
+        ["s1", "helper-1"],
+        "the note is in the subagent's session, which the app follows with its parent"
+    );
     t.server.shutdown().await;
 }
 
