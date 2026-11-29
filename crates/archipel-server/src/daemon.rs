@@ -53,7 +53,7 @@ use archipel_agents::{AgentSpec, initialize_params};
 use archipel_core::{
     log::{LogEntry, Record, condense},
     state::SessionState,
-    store::{SessionRecord, Store, rfc3339},
+    store::{SessionRecord, Store, StoreError, rfc3339},
 };
 use archipel_schema::{
     ext::{self, Scope},
@@ -65,13 +65,21 @@ use serde_json::{Value, json};
 use std::{
     any::Any,
     collections::{BTreeSet, HashMap},
-    time::{SystemTime, UNIX_EPOCH},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::{mpsc, oneshot};
 
 /// How many updates for a session the daemon does not know yet are kept while `session/new` is
 /// still being answered.
 const MAX_EARLY_UPDATES: usize = 1000;
+
+/// How long an app may take to make room for the next message of a replay before the daemon
+/// gives up on it.
+const REPLAY_STALL: Duration = Duration::from_secs(60);
 
 pub(crate) enum Event {
     ClientOpened {
@@ -149,6 +157,86 @@ pub(crate) struct Daemon {
     /// Requests addons made of the daemon as an app would, by the connection number that
     /// stands for the addon and the id it was given: the agent the addon was looking at.
     app_calls: HashMap<(u64, u64), String>,
+    /// The app a replay is being sent to right now, and what its session said meanwhile.
+    replaying: Option<Replaying>,
+}
+
+/// A replay on its way to an app. What the session says while it is being sent goes to
+/// that app after it, so the app gets everything in the log's order.
+struct Replaying {
+    client: u64,
+    later: Vec<Value>,
+}
+
+/// Carries a replay to one app at the pace the app reads. A replay can be longer than the
+/// app's queue, so it cannot be pushed there in one go: a task of its own waits for room.
+/// Until that task has caught up, everything else for the app goes through it too, which
+/// keeps the order.
+struct Feed {
+    tx: mpsc::UnboundedSender<Value>,
+    /// How many messages the task has put in the app's queue.
+    delivered: Arc<AtomicU64>,
+    /// How many it was given.
+    given: u64,
+    /// `given` when the last message of a replay was added. What came after is live.
+    replay_end: u64,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Feed {
+    fn start(client: u64, tx: mpsc::Sender<Value>, events: mpsc::Sender<Event>) -> Self {
+        let (feed, mut waiting) = mpsc::unbounded_channel::<Value>();
+        let delivered = Arc::new(AtomicU64::new(0));
+        let count = delivered.clone();
+        let task = tokio::spawn(async move {
+            while let Some(message) = waiting.recv().await {
+                match tokio::time::timeout(REPLAY_STALL, tx.send(message)).await {
+                    Ok(Ok(())) => {
+                        count.fetch_add(1, Ordering::Release);
+                    }
+                    // The app is gone, or reads nothing: the daemon lets go of it.
+                    _ => {
+                        let _ = events.send(Event::ClientClosed { client }).await;
+                        return;
+                    }
+                }
+            }
+        });
+        Self {
+            tx: feed,
+            delivered,
+            given: 0,
+            replay_end: 0,
+            task,
+        }
+    }
+
+    /// Everything given so far is in the app's queue.
+    fn caught_up(&self) -> bool {
+        self.delivered.load(Ordering::Acquire) == self.given
+    }
+
+    /// Adds a message. A replay is taken whole. Live messages are refused once as many wait
+    /// behind the replay as an app's queue holds: the app does not keep up.
+    fn give(&mut self, message: Value, replay: bool) -> bool {
+        let delivered = self.delivered.load(Ordering::Acquire);
+        let behind = self.given - delivered.max(self.replay_end);
+        if (!replay && behind >= archipel_transport::QUEUE as u64) || self.tx.send(message).is_err()
+        {
+            return false;
+        }
+        self.given += 1;
+        if replay {
+            self.replay_end = self.given;
+        }
+        true
+    }
+}
+
+impl Drop for Feed {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 /// Connection numbers from here on stand for addons that act as an app
@@ -382,6 +470,8 @@ struct Client {
     tx: mpsc::Sender<Value>,
     /// From the client's `initialize`, used to say who answered a request.
     name: Option<String>,
+    /// Set while a replay is on its way to the app. See [`Feed`].
+    feed: Option<Feed>,
 }
 
 struct Agent {
@@ -540,6 +630,7 @@ impl Daemon {
             held: HashMap::new(),
             asked: HashMap::new(),
             app_calls: HashMap::new(),
+            replaying: None,
         }
     }
 
@@ -552,6 +643,7 @@ impl Daemon {
                         scope,
                         tx,
                         name: None,
+                        feed: None,
                     };
                     self.clients.insert(client, entry);
                 }
@@ -611,12 +703,62 @@ impl Daemon {
 
     /// Queues a message for an app. An app whose queue is full is disconnected: it can attach
     /// again and catch up from the log, which is cheaper than holding everything for it.
+    ///
+    /// A replay is the exception, since it can be longer than the queue: it goes through a
+    /// [`Feed`], and so does what follows it until the app has read that far.
     fn queue(&mut self, client: u64, message: Value) {
-        if let Some(entry) = self.clients.get(&client)
-            && entry.tx.try_send(message).is_err()
-        {
+        let Some(entry) = self.clients.get_mut(&client) else {
+            return;
+        };
+        let replay = self
+            .replaying
+            .as_ref()
+            .is_some_and(|replaying| replaying.client == client);
+        if replay && entry.feed.is_none() {
+            entry.feed = Some(Feed::start(client, entry.tx.clone(), self.events.clone()));
+        } else if !replay && entry.feed.as_ref().is_some_and(Feed::caught_up) {
+            entry.feed = None;
+        }
+        let queued = match &mut entry.feed {
+            Some(feed) => feed.give(message, replay),
+            None => entry.tx.try_send(message).is_ok(),
+        };
+        if !queued {
             self.drop_client(client);
         }
+    }
+
+    /// Sends an app the answer to its request to open a session and the replay it asked for,
+    /// in the order given, then what the session said while those were on their way.
+    fn send_replay(&mut self, client: u64, answer_first: bool, answer: Value, replay: Vec<Value>) {
+        let outer = self.replaying.replace(Replaying {
+            client,
+            later: Vec::new(),
+        });
+        if answer_first {
+            self.send(client, answer.clone());
+        }
+        for message in replay {
+            self.send(client, message);
+        }
+        if !answer_first {
+            self.send(client, answer);
+        }
+        // Sending these can make the session say more, which belongs after them.
+        loop {
+            let later = self
+                .replaying
+                .as_mut()
+                .map(|replaying| std::mem::take(&mut replaying.later))
+                .unwrap_or_default();
+            if later.is_empty() {
+                break;
+            }
+            for message in later {
+                self.send(client, message);
+            }
+        }
+        self.replaying = outer;
     }
 
     /// The answer to a request an addon made of the daemon as an app would. Whatever else
@@ -824,12 +966,7 @@ impl Daemon {
     }
 
     /// Refuses a request because the session log could not be read or written.
-    fn refuse_unstored(
-        &mut self,
-        client: u64,
-        id: &Value,
-        error: &archipel_core::store::StoreError,
-    ) {
+    fn refuse_unstored(&mut self, client: u64, id: &Value, error: &StoreError) {
         let message = format!("the session log cannot be used: {error}");
         self.refuse(client, id, ext::ERROR_STORAGE, &message);
     }
@@ -1252,7 +1389,14 @@ impl Daemon {
         session_id: &str,
         message: &Value,
     ) -> Option<String> {
-        if let Some(root) = self.load(session_id) {
+        let loaded = match self.load(session_id) {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                self.refuse_unstored(client, id, &error);
+                return None;
+            }
+        };
+        if let Some(root) = loaded {
             if let Some(session) = self.sessions.get_mut(&root)
                 && session.adopting
             {
@@ -1376,8 +1520,13 @@ impl Daemon {
         } else {
             ext::CatchUp::Replay
         };
-        self.reply(
-            client,
+        // The history is read before anything is promised: an app told of a head it was not
+        // sent the entries up to would skip them for good.
+        let replay = match self.replay(&root, after) {
+            Ok(replay) => replay,
+            Err(error) => return self.refuse_unstored(client, id, &error),
+        };
+        let answer = wire::result(
             id,
             json!(ext::AttachSessionResponse {
                 catch_up,
@@ -1385,23 +1534,33 @@ impl Daemon {
                 open_elsewhere: self.held_elsewhere(&agent, &root),
             }),
         );
-        self.catch_up(client, &root, after);
+        // Attached from here on: what the session says while the replay is sent, such as an
+        // addon's update, reaches this app too, after the replay.
         if let Some(session) = self.sessions.get_mut(&root) {
             session.subscribers.insert(client);
         }
+        self.send_replay(client, true, answer, replay);
     }
 
-    /// Sends an app what it has not seen: the entries after `after`, or with `None` the whole
-    /// session ending in `replay_complete`. Pending requests are always sent (again), because an
-    /// app can only answer a request it received on its current connection.
-    fn catch_up(&mut self, client: u64, root: &str, after: Option<u64>) {
+    /// What an app has not seen: the entries after `after`, or with `None` the whole
+    /// session ending in `replay_complete`. Pending requests are always sent (again), because
+    /// an app can only answer a request it received on its current connection.
+    ///
+    /// # Errors
+    /// When the log cannot be read. Nothing is sent then.
+    fn replay(&self, root: &str, after: Option<u64>) -> Result<Vec<Value>, StoreError> {
+        let entries = self.store.after(root, after.unwrap_or(0))?;
+        Ok(self.replay_of(root, &entries, after))
+    }
+
+    /// See [`Daemon::replay`]. `entries` are the log's entries after `after`.
+    fn replay_of(&self, root: &str, entries: &[LogEntry], after: Option<u64>) -> Vec<Value> {
         let from = after.unwrap_or(0);
-        let entries = self.store.after(root, from).unwrap_or_default();
         let Some(session) = self.sessions.get(root) else {
-            return;
+            return Vec::new();
         };
         let mut messages = Vec::new();
-        for mut entry in condense(&self.rules, &entries) {
+        for mut entry in condense(&self.rules, entries) {
             if let Record::Request {
                 request_id,
                 method,
@@ -1432,9 +1591,7 @@ impl Daemon {
                 .filter(|pending| pending.entry.seq <= from)
                 .map(|pending| wire::entry(root, &pending.entry)),
         );
-        for message in messages {
-            self.send(client, message);
-        }
+        messages
     }
 
     /// ACP's own way to open an existing session, so a plain ACP v2 client can use the daemon.
@@ -1445,7 +1602,10 @@ impl Daemon {
         let Some(root) = self.open(client, id, &session_id, message) else {
             return;
         };
-        let entries = self.store.after(&root, 0).unwrap_or_default();
+        let entries = match self.store.after(&root, 0) {
+            Ok(entries) => entries,
+            Err(error) => return self.refuse_unstored(client, id, &error),
+        };
         let mut result = json!({});
         let mut state = None;
         for entry in entries.iter().filter(|entry| entry.session_id == root) {
@@ -1463,22 +1623,24 @@ impl Daemon {
                 _ => {}
             }
         }
-        if params.get("replayFrom").is_some() {
-            self.catch_up(client, &root, None);
+        let replay = if params.get("replayFrom").is_some() {
+            self.replay_of(&root, &entries, None)
         } else {
-            if let Some(entry) = state {
-                self.send(client, wire::entry(&root, entry));
-            }
             let head = self
                 .sessions
                 .get(&root)
                 .map(|session| session.record.head_seq);
-            self.catch_up(client, &root, head);
-        }
+            let mut current: Vec<Value> = state
+                .map(|entry| wire::entry(&root, entry))
+                .into_iter()
+                .collect();
+            current.extend(self.replay_of(&root, &[], head));
+            current
+        };
         if let Some(session) = self.sessions.get_mut(&root) {
             session.subscribers.insert(client);
         }
-        self.reply(client, id, result);
+        self.send_replay(client, false, wire::result(id, result), replay);
     }
 
     fn new_session(&mut self, client: u64, id: Value, message: &Value) {
@@ -1559,8 +1721,11 @@ impl Daemon {
 
     /// The root session and the agent of a session, whether it is in the log or only in a
     /// harness's list.
-    fn whose(&mut self, session_id: &str) -> Option<(String, String)> {
-        match self.load(session_id) {
+    ///
+    /// # Errors
+    /// When the store cannot be read.
+    fn whose(&mut self, session_id: &str) -> Result<Option<(String, String)>, StoreError> {
+        Ok(match self.load(session_id)? {
             Some(root) => self
                 .sessions
                 .get(&root)
@@ -1569,6 +1734,23 @@ impl Daemon {
                 .harness
                 .get(session_id)
                 .map(|known| (session_id.to_owned(), known.agent.clone())),
+        })
+    }
+
+    /// [`Daemon::whose`] for an app's request: one about a session nobody knows, or whose
+    /// log cannot be read, is refused here.
+    fn whose_for(&mut self, client: u64, id: &Value, session_id: &str) -> Option<(String, String)> {
+        match self.whose(session_id) {
+            Ok(Some(found)) => Some(found),
+            Ok(None) => {
+                let why = "unknown session; list the sessions first";
+                self.refuse(client, id, wire::INVALID_PARAMS, why);
+                None
+            }
+            Err(error) => {
+                self.refuse_unstored(client, id, &error);
+                None
+            }
         }
     }
 
@@ -1577,8 +1759,11 @@ impl Daemon {
     /// the harness keeps only one of the two branches for later readers. So the daemon does
     /// not become the second one.
     fn refused_as_held(&mut self, client: u64, id: &Value, session_id: &str) -> bool {
+        // A session that cannot be read is refused for that reason by whoever opens it next.
         let Some(held) = self
             .whose(session_id)
+            .ok()
+            .flatten()
             .and_then(|(root, agent)| self.held_elsewhere(&agent, &root))
         else {
             return false;
@@ -1604,16 +1789,9 @@ impl Daemon {
     /// for it, and one that is open elsewhere can still be asked about.
     fn options(&mut self, client: u64, id: Value, message: &Value) {
         let agent = match text(message, "/params/sessionId").map(str::to_owned) {
-            Some(session) => match self.whose(&session) {
+            Some(session) => match self.whose_for(client, &id, &session) {
                 Some((_, agent)) => agent,
-                None => {
-                    return self.refuse(
-                        client,
-                        &id,
-                        wire::INVALID_PARAMS,
-                        "unknown session; list the sessions first",
-                    );
-                }
+                None => return,
             },
             None => {
                 let named = text(message, "/params/_meta/archipel/agentId")
@@ -1654,13 +1832,8 @@ impl Daemon {
         if self.refused_as_held(client, &id, &session) {
             return;
         }
-        let Some((_, agent)) = self.whose(&session) else {
-            return self.refuse(
-                client,
-                &id,
-                wire::INVALID_PARAMS,
-                "unknown session; list the sessions first",
-            );
+        let Some((_, agent)) = self.whose_for(client, &id, &session) else {
+            return;
         };
         match self.ensure_ready(&agent, client, message) {
             Ready::Later => {}
@@ -1726,7 +1899,11 @@ impl Daemon {
         let params = message.get("params").cloned().unwrap_or(Value::Null);
         let source = text(&params, "/sessionId").unwrap_or_default();
         // The session need not be loaded here: the harness copies it from its own transcript.
-        let known = match self.load(source) {
+        let loaded = match self.load(source) {
+            Ok(loaded) => loaded,
+            Err(error) => return self.refuse_unstored(client, &id, &error),
+        };
+        let known = match loaded {
             Some(root) => self.sessions.get(&root).map(|session| {
                 (
                     session.record.agent_id.clone(),
@@ -2067,13 +2244,20 @@ impl Daemon {
 
     // ---- sessions and the log --------------------------------------------------------------
 
-    /// Finds the root session of `session_id`, reading it from the store if it is not in memory.
-    fn load(&mut self, session_id: &str) -> Option<String> {
+    /// Finds the root session of `session_id`, reading it from the store if it is not in
+    /// memory. `None` when there is no such session.
+    ///
+    /// # Errors
+    /// When the store cannot be read. A session whose log cannot be read is not loaded: its
+    /// open requests and its subagents would be missed.
+    fn load(&mut self, session_id: &str) -> Result<Option<String>, StoreError> {
         if let Some(root) = self.roots.get(session_id) {
-            return Some(root.clone());
+            return Ok(Some(root.clone()));
         }
-        let record = self.store.session(session_id).ok()??;
-        let entries = self.store.after(session_id, 0).unwrap_or_default();
+        let Some(record) = self.store.session(session_id)? else {
+            return Ok(None);
+        };
+        let entries = self.store.after(session_id, 0)?;
         self.roots
             .insert(session_id.to_owned(), session_id.to_owned());
         let mut unanswered: IndexMap<String, LogEntry> = IndexMap::new();
@@ -2113,7 +2297,7 @@ impl Daemon {
             }
         }
         self.end_turn(session_id, "the daemon was restarted");
-        Some(session_id.to_owned())
+        Ok(Some(session_id.to_owned()))
     }
 
     /// Closes the turns that were under way when the last daemon stopped, at start rather
@@ -2129,7 +2313,9 @@ impl Daemon {
             .map(|record| record.session_id)
             .collect();
         for session in unfinished {
-            self.load(&session);
+            if let Err(error) = self.load(&session) {
+                eprintln!("archipel: session {session} could not be read: {error}");
+            }
         }
     }
 
@@ -2208,7 +2394,13 @@ impl Daemon {
         let message = wire::entry(root, &entry);
         let subscribers: Vec<u64> = session.subscribers.iter().copied().collect();
         for client in subscribers {
-            self.send(client, message.clone());
+            match &mut self.replaying {
+                // This app is in the middle of a replay: the entry comes after it.
+                Some(replaying) if replaying.client == client => {
+                    replaying.later.push(message.clone());
+                }
+                _ => self.send(client, message.clone()),
+            }
         }
         if summary_changed {
             self.announce(root);
