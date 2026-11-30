@@ -48,6 +48,15 @@ pub(super) struct Session {
     pub(super) lost: Option<StoreError>,
 }
 
+/// What has a session id. See [`Daemon::holder`].
+pub(super) enum Holder {
+    /// A session of this agent: in the daemon's log, or (`logged` is false) only listed by
+    /// its harness so far.
+    Session { agent: String, logged: bool },
+    /// A subagent's session of a session of this agent.
+    Subagent { agent: String },
+}
+
 pub(super) struct Pending {
     pub(super) ask: Ask,
     pub(super) entry: LogEntry,
@@ -81,14 +90,19 @@ impl Daemon {
             return Ok(None);
         };
         let entries = self.store.after(session_id, 0)?;
-        self.roots
-            .insert(session_id.to_owned(), session_id.to_owned());
+        // Each subagent's session the log names, and whether it is this session's to have.
+        let mut subagents: IndexMap<String, bool> = IndexMap::new();
         let mut unanswered: IndexMap<String, LogEntry> = IndexMap::new();
         for entry in entries {
             match &entry.record {
                 Record::Update { update } => {
-                    if let Some(child) = subagent_session(update) {
-                        self.roots.insert(child.to_owned(), session_id.to_owned());
+                    // What the log says of a subagent's session is checked as it was when
+                    // it was said: the id may be a session of its own, or another agent's.
+                    if let Some(child) = subagent_session(update)
+                        && !subagents.contains_key(child)
+                    {
+                        let may = self.may_have(&record.agent_id, child)?;
+                        subagents.insert(child.to_owned(), may);
                     }
                 }
                 Record::Request { request_id, .. } => {
@@ -97,6 +111,13 @@ impl Daemon {
                 Record::Resolved { request_id, .. } => {
                     unanswered.shift_remove(request_id);
                 }
+            }
+        }
+        self.roots
+            .insert(session_id.to_owned(), session_id.to_owned());
+        for (child, may) in subagents {
+            if may {
+                self.roots.insert(child, session_id.to_owned());
             }
         }
         self.sessions.insert(
@@ -371,24 +392,116 @@ impl Daemon {
         }
     }
 
-    /// The agent a session id belongs to already, if that is another than `agent`. A harness
-    /// names its sessions itself, and the daemon knows a session by that name alone: two
-    /// agents that give out the same id must not end up writing into one log.
-    fn other_owner(&self, session_id: &str, agent: &str) -> Option<String> {
-        if let Some(root) = self.roots.get(session_id) {
-            let owner = &self.sessions.get(root)?.record.agent_id;
-            // Another session's subagent has the id: that is not this agent's to take either.
-            return (owner != agent || root != session_id).then(|| owner.clone());
+    /// What has a session id already. A harness names its sessions itself, and the daemon
+    /// knows a session by that name alone, so an id has one holder: every way a session or
+    /// a subagent's session comes to the daemon asks here first, whether it is made, listed
+    /// by its harness, announced by an adapter or an addon, or read from the log.
+    ///
+    /// # Errors
+    /// When the store cannot say whether it has a session of that id. That is not "nobody".
+    pub(super) fn holder(&self, session_id: &str) -> Result<Option<Holder>, StoreError> {
+        if let Some(held) = self.holder_in_memory(session_id) {
+            return Ok(Some(held));
         }
-        let stored = self.store.session(session_id).unwrap_or_else(|error| {
-            tracing::warn!(
-                session = %session_id,
+        // The copy of a session that was set aside is not a session of the log.
+        if !self.aside.contains(session_id)
+            && let Some(stored) = self.store.session(session_id)?
+        {
+            return Ok(Some(Holder::Session {
+                agent: stored.agent_id,
+                logged: true,
+            }));
+        }
+        Ok(self.holder_listed(session_id))
+    }
+
+    /// [`Daemon::holder`] among the sessions in memory.
+    pub(super) fn holder_in_memory(&self, session_id: &str) -> Option<Holder> {
+        let root = self.roots.get(session_id)?;
+        let agent = self.sessions.get(root)?.record.agent_id.clone();
+        Some(if root == session_id {
+            Holder::Session {
+                agent,
+                logged: true,
+            }
+        } else {
+            Holder::Subagent { agent }
+        })
+    }
+
+    /// [`Daemon::holder`] among the sessions a harness listed and nobody has opened.
+    pub(super) fn holder_listed(&self, session_id: &str) -> Option<Holder> {
+        self.harness.get(session_id).map(|known| Holder::Session {
+            agent: known.agent.clone(),
+            logged: false,
+        })
+    }
+
+    /// The agent a session id belongs to already, if `agent` cannot have a session of that
+    /// id: it is another agent's session, or a subagent's session of any.
+    ///
+    /// # Errors
+    /// When the store cannot be read.
+    fn other_owner(&self, session_id: &str, agent: &str) -> Result<Option<String>, StoreError> {
+        Ok(match self.holder(session_id)? {
+            None => None,
+            Some(Holder::Session { agent: owner, .. }) => (owner != agent).then_some(owner),
+            // Another session's subagent has the id: that is not this agent's to take either.
+            Some(Holder::Subagent { agent: owner }) => Some(owner),
+        })
+    }
+
+    /// Whether a session of `agent` may have `child` as a subagent's session.
+    ///
+    /// An id that is a session of its own stays one: a subagent announced under it would
+    /// send whoever opens that session to another conversation. An id that another agent
+    /// has, as a session or as a subagent's, stays that agent's. Among the sessions of one
+    /// agent a subagent's session is its harness's to place, and it belongs to the session
+    /// that announced it last: a copy of a session comes with the subagents of the original.
+    ///
+    /// # Errors
+    /// When the store cannot say whether `child` is a session of its own.
+    pub(super) fn may_have(&self, agent: &str, child: &str) -> Result<bool, StoreError> {
+        Ok(match self.holder(child)? {
+            None => true,
+            Some(Holder::Subagent { agent: owner }) => owner == agent,
+            Some(Holder::Session { logged: true, .. }) => false,
+            Some(Holder::Session {
+                agent: owner,
+                logged: false,
+            }) => owner == agent,
+        })
+    }
+
+    /// Makes `child` a subagent's session of `root` if it may be one. An announcement that
+    /// may not stays in the log as what was said, and changes nothing in whose the id is.
+    pub(super) fn claim_subagent(&mut self, root: &str, child: &str) {
+        if self.roots.get(child).is_some_and(|of| of == root) {
+            return;
+        }
+        let Some(agent) = self
+            .sessions
+            .get(root)
+            .map(|session| &session.record.agent_id)
+        else {
+            return;
+        };
+        match self.may_have(agent, child) {
+            Ok(true) => {
+                self.roots.insert(child.to_owned(), root.to_owned());
+            }
+            Ok(false) => tracing::debug!(
+                session = %root,
+                subagent = %child,
+                "a subagent's session was not taken in: its id is a session of its own, or another agent's"
+            ),
+            Err(error) => tracing::warn!(
+                session = %root,
+                subagent = %child,
                 error = %error,
-                "whether another agent has a session of this id could not be read"
-            );
-            None
-        })?;
-        (stored.agent_id != agent).then_some(stored.agent_id)
+                "a subagent's session was not taken in: whether its id is a session of its own could not be read"
+            ),
+        }
     }
 
     /// Refuses an app's request for a new session whose id another agent's session has,
@@ -400,8 +513,21 @@ impl Daemon {
         session_id: &str,
         agent: &str,
     ) -> bool {
-        let Some(owner) = self.other_owner(session_id, agent) else {
-            return false;
+        // The copy of a session that was set aside would end up under the new session's
+        // entries: it goes first.
+        let aside = if self.aside.contains(session_id) {
+            self.reclaim(session_id)
+        } else {
+            Ok(())
+        };
+        let owner = match aside.and_then(|()| self.other_owner(session_id, agent)) {
+            Ok(None) => return false,
+            Ok(Some(owner)) => owner,
+            Err(error) => {
+                // Not knowing is not the same as nobody having it.
+                self.refuse_unstored(client, id, &error);
+                return true;
+            }
         };
         tracing::warn!(
             session = %session_id,

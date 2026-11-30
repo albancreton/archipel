@@ -7,6 +7,7 @@
 use super::{
     Daemon,
     adapters::{Call, Started},
+    sessions::Holder,
     text,
 };
 use crate::wire;
@@ -218,7 +219,8 @@ impl Daemon {
 
     /// One adapter answered (or failed) a list request.
     pub(super) fn sessions_listed(&mut self, job: u64, agent: &str, response: &Value) {
-        let Some(list) = self.lists.get_mut(&job) else {
+        // Taken out while it is filled: whose an id is asks the rest of the daemon.
+        let Some(mut list) = self.lists.remove(&job) else {
             return;
         };
         let found = response
@@ -230,11 +232,39 @@ impl Daemon {
             else {
                 continue;
             };
-            if self.roots.contains_key(session_id)
-                || list.logged.contains(session_id)
-                || !list.reported.insert(session_id.to_owned())
-            {
-                continue; // already in the log, or already reported
+            if list.logged.contains(session_id) {
+                continue; // already in the log
+            }
+            // The list has read which ids the store has, so the store is not asked again.
+            let held = self
+                .holder_in_memory(session_id)
+                .or_else(|| self.holder_listed(session_id));
+            match held {
+                None if self.aside.contains(session_id) => continue, // whose it is is not known
+                None => {}
+                Some(Holder::Session {
+                    agent: owner,
+                    logged: false,
+                }) if owner == agent => {}
+                // Another agent listed the id first. An app that opens it gets that agent's
+                // session, which is the one it was shown: this one cannot be reached by
+                // its id, and is not shown as if it could.
+                Some(Holder::Session {
+                    agent: owner,
+                    logged: false,
+                }) => {
+                    tracing::debug!(
+                        session = %session_id,
+                        agent = %agent,
+                        owner = %owner,
+                        "a session a harness listed was left out: another agent listed a session of its id first"
+                    );
+                    continue;
+                }
+                Some(_) => continue, // already in the log, or a subagent's session
+            }
+            if !list.reported.insert(session_id.to_owned()) {
+                continue; // already reported
             }
             let title = text(session, "/title").map(str::to_owned);
             self.harness.insert(
@@ -258,11 +288,16 @@ impl Daemon {
                 updated_at: text(session, "/updatedAt").map(str::to_owned),
             });
         }
-        if let Some(cursor) = text(response, "/result/nextCursor") {
+        let more = text(response, "/result/nextCursor");
+        if more.is_none() {
+            list.waiting = list.waiting.saturating_sub(1);
+        }
+        let done = list.waiting == 0;
+        self.lists.insert(job, list);
+        if let Some(cursor) = more {
             return self.ask_for_sessions(job, agent, Some(cursor));
         }
-        list.waiting = list.waiting.saturating_sub(1);
-        if list.waiting == 0 {
+        if done {
             self.finish_list(job);
         }
     }

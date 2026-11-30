@@ -767,8 +767,9 @@ impl Daemon {
             return; // Another agent's session: not this adapter's to add to.
         }
         if let Some(child) = subagent_session(update) {
-            // A child that is a session of its own, or another session's, stays that.
-            self.roots.entry(child.to_owned()).or_insert(root.clone());
+            // Before the addons see it: what the subagent says next must find its session,
+            // also while an addon holds this.
+            self.claim_subagent(&root, child);
         }
         if text(update, "/sessionUpdate") == Some("replay_complete") {
             return; // The end of the harness's own replay, while adopting. Not content.
