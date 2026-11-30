@@ -53,6 +53,7 @@ The project's [README](../README.md) says what archipel is and how to use it. Th
 | `research/41` | Any ACP v1 adapter, without a profile |
 | `research/42` | A harness is a launcher and a folder of addons |
 | `research/43` | Codex, with a config entry and two addons |
+| `research/44` | Browser tests that stalled while the display slept, and the check that now says so |
 | `research/spikes/` | The scripts behind 05, 06, 09, 10. See its README |
 
 ## Tools around the library

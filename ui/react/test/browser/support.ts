@@ -103,7 +103,31 @@ export async function openPage(url: string): Promise<Page> {
   page.setDefaultTimeout(10_000);
   page.on("pageerror", (error) => { throw error; });
   await page.goto(url);
+  await drawsFrames(page);
   return page;
+}
+
+/**
+ * Fails when the page draws no frames. Playwright waits for two frames before it clicks, to see
+ * that an element has stopped moving, so a page that draws none fails every test at its first
+ * click with a timeout that does not say why. That happened on a Mac whose display was asleep,
+ * and could not be made to happen again (`docs/research/44`): this says so if it does.
+ */
+async function drawsFrames(page: Page): Promise<void> {
+  // A string, not a function: the test runner's compiler adds helpers a page does not have.
+  const drawn = await page.evaluate(`new Promise((done) => {
+    let frames = 0;
+    const started = performance.now();
+    const next = () => { if (++frames < 3) requestAnimationFrame(next); else done(null); };
+    requestAnimationFrame(next);
+    setTimeout(() => done({ frames, waited: Math.round(performance.now() - started), visibility: document.visibilityState, focus: document.hasFocus() }), 3000);
+  })`) as null | { frames: number; waited: number; visibility: string; focus: boolean };
+  if (drawn) {
+    throw new Error(
+      `the page drew ${drawn.frames} of 3 frames in ${drawn.waited} ms (visibility ${drawn.visibility}, focus ${drawn.focus}): ` +
+        "Chromium is not drawing, so every click would time out. On a Mac, is the display asleep?",
+    );
+  }
 }
 
 export async function closeBrowser(): Promise<void> {
