@@ -464,7 +464,12 @@ impl Daemon {
             addon::Effect::Wake { id, after } => {
                 let (events, agent) = (self.events.clone(), agent_id.to_owned());
                 tokio::spawn(async move {
-                    tokio::time::sleep(after).await;
+                    // A daemon that has ended is not waited for: the time can be long, and
+                    // this would keep its channel until then.
+                    tokio::select! {
+                        () = tokio::time::sleep(after) => {}
+                        () = events.closed() => return,
+                    }
                     let woken = Event::Timer {
                         addon: index,
                         agent,

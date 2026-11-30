@@ -161,7 +161,66 @@ async fn shutdown_returns_when_the_store_is_closed_and_not_before() {
     }
 }
 
+/// Asks to be woken in an hour when an app calls `_x/test/wake`.
+struct Sleeper;
+
+impl Addon for Sleeper {
+    fn info(&self) -> Info {
+        Info {
+            id: "test.sleeper",
+            kind: Kind::Feature,
+            summary: "",
+            because: "",
+            until: "",
+            scenario: None,
+        }
+    }
+
+    fn method(&mut self, cx: &mut Cx<'_>, call: &MethodCall<'_>) -> Verdict {
+        if call.method == "_x/test/wake" {
+            cx.wake(Duration::from_secs(3600));
+            return Verdict::Answer(json!({}));
+        }
+        Verdict::Pass
+    }
+}
+
+async fn a_stopped_daemon_leaves_no_task_waiting_for_a_time_to_pass() {
+    let tasks = || {
+        tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks()
+    };
+    let before = tasks();
+    let (launched, mut adapters) = mpsc::unbounded_channel();
+    let server = Server::builder()
+        .agent(agent("claude", None, launched))
+        .start_timeout(Duration::from_secs(3600))
+        .addon(Sleeper)
+        .start();
+    let (mut app, theirs) = Link::pair();
+    server.connect(theirs);
+    // Two waits of an hour: one for an adapter that is started and has not answered, one
+    // an addon asked for.
+    ask(&app, 1, "session/new", json!({"cwd": "/work"})).await;
+    let adapter = common::launched(&mut adapters).await;
+    ask(&app, 2, "_x/test/wake", json!({})).await;
+    response(&mut app, 2).await;
+    assert!(tasks() > before, "the daemon runs");
+
+    // A program that stops its daemon and goes on is not left with them.
+    within("the daemon to stop", server.shutdown()).await;
+    drop((app, adapter, adapters, server));
+    within("every task of the daemon to end", async {
+        while tasks() > before {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+}
+
 common::on_both_runtimes!(
     a_daemon_whose_task_panicked_can_be_told_from_one_that_runs,
     shutdown_returns_when_the_store_is_closed_and_not_before,
+    a_stopped_daemon_leaves_no_task_waiting_for_a_time_to_pass,
 );

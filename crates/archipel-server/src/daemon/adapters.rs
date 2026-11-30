@@ -250,10 +250,14 @@ impl Daemon {
             let _ = events.send(closed).await;
         });
         // An adapter that starts and then says nothing would keep everything that needs it
-        // waiting. It gets this long to answer `initialize`.
+        // waiting. It gets this long to answer `initialize`. A daemon that has ended is not
+        // waited for: the limit can be long, and this would keep its channel until then.
         let (events, name, limit) = (self.events.clone(), agent_id.to_owned(), self.start_timeout);
         tokio::spawn(async move {
-            tokio::time::sleep(limit).await;
+            tokio::select! {
+                () = tokio::time::sleep(limit) => {}
+                () = events.closed() => return,
+            }
             let overdue = Event::StartOverdue {
                 agent: name,
                 generation,
