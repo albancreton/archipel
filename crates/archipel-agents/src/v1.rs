@@ -755,19 +755,22 @@ async fn run(mut daemon: Link, mut adapter: Link, known_v1: bool, ids: Ids) {
     }
 }
 
-async fn pass(mut daemon: Link, mut adapter: Link) {
-    loop {
-        let sent = tokio::select! {
-            message = daemon.rx.recv() => match message {
-                Some(message) => adapter.tx.send(message).await.is_ok(),
-                None => false,
-            },
-            message = adapter.rx.recv() => match message {
-                Some(message) => daemon.tx.send(message).await.is_ok(),
-                None => false,
-            },
-        };
-        if !sent {
+/// Carries messages both ways unchanged, for an adapter that speaks v2 itself.
+///
+/// The two directions do not wait for each other. An adapter that stops reading while it
+/// writes (its output full of what it has to say) would otherwise never be read again: the
+/// one loop would wait to hand it a message, the adapter would wait to be read, for ever.
+/// When either side is gone both directions end.
+async fn pass(daemon: Link, adapter: Link) {
+    tokio::select! {
+        () = forward(daemon.rx, adapter.tx) => {}
+        () = forward(adapter.rx, daemon.tx) => {}
+    }
+}
+
+async fn forward(mut from: mpsc::Receiver<Value>, to: mpsc::Sender<Value>) {
+    while let Some(message) = from.recv().await {
+        if to.send(message).await.is_err() {
             return;
         }
     }
@@ -1344,5 +1347,29 @@ mod tests {
         assert_eq!(ids.len(), 1000);
         assert_ne!(random_id(), random_id());
         assert_eq!(random_id().len(), 24);
+    }
+    /// An adapter that has stopped reading is still read: what it says reaches the daemon
+    /// while a message for it waits for room.
+    #[tokio::test]
+    async fn an_adapter_that_does_not_read_is_still_read() {
+        let (daemon, mut daemon_end) = Link::pair();
+        let (adapter, adapter_end) = Link::pair();
+        let passing = tokio::spawn(pass(daemon, adapter));
+        // One more than the adapter's queue holds, and it reads none of them.
+        for n in 0..=archipel_transport::QUEUE {
+            daemon_end.tx.send(json!({"n": n})).await.unwrap();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        adapter_end.tx.send(json!({"said": true})).await.unwrap();
+        let heard = tokio::time::timeout(std::time::Duration::from_secs(5), daemon_end.rx.recv())
+            .await
+            .expect("what the adapter said is passed on while it does not read");
+        assert_eq!(heard, Some(json!({"said": true})));
+        // The adapter going away ends both directions.
+        drop(adapter_end);
+        tokio::time::timeout(std::time::Duration::from_secs(5), passing)
+            .await
+            .expect("the passing ends with the adapter")
+            .unwrap();
     }
 }
