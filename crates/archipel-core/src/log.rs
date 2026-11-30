@@ -40,6 +40,17 @@ pub enum Record {
     },
 }
 
+/// The most text one merged update holds, in bytes: 8 MiB.
+///
+/// A replay's message has to pass the same reader as the live ones, which refuses a message
+/// above 64 MiB. Chunks that each passed could otherwise add up to an update that does not,
+/// and a client attaching from the same position would be sent it again every time. Written
+/// as JSON a byte of text takes six at the worst (a control character), so a merged update
+/// stays under 48 MiB. Chunks beyond the limit start another update, which gives the same
+/// state. A single chunk above the limit is passed as it came.
+pub const MERGE_LIMIT: usize = 8 * 1024 * 1024;
+const _: () = assert!(MERGE_LIMIT * 6 < 64 * 1024 * 1024);
+
 /// One numbered entry of a session's log.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -64,7 +75,8 @@ impl LogEntry {
 
 /// Shortens a whole log for a replay from its start.
 ///
-/// - Neighbouring chunks of the same item become one update.
+/// - Neighbouring chunks of the same item become one update, of at most [`MERGE_LIMIT`]
+///   bytes of text.
 /// - A request whose answer is in the run carries the answer and who gave it, and the
 ///   answer's entry is dropped.
 ///
@@ -79,7 +91,7 @@ impl LogEntry {
 /// end of the merged update, which is never copied or decoded again.
 #[must_use]
 pub fn condense(rules: &RuleSet, entries: &[LogEntry]) -> Vec<LogEntry> {
-    condensed(rules, entries, false)
+    condensed(rules, entries, false, MERGE_LIMIT)
 }
 
 /// Shortens the entries after a position for a client that has everything up to it.
@@ -94,10 +106,15 @@ pub fn condense(rules: &RuleSet, entries: &[LogEntry]) -> Vec<LogEntry> {
 /// get what the log has between the two.
 #[must_use]
 pub fn condense_delta(rules: &RuleSet, entries: &[LogEntry]) -> Vec<LogEntry> {
-    condensed(rules, entries, true)
+    condensed(rules, entries, true, MERGE_LIMIT)
 }
 
-fn condensed(rules: &RuleSet, entries: &[LogEntry], keep_answers: bool) -> Vec<LogEntry> {
+fn condensed(
+    rules: &RuleSet,
+    entries: &[LogEntry],
+    keep_answers: bool,
+    limit: usize,
+) -> Vec<LogEntry> {
     let mut condensed: Vec<LogEntry> = Vec::with_capacity(entries.len());
     let mut requests: HashMap<&str, usize> = HashMap::new();
     // Whether the last entry already holds merged chunks.
@@ -107,7 +124,7 @@ fn condensed(rules: &RuleSet, entries: &[LogEntry], keep_answers: bool) -> Vec<L
             Record::Update { update } => {
                 if let Some(previous) = condensed.last_mut()
                     && let Some(rule) = chunk_rule(rules, update)
-                    && merge_chunk(previous, entry, update, &rule, merged)
+                    && merge_chunk(previous, entry, update, &rule, merged, limit)
                 {
                     merged = true;
                     continue;
@@ -164,12 +181,14 @@ fn chunk_rule<'a>(rules: &'a RuleSet, update: &Value) -> Option<Cow<'a, StateRul
 /// Folds `next` into `previous` when both are chunks of the same item. Returns whether it did.
 ///
 /// `merged` says that `previous` already holds merged chunks, and so is known to be sound.
+/// Nothing is folded when the two texts together are longer than `limit` bytes.
 fn merge_chunk(
     previous: &mut LogEntry,
     next: &LogEntry,
     new: &Value,
     rule: &StateRule,
     merged: bool,
+    limit: usize,
 ) -> bool {
     if previous.session_id != next.session_id {
         return false;
@@ -195,6 +214,9 @@ fn merge_chunk(
     };
     match (old_value, new_value) {
         (Value::String(old), Value::String(new)) => {
+            if old.len().saturating_add(new.len()) > limit {
+                return false;
+            }
             let base64 = state::is_base64(rule);
             // Base64 text is joined as bytes. Text that is not base64 is left for the
             // reducer, which knows what to make of it: such chunks stay apart.
@@ -216,6 +238,9 @@ fn merge_chunk(
             let Some(Value::String(old_text)) = old.get_mut("text") else {
                 return false;
             };
+            if old_text.len().saturating_add(new_text.len()) > limit {
+                return false;
+            }
             old_text.push_str(new_text);
         }
     }
@@ -445,7 +470,8 @@ mod tests {
         const CHUNKS: u64 = 2048;
         let data = {
             use base64::Engine as _;
-            base64::engine::general_purpose::STANDARD.encode(vec![b'x'; 4096])
+            // 4096 characters of base64, so that the whole is one update's worth.
+            base64::engine::general_purpose::STANDARD.encode(vec![b'x'; 3072])
         };
         let text = "y".repeat(4096);
         let mut entries = Vec::new();
@@ -476,5 +502,48 @@ mod tests {
             "condensing {} chunks took {taken:?}",
             2 * CHUNKS
         );
+    }
+    /// Chunks that add up to more than the limit become several updates, each within it,
+    /// with the numbers of their last parts, and the same state.
+    #[test]
+    fn a_merged_update_stays_within_the_limit() {
+        let output = |seq, data: &str| {
+            update(
+                seq,
+                json!({"sessionUpdate": "terminal_output_chunk", "terminalId": "t", "data": data}),
+            )
+        };
+        let text = |seq, text: &str| {
+            let mut entry = chunk(seq, "s", "m", text);
+            entry.seq = seq;
+            entry
+        };
+        // Four bytes of base64 each, then four of text each.
+        let entries = vec![
+            output(1, "YWJj"),
+            output(2, "ZGVm"),
+            output(3, "Z2hp"),
+            output(4, "amts"),
+            output(5, "bW5v"),
+            text(6, "abcd"),
+            text(7, "efgh"),
+            text(8, "ijkl"),
+        ];
+        for keep_answers in [false, true] {
+            let condensed = condensed(&RuleSet::pinned(), &entries, keep_answers, 8);
+            assert_eq!(
+                condensed.iter().map(|e| e.seq).collect::<Vec<_>>(),
+                vec![2, 4, 5, 7, 8]
+            );
+            assert_eq!(condensed[0].update().unwrap()["data"], json!("YWJjZGVm"));
+            assert_eq!(
+                condensed[3].update().unwrap()["content"]["text"],
+                json!("abcdefgh")
+            );
+            assert_eq!(state_of(&condensed), state_of(&entries));
+        }
+        // A chunk above the limit by itself is passed as it came.
+        let condensed = condensed(&RuleSet::pinned(), &entries[..2], false, 2);
+        assert_eq!(condensed, entries[..2]);
     }
 }
