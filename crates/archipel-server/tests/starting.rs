@@ -142,6 +142,40 @@ async fn an_adapter_that_never_answers_initialize_is_given_up_on() {
     server.shutdown().await;
 }
 
+async fn what_an_app_that_left_asked_of_a_starting_adapter_makes_room_for_others() {
+    let (launcher, mut adapters) = mpsc::unbounded_channel();
+    let server = Server::builder()
+        .agent(agent("claude", None, launcher))
+        .start();
+    let (mut first, theirs) = Link::pair();
+    server.connect(theirs);
+
+    // As many requests as may wait for one adapter to start, from an app that then leaves.
+    for id in 0..1024 {
+        ask(&first, id, "session/new", json!({"cwd": "/gone"})).await;
+    }
+    let mut adapter = launched(&mut adapters).await;
+    let asked = next(&mut adapter).await;
+    assert_eq!(asked["method"], "initialize");
+    settled(&mut first, 5000).await;
+    gone(first).await;
+
+    // Another app's request is not refused for theirs, and is the only one the adapter
+    // gets once it has started.
+    let (mut app, theirs) = Link::pair();
+    server.connect(theirs);
+    ask(&app, 1, "session/new", json!({"cwd": "/work"})).await;
+    settled(&mut app, 2).await;
+    let result = json!({"protocolVersion": 2, "capabilities": {}});
+    answer(&adapter, &asked, result).await;
+    let new = next(&mut adapter).await;
+    assert_eq!(new["params"]["cwd"], "/work", "{new}");
+    answer(&adapter, &new, json!({"sessionId": "s1"})).await;
+    let (made, _) = response(&mut app, 1).await;
+    assert_eq!(made["result"]["sessionId"], "s1", "{made}");
+    server.shutdown().await;
+}
+
 /// A session `s1` that has lost its adapter.
 async fn asleep(app: &mut Link, adapters: &mut mpsc::UnboundedReceiver<Link>) {
     ask(app, 1, "session/new", json!({"cwd": "/work"})).await;
@@ -268,6 +302,7 @@ common::on_both_runtimes!(
     a_list_goes_on_without_an_agent_that_stops_before_it_has_answered,
     an_app_that_only_reads_starts_no_adapter,
     an_adapter_that_never_answers_initialize_is_given_up_on,
+    what_an_app_that_left_asked_of_a_starting_adapter_makes_room_for_others,
     a_cancel_sent_while_a_session_is_being_woken_follows_the_prompt,
     what_an_adapter_says_of_a_copy_before_it_answers_is_taken_in_with_the_answer,
 );
