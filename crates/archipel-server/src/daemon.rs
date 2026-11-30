@@ -193,6 +193,13 @@ pub(crate) struct Daemon {
     /// Sessions the harness has deleted while the daemon's copy could not be removed. A
     /// second `session/delete` only has the copy left to remove.
     undeleted: BTreeSet<String>,
+    /// Sessions whose copy in the store holds only a part of their history and could not be
+    /// removed. The daemon does not have them: the copy is neither listed nor served, and is
+    /// removed when the session is next opened. See [`Daemon::set_aside`].
+    aside: BTreeSet<String>,
+    /// Which sessions the last daemon left half loaded could not be read when this one
+    /// started. Until it can, no session is read from the store: any could be one of them.
+    marks_unread: bool,
 }
 
 fn now() -> u64 {
@@ -267,6 +274,8 @@ impl Daemon {
             replaying: None,
             nesting: 0,
             undeleted: BTreeSet::new(),
+            aside: BTreeSet::new(),
+            marks_unread: false,
         }
     }
 

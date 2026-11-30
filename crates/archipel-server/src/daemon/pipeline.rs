@@ -549,7 +549,7 @@ impl Daemon {
                     // A subagent an addon announced, or made of what the adapter said, is a
                     // session of this conversation like one the adapter announced.
                     if let Some(child) = subagent_session(&update) {
-                        self.roots.insert(child.to_owned(), root.clone());
+                        self.claim_subagent(&root, child);
                     }
                     self.log(&root, &session_id, Record::Update { update });
                 } // cov: only an update held until its session was deleted gets here without one

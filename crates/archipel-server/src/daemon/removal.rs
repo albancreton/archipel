@@ -37,12 +37,57 @@ impl Daemon {
         });
         self.store.delete_session(root)?;
         self.undeleted.remove(root);
+        if self.aside.remove(root) {
+            // It left the daemon when it was set aside: whoever waited and the addons were
+            // told then. Only its copy was left.
+            tracing::info!(
+                session = %root,
+                "the copy of a half-loaded session, which could not be removed before, was removed"
+            );
+            return Ok(());
+        }
+        self.let_go(root, stored.map(|record| record.agent_id), why);
+        Ok(())
+    }
+
+    /// A session whose log holds only a part of its history, and whose copy in the store
+    /// cannot be removed, leaves the daemon all the same: it is not listed as the daemon's,
+    /// not read from the store and not written over, until the copy is removed. That is
+    /// tried again whenever somebody opens the session ([`Daemon::load`]), when it has not
+    /// been touched for the retention time, and when the next daemon starts. It stays its
+    /// agent's: the harness may list it, and no other agent's session gets its id.
+    pub(super) fn set_aside(&mut self, root: &str) {
+        let stored = self.store.session(root).ok().flatten();
+        let known = match self.sessions.get(root) {
+            Some(session) => Some(session.record.clone()),
+            None => stored.clone(),
+        };
+        self.let_go(
+            root,
+            stored.map(|record| record.agent_id),
+            addon::Removal::Forgotten,
+        );
+        if let Some(record) = known {
+            let known = HarnessSession {
+                agent: record.agent_id,
+                cwd: record.cwd,
+                title: record.title,
+            };
+            self.harness.insert(root.to_owned(), known);
+        }
+        self.aside.insert(root.to_owned());
+    }
+
+    /// Takes a session out of the daemon's memory, and tells whoever waited on it and every
+    /// addon. `stored` is the agent the store has it under, for a session that was not in
+    /// memory.
+    fn let_go(&mut self, root: &str, stored: Option<String>, why: addon::Removal) {
         let session = self.sessions.remove(root);
         let agent_id = match (&session, stored) {
             (Some(session), _) => session.record.agent_id.clone(),
-            (None, Some(record)) => record.agent_id,
+            (None, Some(agent)) => agent,
             // Neither in memory nor in the store: there was nothing to forget.
-            (None, None) => return Ok(()),
+            (None, None) => return,
         };
         let subagents: Vec<String> = self
             .roots
@@ -120,11 +165,11 @@ impl Daemon {
                 addon.session_removed(cx, &removed);
             });
         }
-        Ok(())
     }
 
-    /// A session that was being loaded from its harness could not be: the part the daemon
-    /// has is dropped, so that no half-empty log is taken for the session.
+    /// A session that was being loaded from its harness could not be, or not all of it could
+    /// be stored: the part the daemon has is dropped, so that no half-empty log is taken for
+    /// the session. If even that fails, the session is set aside.
     pub(super) fn load_failed(&mut self, root: &str) {
         let Some(session) = self.sessions.get(root) else {
             return;
@@ -140,8 +185,12 @@ impl Daemon {
             tracing::error!(
                 session = %root,
                 error = %error,
-                "a session that could not be loaded from its harness could not be removed either"
+                "a session that could not be loaded from its harness could not be removed either; it is not served until it can be"
             );
+            self.set_aside(root);
+            if forked {
+                self.tell_removed(root);
+            }
             return;
         }
         if forked {
