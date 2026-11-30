@@ -289,12 +289,15 @@ impl SqliteStore {
 
 impl Store for SqliteStore {
     fn put_session(&mut self, record: &SessionRecord) -> Result<(), StoreError> {
-        self.db
+        // A session stays its agent's: a record that names another one changes no row.
+        let changed = self
+            .db
             .prepare_cached(
                 "INSERT INTO sessions (session_id, agent_id, cwd, title, state, created_at, updated_at, setup)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT (session_id) DO UPDATE SET
-                    agent_id = ?2, cwd = ?3, title = ?4, state = ?5, updated_at = ?7, setup = ?8",
+                    cwd = ?3, title = ?4, state = ?5, updated_at = ?7, setup = ?8
+                 WHERE sessions.agent_id = ?2",
             )
             .and_then(|mut statement| {
                 statement.execute(params![
@@ -308,8 +311,14 @@ impl Store for SqliteStore {
                     record.setup.to_string(),
                 ])
             })
-            .map(drop)
-            .map_err(failed)
+            .map_err(failed)?;
+        if changed == 0 {
+            return Err(StoreError(format!(
+                "session {} is another agent's than {}",
+                record.session_id, record.agent_id
+            )));
+        }
+        Ok(())
     }
 
     fn sessions(&self) -> Result<Vec<SessionRecord>, StoreError> {
@@ -574,6 +583,32 @@ mod tests {
         assert_eq!(store.session("a").unwrap(), None);
         assert!(store.after("a", 0).unwrap().is_empty());
         assert_eq!(store.after("b", 0).unwrap().len(), 1, "other logs are kept");
+    }
+
+    #[test]
+    fn a_session_does_not_change_hands() {
+        let mut store = SqliteStore::in_memory().unwrap();
+        store.put_session(&record("a", 1)).unwrap();
+        store.append("a", "a", &update("x"), 2).unwrap();
+        let other = SessionRecord {
+            agent_id: "pi".into(),
+            title: Some("Theirs".into()),
+            ..record("a", 9)
+        };
+        assert!(store.put_session(&other).is_err());
+        let kept = store.session("a").unwrap().unwrap();
+        assert_eq!(
+            (kept.agent_id.as_str(), kept.title, kept.head_seq),
+            ("claude", None, 1)
+        );
+        // Its own agent still changes what is known of it.
+        let titled = SessionRecord {
+            title: Some("Ours".into()),
+            ..record("a", 9)
+        };
+        store.put_session(&titled).unwrap();
+        let kept = store.session("a").unwrap().unwrap();
+        assert_eq!(kept.title.as_deref(), Some("Ours"));
     }
 
     #[test]

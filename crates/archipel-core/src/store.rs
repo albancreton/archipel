@@ -84,12 +84,16 @@ impl Mark {
 
 /// Sessions and their logs. One log per root session; a subagent's entries are in its parent's log.
 pub trait Store: Send {
-    /// Adds a session, or replaces what is known about one: its agent, directory, title,
-    /// state, setup and `updated_at`. An existing session keeps its `created_at` and its
-    /// log. `head_seq` is ignored: it is the number of the newest entry.
+    /// Adds a session, or replaces what is known about one: its directory, title, state,
+    /// setup and `updated_at`. An existing session keeps its `created_at`, its log and its
+    /// agent. `head_seq` is ignored: it is the number of the newest entry.
+    ///
+    /// A session never changes hands. The stores of this library refuse a record that names
+    /// another agent than the session has, and leave the session as it was; the daemon does
+    /// not rely on that, and asks whose a session is before it stores one.
     ///
     /// # Errors
-    /// When the storage fails.
+    /// When the storage fails, or when the session is another agent's.
     fn put_session(&mut self, record: &SessionRecord) -> Result<(), StoreError>;
 
     /// All sessions, most recently updated first. Sessions updated at the same time are in
@@ -228,6 +232,12 @@ pub struct MemoryStore {
 impl Store for MemoryStore {
     fn put_session(&mut self, record: &SessionRecord) -> Result<(), StoreError> {
         match self.sessions.get_mut(&record.session_id) {
+            Some(kept) if kept.record.agent_id != record.agent_id => {
+                return Err(StoreError(format!(
+                    "session {} is another agent's than {}",
+                    record.session_id, record.agent_id
+                )));
+            }
             Some(kept) => {
                 kept.record = SessionRecord {
                     head_seq: kept.entries.len() as u64,
@@ -573,6 +583,27 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn a_session_does_not_change_hands() {
+        let mut store = MemoryStore::default();
+        store.put_session(&record("a")).unwrap();
+        let other = SessionRecord {
+            agent_id: "pi".into(),
+            title: Some("Theirs".into()),
+            ..record("a")
+        };
+        assert!(store.put_session(&other).is_err());
+        let kept = store.session("a").unwrap().unwrap();
+        assert_eq!((kept.agent_id.as_str(), kept.title), ("claude", None));
+        let titled = SessionRecord {
+            title: Some("Ours".into()),
+            ..record("a")
+        };
+        store.put_session(&titled).unwrap();
+        let kept = store.session("a").unwrap().unwrap();
+        assert_eq!(kept.title.as_deref(), Some("Ours"));
     }
 
     #[test]
