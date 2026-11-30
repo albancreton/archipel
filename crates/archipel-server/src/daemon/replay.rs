@@ -4,7 +4,7 @@
 //! ACP's `session/resume`), what is replayed from the log for each, and the [`Feed`] that
 //! carries a replay to an app at the pace the app reads.
 
-use super::{Daemon, Event, text};
+use super::{Daemon, Event, addons::HeldWhat, text};
 use crate::wire;
 use archipel_core::{
     log::{LogEntry, Record, condense, condense_delta},
@@ -208,6 +208,18 @@ impl Daemon {
         Ok(self.replay_of(root, &entries, after))
     }
 
+    /// Whether an addon holds the answer to this request. How the request ends is then not
+    /// known yet: the answer may still be handed over as it is.
+    fn answer_is_held(&self, request_id: &str) -> bool {
+        self.held.values().any(|held| {
+            let HeldWhat::Answer(answered) = &held.what else {
+                return false;
+            };
+            let record = answered.entry.as_ref().map(|entry| &entry.record);
+            matches!(record, Some(Record::Request { request_id: held, .. }) if held == request_id)
+        })
+    }
+
     /// See [`Daemon::replay`]. `entries` are the log's entries after `after`.
     fn replay_of(&self, root: &str, entries: &[LogEntry], after: Option<u64>) -> Vec<Value> {
         let from = after.unwrap_or(0);
@@ -227,8 +239,11 @@ impl Daemon {
                 ..
             } = &mut entry.record
                 && !session.pending.contains_key(request_id.as_str())
+                && !self.answer_is_held(request_id)
             {
-                // Unanswered, but its adapter is gone: nobody can answer it any more.
+                // Unanswered, and nobody can answer it any more: its adapter is gone, or
+                // how it ended could not be written. Whoever asked was not given an answer
+                // then (`conclude` in `pipeline`), so this is what happened.
                 *outcome = Some(wire::cancelled_as_logged(method));
             }
             messages.push(wire::entry(root, &entry));

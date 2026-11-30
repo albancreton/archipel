@@ -6,7 +6,7 @@
 //! |---|---|---|
 //! | adapter | `session/update` | number it, append it to the log, send it to every attached app |
 //! | adapter | a request (approval, question) | number and log it, send it to every attached app, remember it as pending |
-//! | app | an answer to a pending request | first answer wins: pass it to the adapter, log it, tell every app |
+//! | app | an answer to a pending request | first answer wins: log it, which tells every app, then pass it to the adapter |
 //! | app | `_archipel/session/attach` | send what the app missed (or a full replay), then live messages |
 //! | app | `_archipel/sessions/list` | the daemon's sessions, plus those each harness reports |
 //! | app | `session/new` | pass to the adapter, record the session, attach the app |

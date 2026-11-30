@@ -1373,6 +1373,24 @@ async fn a_request_of_the_adapter_and_its_answer_are_held() {
             .all(|message| message["method"] != "_archipel/request/resolved"),
         "not resolved while the answer is held"
     );
+    // An app that opens the session meanwhile is shown the request as it is, without an
+    // end: the held answer may still be handed over, so it is not told of a cancellation.
+    let (mut other, theirs) = Link::pair();
+    t.server.connect(theirs);
+    let attach = json!({"sessionId": "s1"});
+    ask(&other, 1, "_archipel/session/attach", attach).await;
+    let mut about = Vec::new();
+    loop {
+        let message = next(&mut other).await;
+        if message["params"]["update"]["sessionUpdate"] == "replay_complete" {
+            break;
+        }
+        if message["id"] == shown["id"] || message["params"]["requestId"] == shown["id"] {
+            about.push(message);
+        }
+    }
+    assert_eq!(about.len(), 1, "{about:?}");
+    assert_eq!(about[0]["method"], "session/request_permission");
     t.release("pass", Value::Null).await;
     assert_eq!(next(&mut t.adapter).await["result"], selected("a:hold"));
     let resolved = until(&mut t.app, "_archipel/request/resolved").await;

@@ -58,7 +58,7 @@ Every message carries a number (`id`) and who it is from (`from`: an app with it
 | `cx.release(id, Hold)` | Nothing: it stays held | Nothing | Nothing |
 | `cx.discard(id)` | Ends as an error, since somebody waits | Goes on as an error | Dropped |
 
-Nothing else waits behind a held message. A held approval is neither logged nor shown to apps until it goes on. A held update is logged when it is released, so after the ones that overtook it.
+Nothing else waits behind a held message. A held approval is neither logged nor shown to apps until it goes on. A held update is logged when it is released, so after the ones that overtook it. While the user's answer is held, its request takes no other answer, and an app that attaches is shown it as a request without an end, since how it ends is not known yet.
 
 ### The app side
 
@@ -120,6 +120,7 @@ The first addon added is nearest the app, the last nearest the adapter. A messag
 - What an addon sends itself starts at its own layer and passes only the layers beyond it, in the direction it travels. Its request and its notification to the adapter pass the layers nearer the adapter. Its update, its notification to apps and its request of the user pass the layers nearer the app, which may change, answer or hold them like an adapter's. The answer comes back through the same layers and stops at the addon that asked. So on the adapter side an addon is never shown its own messages.
 - Two things do come back to the addon that caused them. On the app side everything passes `to_app` of every addon, its own included. And what the daemon sends an adapter to carry out a `cx.app_call` is the daemon's request: it passes every addon's `request`, the caller's too, marked as from that addon. An addon that must not react to its own work checks `from`.
 - A released message goes on from the layer that held it.
+- An answer that has passed every layer is written to the log and then handed to whoever asked. If the log cannot be written, nobody is handed it. The user's answer is then as if it had not been given: the request is open again, and the next answer to it passes `answer` of every layer from the start, so a layer can see two answers to one request. An addon's answer in the user's place is not given again: whoever asked, an adapter or an addon in `reply`, gets error -32005 instead.
 
 ### Rules an addon lives by
 
