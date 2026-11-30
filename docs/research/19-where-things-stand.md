@@ -10,7 +10,7 @@ _2026-11-22, after milestone 7. One place for what exists, what was checked, and
 | Rust: core, store, transports, adapter profiles, server, daemon and command-line client | `crates/` (8 crates) | 7,800 lines |
 | TypeScript client SDK and React kit | `clients/ts`, `ui/react` | 1,600 lines |
 | Swift client SDK and SwiftUI kit | `clients/swift`, `ui/swift` | 1,500 lines |
-| Recordings and reference results | `testdata/` | 29 sessions |
+| Recordings and reference results | `dev/testdata/` | 29 sessions |
 | Design, research notes, remote guide | `docs/` | |
 
 The daemon is one 4.8 MB program with no runtime to install.

@@ -40,11 +40,11 @@ With several prompts queued, the session is `idle` once the last one has ended, 
 
 ## How it is tested
 
-The twelve Pi recordings from the earlier probes are in `testdata/adapters/pi-v1`. A test plays each through the translator, with the fake adapter standing in for `pi-acp`, and stores the resulting v2 conversation in `testdata/transcripts/pi-v2`.
+The twelve Pi recordings from the earlier probes are in `dev/testdata/adapters/pi-v1`. A test plays each through the translator, with the fake adapter standing in for `pi-acp`, and stores the resulting v2 conversation in `dev/testdata/transcripts/pi-v2`.
 
 From there the Pi conversations are ordinary test data:
 
-- The core's tests render them (`testdata/vectors/pi-v2`), check that no update kind is unknown, that a condensed replay and a catch-up give the same state, and that **every update parses with the official ACP v2 types**. That last one is the check that the translation produces real v2.
+- The core's tests render them (`dev/testdata/vectors/pi-v2`), check that no update kind is unknown, that a condensed replay and a catch-up give the same state, and that **every update parses with the official ACP v2 types**. That last one is the check that the translation produces real v2.
 - The daemon's tests run them like Claude's: pass-through, replay, reconnect, adoption. 28 recordings in total.
 
 A second test stops an idle session's process and checks that the next prompt starts another and that the reload's replay is not passed on twice.

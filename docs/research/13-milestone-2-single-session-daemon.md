@@ -22,7 +22,7 @@ Release builds: the daemon is 4.8 MB, the client 2.2 MB, with no runtime to inst
 | Behaviour | How it was checked |
 |---|---|
 | Everything the adapter sends reaches the app unchanged and in order, with a sequence number | Test over all 17 recorded sessions |
-| What an app holds at the end equals `testdata/vectors` | Same test: live, after a full replay, and through plain ACP `session/resume` |
+| What an app holds at the end equals `dev/testdata/vectors` | Same test: live, after a full replay, and through plain ACP `session/resume` |
 | An app that lost its connection continues from its last sequence number | Test over all 17 sessions; live run (WebSocket watcher) |
 | An unanswered approval waits, is offered to whoever attaches, and the first answer wins | Test; live run |
 | A restarted daemon lists and replays its sessions with no adapter running | Test with a SQLite file; live run |
@@ -38,13 +38,13 @@ The fake adapter replays a recorded session at the recorded pace:
 
 ```
 cargo build
-target/debug/archipeld --home /tmp/archipel-demo --fake testdata/transcripts/claude-v2/approval_command.ndjson &
+target/debug/archipeld --home /tmp/archipel-demo --fake dev/testdata/transcripts/claude-v2/approval_command.ndjson &
 alias b='target/debug/archipel --home /tmp/archipel-demo'
 b new --mode default            # prints the session id; the first characters are enough afterwards
 b prompt <id> hello --watch     # stops when the agent asks for approval
 b answer <id> allow-once
 b watch <id> --until-idle
-b show <id>                     # compare with testdata/vectors/claude-v2/approval_command.txt
+b show <id>                     # compare with dev/testdata/vectors/claude-v2/approval_command.txt
 ```
 
 The fake follows the recording, so the commands have to come in the recorded order (here: new, set mode, prompt, answer).

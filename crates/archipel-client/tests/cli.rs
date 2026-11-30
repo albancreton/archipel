@@ -32,7 +32,7 @@ async fn soon<T>(wait: impl Future<Output = T>) -> T {
 }
 
 fn testdata() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dev/testdata")
 }
 
 fn recorded(scenario: &str) -> Transcript {

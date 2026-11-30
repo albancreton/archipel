@@ -33,7 +33,7 @@ final class SSHTests: XCTestCase {
         daemon.executableURL = URL(fileURLWithPath: archipeld)
         daemon.arguments = [
             "--home", home.path, "--fake-speed", "0",
-            "--fake", Self.root.appendingPathComponent("testdata/transcripts/claude-v2/approval_denied.ndjson").path,
+            "--fake", Self.root.appendingPathComponent("dev/testdata/transcripts/claude-v2/approval_denied.ndjson").path,
         ]
         daemon.standardError = FileHandle.nullDevice
         try daemon.run()
@@ -115,7 +115,7 @@ final class SSHTests: XCTestCase {
         XCTAssertTrue(session.conversation.json == same.conversation.json, "the session differs from the one read on the machine")
         // And it is the state the recording must give.
         let expected = try JSON(parsing: String(
-            contentsOf: Self.root.appendingPathComponent("testdata/daemon/claude-v2/approval_denied.state.json"), encoding: .utf8))
+            contentsOf: Self.root.appendingPathComponent("dev/testdata/daemon/claude-v2/approval_denied.state.json"), encoding: .utf8))
         XCTAssertTrue(session.conversation.json == expected, "the session differs from the reference state")
         XCTAssertEqual(session.seq, same.seq)
         XCTAssertGreaterThan(session.conversation.json.text.utf8.count, 500)

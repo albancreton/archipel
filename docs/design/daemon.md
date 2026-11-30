@@ -95,7 +95,7 @@ Extensions by other products use their own namespace (section 11).
 
 A plain ACP v2 client also works: the daemon answers `session/resume` (with or without `replayFrom`) from its log, in ACP's order. It gets no sequence-based catch-up, only full replays.
 
-Tested: 17 scenarios recorded on v2 through the Claude adapter, including subagents, questions, plans, compaction, steering, interrupt and background work (`testdata/transcripts/claude-v2`). Notices have not been seen yet.
+Tested: 17 scenarios recorded on v2 through the Claude adapter, including subagents, questions, plans, compaction, steering, interrupt and background work (`dev/testdata/transcripts/claude-v2`). Notices have not been seen yet.
 
 ## 4. Session log and replay
 
@@ -153,7 +153,7 @@ What the rules leave out and the core adds: the order of items (a timeline of fi
 
 A client SDK needs the same small interpreter plus the rules file. A new message kind in a later v2 revision needs a regenerated rules file, not new code. Kinds the rules do not know, including vendor extensions, are kept and passed on.
 
-Each recorded transcript has a readable rendering of the resulting items in `testdata/vectors`, which every implementation must reproduce.
+Each recorded transcript has a readable rendering of the resulting items in `dev/testdata/vectors`, which every implementation must reproduce.
 
 ## 6. Adapter profiles
 
@@ -356,7 +356,7 @@ schema/       the data model (source of truth)
 crates/       the Rust workspace
 clients/ts    clients/swift
 ui/react      ui/swift
-testdata/     transcripts and reducer vectors
+dev/testdata/     transcripts and reducer vectors
 docs/  tools/  data/
 ```
 
@@ -370,7 +370,7 @@ Two rules:
 - **Recorded transcripts:** the first probe's logs were already the format: timestamped inbound and outbound frames. A fake adapter replays them, as T3 does with its fixtures.
 - **Scenario catalogue:** T3's scenario names and prompts (simple, approval, interrupt mid-tool, subagent, background wake, steering, compaction, resume after restart and so on) are the checklist. T3's fix history for Claude is a backlog of edge cases.
 - **Conformance matrix:** scenario by agent, generated from the runs, so a new adapter version shows what changed.
-- **Reducer vectors:** `testdata/vectors` holds a readable rendering of the state each transcript ends in, and `testdata/states` the exact state as JSON. The Rust core writes both; the TypeScript and Swift SDKs must reproduce the JSON exactly. `testdata/daemon` does the same for what an app sees through the daemon.
+- **Reducer vectors:** `dev/testdata/vectors` holds a readable rendering of the state each transcript ends in, and `dev/testdata/states` the exact state as JSON. The Rust core writes both; the TypeScript and Swift SDKs must reproduce the JSON exactly. `dev/testdata/daemon` does the same for what an app sees through the daemon.
 - **Invariants on every transcript:** a condensed replay gives the same state as the full log; a client that catches up from the middle reaches the same state; every update parses with the official ACP types.
 
 ## 15. Milestones

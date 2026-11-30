@@ -58,7 +58,7 @@ Without spending anything: from a clone, the daemon can replay a recorded sessio
 
 ```sh
 cargo build
-target/debug/archipeld --home /tmp/try --fake testdata/transcripts/claude-v2/approval_command.ndjson &
+target/debug/archipeld --home /tmp/try --fake dev/testdata/transcripts/claude-v2/approval_command.ndjson &
 target/debug/archipel --home /tmp/try new --mode default
 target/debug/archipel --home /tmp/try prompt <id> hello --watch      # stops at the approval
 target/debug/archipel --home /tmp/try answer <id> allow-once
@@ -119,6 +119,7 @@ Version 0.3.0. It works end to end and is tested in three languages, against rec
 | [`docs/remote.md`](docs/remote.md) | Reaching a daemon from another machine or a browser |
 | [`docs/design/`](docs/design) | How the daemon and addons work |
 | [`docs/README.md`](docs/README.md) | How the project was built: decisions, research notes, what was tested |
+| [`dev/`](dev) | Recorded sessions, live checks of the harnesses, release scripts: for changing the library, not using it |
 
 `archipeld --help` and `archipel --help` document both programs.
 

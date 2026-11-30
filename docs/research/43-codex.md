@@ -19,13 +19,13 @@ Codex needs no launcher and no profile. One entry in `config.json` does it:
 
 | What | Where |
 |---|---|
-| The adapter, pinned beside Claude's and Pi's | `tools/record/package.json` |
-| The recorder records any v2 adapter: `AGENT=codex` | `tools/record/v2rec.mjs` |
-| 17 sessions, the same scenarios as Claude's | `testdata/transcripts/codex-v2`, with their states and renderings |
+| The adapter, pinned beside Claude's and Pi's | `dev/record/package.json` |
+| The recorder records any v2 adapter: `AGENT=codex` | `dev/record/v2rec.mjs` |
+| 17 sessions, the same scenarios as Claude's | `dev/testdata/transcripts/codex-v2`, with their states and renderings |
 | Two addons, for what Codex does by design (below) | `crates/archipel-addons/src/codex/` |
-| Live checks, every scenario | `conformance/` (`node run.ts codex`), `baseline/codex.json` |
-| Watched for new versions | `tools/watch/sources.json`: `codex-adapter`, `codex` |
-| The scrubber finds a path that a message says in several pieces | `scripts/scrub-recordings.py` |
+| Live checks, every scenario | `dev/conformance/` (`node run.ts codex`), `baseline/codex.json` |
+| Watched for new versions | `dev/watch/sources.json`: `codex-adapter`, `codex` |
+| The scrubber finds a path that a message says in several pieces | `dev/scripts/scrub-recordings.py` |
 
 The scrubber change was needed because Codex streams its answer a few characters at a time, and its last message often links a file by its full path. The path was cut across pieces (`/Users/`, the name, …), so no piece matched. Pieces of one message are now joined, scrubbed, and the change written back into the piece where it starts. No existing recording changed.
 
@@ -76,6 +76,6 @@ Of the facts both have, these differ: the refused approval's stop reason (`cance
 
 - **A way to stop background work from an app** is missing for every harness. With it, `codex.stop-ends-commands` could go.
 - **`turn.interrupt_command` was run for Codex only.** It will show as new on Claude's and Antigravity's next run.
-- **`codex-acp` from `PATH`** was only started (`archipel agents` says `ready`); the sessions used `node` with the path of the adapter in `tools/record`.
+- **`codex-acp` from `PATH`** was only started (`archipel agents` says `ready`); the sessions used `node` with the path of the adapter in `dev/record`.
 - **An API key instead of a ChatGPT sign-in** was not tried.
 - **The first conformance run was stopped by hand** in `approval.two_apps`, where it waited for an approval the Luna model never asked for, past the scenario's own two-minute limit.

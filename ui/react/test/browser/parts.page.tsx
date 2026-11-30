@@ -5,11 +5,11 @@
 import { Conversation, type Json, type SessionSummary } from "@archipel/client";
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
-import denied from "../../../../testdata/states/claude-v2/approval_denied.json" with { type: "json" };
-import filesState from "../../../../testdata/states/claude-v2/files.json" with { type: "json" };
-import question from "../../../../testdata/states/claude-v2/question.json" with { type: "json" };
-import simple from "../../../../testdata/states/claude-v2/simple.json" with { type: "json" };
-import thinking from "../../../../testdata/states/claude-v2/thinking.json" with { type: "json" };
+import denied from "../../../../dev/testdata/states/claude-v2/approval_denied.json" with { type: "json" };
+import filesState from "../../../../dev/testdata/states/claude-v2/files.json" with { type: "json" };
+import question from "../../../../dev/testdata/states/claude-v2/question.json" with { type: "json" };
+import simple from "../../../../dev/testdata/states/claude-v2/simple.json" with { type: "json" };
+import thinking from "../../../../dev/testdata/states/claude-v2/thinking.json" with { type: "json" };
 import { AgentStatus, ChatView, Composer, Diff, OpenElsewhere, SessionList, SettingsBar, settingsOf, type Mention } from "../../src/index.ts";
 
 declare global {

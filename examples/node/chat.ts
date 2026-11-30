@@ -5,7 +5,7 @@
 //
 // Free, against a fake agent that replays a recorded session (after `cargo build`):
 //
-//   target/debug/archipeld --home /tmp/chat-home --fake testdata/transcripts/claude-v2/approval_command.ndjson &
+//   target/debug/archipeld --home /tmp/chat-home --fake dev/testdata/transcripts/claude-v2/approval_command.ndjson &
 //   node examples/node/chat.ts --home /tmp/chat-home --mode default --approve allow-once "anything"
 //
 // The parts an app needs are all here: connect, make or open a session, follow its items,

@@ -2,7 +2,7 @@
 # Builds what a release carries: `archipeld` and `archipel` for each kind of machine, one
 # archive per kind, and their checksums.
 #
-#   scripts/release-build.sh [OUT]            (default: target/release-assets)
+#   dev/scripts/release-build.sh [OUT]            (default: target/release-assets)
 #
 # OUT gets archipel-<target>.tar.gz for each target below, and SHA256SUMS. An archive holds the
 # two programs and nothing else. The Linux ones are static (musl, OpenSSL built in), so they
@@ -10,9 +10,9 @@
 #
 # Runs on an Apple-silicon Mac, with zig and cargo-zigbuild for the Linux targets
 # (brew install zig; cargo install --locked cargo-zigbuild). The Rust targets are added here.
-# scripts/release.sh runs this and publishes the result.
+# dev/scripts/release.sh runs this and publishes the result.
 set -eu
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 OUT="${1:-target/release-assets}"
 LINUX="x86_64-unknown-linux-musl aarch64-unknown-linux-musl"
 MAC="aarch64-apple-darwin x86_64-apple-darwin"

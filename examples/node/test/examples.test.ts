@@ -14,7 +14,7 @@ import { startExtension } from "../extension.ts";
 
 const root = path.join(import.meta.dirname, "../../..");
 const archipeld = path.join(root, "target/debug/archipeld");
-const fake = (scenario: string) => ["--fake", path.join(root, `testdata/transcripts/claude-v2/${scenario}.ndjson`), "--fake-speed", "0"];
+const fake = (scenario: string) => ["--fake", path.join(root, `dev/testdata/transcripts/claude-v2/${scenario}.ndjson`), "--fake-speed", "0"];
 
 test("the daemon is started once, and found the second time", { skip: !existsSync(archipeld) }, async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), "archipel-ex-"));

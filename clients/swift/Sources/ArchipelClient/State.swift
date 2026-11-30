@@ -3,7 +3,7 @@ import Foundation
 // Client state, built by applying ACP v2 messages according to the schema's state rules.
 //
 // This is a port of `crates/archipel-core/src/state.rs`. Both must give the same state for the
-// same messages; `testdata/states` holds what that state is for every recorded session.
+// same messages; `dev/testdata/states` holds what that state is for every recorded session.
 
 /// Points at one entry of a collection.
 public struct ItemRef: Hashable, Sendable {
@@ -274,7 +274,7 @@ public struct SessionState: Equatable, Sendable {
         return head + (tail + added).base64EncodedString()
     }
 
-    /// The state as plain JSON, in the shape of `testdata/states`.
+    /// The state as plain JSON, in the shape of `dev/testdata/states`.
     public var json: JSON {
         .object([
             "collections": .object(collections.mapValues { .object($0) }),
@@ -370,7 +370,7 @@ public struct Conversation: Equatable, Sendable {
         }
     }
 
-    /// The conversation as plain JSON, in the shape of `testdata/states`.
+    /// The conversation as plain JSON, in the shape of `dev/testdata/states`.
     public var json: JSON {
         ["sessions": .object(sessions.mapValues(\.json))]
     }

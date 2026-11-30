@@ -1,4 +1,4 @@
-// Records ACP v1 sessions of an adapter into testdata/adapters/<agent>-v1, as the adapter said
+// Records ACP v1 sessions of an adapter into dev/testdata/adapters/<agent>-v1, as the adapter said
 // them. The tests of the v1 translation play them back (crates/archipel-agents/tests/v1.rs).
 //
 //   node v1rec.mjs <scenario|all>                 Antigravity: `agy acp`, signed in already
@@ -14,7 +14,7 @@ const cwd = process.env.WORK ?? path.join(here, "work");
 const agent = process.env.AGENT ?? "antigravity";
 const [program, ...args] = (process.env.COMMAND ?? "agy acp").split(" ");
 const model = process.env.MODEL ?? "gemini-3.8-flash";
-const outDir = path.join(here, `../../testdata/adapters/${agent}-v1`);
+const outDir = path.join(here, `../testdata/adapters/${agent}-v1`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const clip = (v, n = 100) => { const s = typeof v === "string" ? v : JSON.stringify(v) ?? ""; return (s.length > n ? s.slice(0, n) + "…" : s).replace(/\n/g, "⏎"); };
 const redact = (s) => s.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[a-z]{2,}/g, "user@example.com");

@@ -8,7 +8,7 @@ import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ChatView, ToolCall, contentText } from "../src/index.ts";
 
-const states = path.join(import.meta.dirname, "../../../testdata/states");
+const states = path.join(import.meta.dirname, "../../../dev/testdata/states");
 const load = (name: string) => Conversation.fromJSON(JSON.parse(readFileSync(path.join(states, `${name}.json`), "utf8")));
 /** Text as it appears in HTML. */
 const escaped = (text: string) =>

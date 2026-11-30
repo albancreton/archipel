@@ -1,6 +1,6 @@
 packages:
   - "clients/ts"
   - "ui/react"
-  - "conformance"
+  - "dev/conformance"
   - "examples/node"
-  - "tools/watch"
+  - "dev/watch"

@@ -18,20 +18,7 @@ importers:
         specifier: ^5.9.0
         version: 5.9.3
 
-  conformance:
-    dependencies:
-      '@archipel/client':
-        specifier: workspace:*
-        version: link:../clients/ts
-    devDependencies:
-      '@types/node':
-        specifier: ^24.0.0
-        version: 24.19.2
-      typescript:
-        specifier: ^5.9.0
-        version: 5.9.3
-
-  examples/node:
+  dev/conformance:
     dependencies:
       '@archipel/client':
         specifier: workspace:*
@@ -44,7 +31,20 @@ importers:
         specifier: ^5.9.0
         version: 5.9.3
 
-  tools/watch:
+  dev/watch:
+    dependencies:
+      '@archipel/client':
+        specifier: workspace:*
+        version: link:../../clients/ts
+    devDependencies:
+      '@types/node':
+        specifier: ^24.0.0
+        version: 24.19.2
+      typescript:
+        specifier: ^5.9.0
+        version: 5.9.3
+
+  examples/node:
     dependencies:
       '@archipel/client':
         specifier: workspace:*

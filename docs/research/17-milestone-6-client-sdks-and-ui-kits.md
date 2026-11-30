@@ -18,8 +18,8 @@ Each SDK has the reducer, the mirror, two transports (the daemon's WebSocket and
 The reducer now exists in Rust, TypeScript and Swift. The design feared they would drift. What prevents it:
 
 - **The rules are data.** All three read the same `state-rules.json`, extracted from the ACP v2 schema. None has code per message kind. The interpreter is about 150 lines in each language.
-- **The reference state is data.** The Rust core writes the exact state every recording ends in as JSON (`testdata/states`, 29 sessions). The TypeScript and Swift tests apply the same recordings and must get exactly that.
-- **So is the daemon's side.** `testdata/daemon` holds what an app sees through the daemon for seven sessions, live and as a replay, and the state both must end in.
+- **The reference state is data.** The Rust core writes the exact state every recording ends in as JSON (`dev/testdata/states`, 29 sessions). The TypeScript and Swift tests apply the same recordings and must get exactly that.
+- **So is the daemon's side.** `dev/testdata/daemon` holds what an app sees through the daemon for seven sessions, live and as a replay, and the state both must end in.
 - **And the real thing.** Each SDK has a test that starts the daemon program with the fake agent, drives a session with an approval over the local socket, reads it back over the WebSocket, and compares with the same reference.
 
 This is stricter than the text renderings used so far, and it needed no port of the renderer.

@@ -4,7 +4,7 @@ _2026-11-23. The user: "start with the conformance test"._
 
 ## What was built
 
-`conformance/`: a runner in TypeScript and twelve scenarios. Each scenario drives a real harness through a daemon of its own and records what it saw; a baseline per agent says what to expect next time. How to run it is in `conformance/README.md`.
+`dev/conformance/`: a runner in TypeScript and twelve scenarios. Each scenario drives a real harness through a daemon of its own and records what it saw; a baseline per agent says what to expect next time. How to run it is in `dev/conformance/README.md`.
 
 | Scenario | Question | Claude | Pi |
 |---|---|---|---|

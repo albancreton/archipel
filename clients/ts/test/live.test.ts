@@ -14,7 +14,7 @@ const archipeld = path.join(root, "target/debug/archipeld");
 
 /** Starts a daemon in a fresh directory and resolves with its WebSocket address. */
 async function daemon(home: string, scenario: string): Promise<{ process: ChildProcess; ws: string }> {
-  const recording = path.join(root, `testdata/transcripts/${scenario}.ndjson`);
+  const recording = path.join(root, `dev/testdata/transcripts/${scenario}.ndjson`);
   const child = spawn(archipeld, ["--home", home, "--ws", "127.0.0.1:0", "--fake", recording, "--fake-speed", "0"], {
     stdio: ["ignore", "ignore", "pipe"],
   });
@@ -56,7 +56,7 @@ test("a session driven through the real daemon ends in the reference state", { s
     session.approve(pending!.requestId, "reject");
     await session.until(() => session.turnState === "idle");
 
-    const expected = JSON.parse(readFileSync(path.join(root, "testdata/daemon/claude-v2/approval_denied.state.json"), "utf8"));
+    const expected = JSON.parse(readFileSync(path.join(root, "dev/testdata/daemon/claude-v2/approval_denied.state.json"), "utf8"));
     assert.deepStrictEqual(plain(session), expected);
     assert.ok(updates.some((update) => update.state === "running"), "the session list was kept up to date");
 

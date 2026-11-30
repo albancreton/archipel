@@ -11,7 +11,7 @@
 #
 # Needs the toolchain's own LLVM tools, once: rustup component add llvm-tools
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 
 TOOLS="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin"
 if [ ! -x "$TOOLS/llvm-cov" ]; then

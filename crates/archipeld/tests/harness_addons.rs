@@ -23,7 +23,7 @@ const ARCHIPELD: &str = env!("CARGO_BIN_EXE_archipeld");
 /// `recording` is a set and a session, such as `antigravity-v2/plan`.
 fn recording(recording: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join(format!("../../testdata/transcripts/{recording}.ndjson"))
+        .join(format!("../../dev/testdata/transcripts/{recording}.ndjson"))
 }
 
 /// Starts the daemon with the recorded agent and waits until it listens.

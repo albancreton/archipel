@@ -6,7 +6,7 @@ import XCTest
 final class StateTests: XCTestCase {
     static let testdata = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("testdata")
+        .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("dev/testdata")
 
     func frames(_ url: URL) throws -> [(Direction, JSON)] {
         try String(contentsOf: url, encoding: .utf8).split(separator: "\n").compactMap { line in

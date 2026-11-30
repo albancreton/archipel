@@ -25,4 +25,4 @@ A daemon on another machine is reached through SSH, which does the encryption: `
 | `Transport.swift` | The daemon's local socket, a command that carries the connection (SSH), bytes the app moves itself (an SSH library on iOS), and the WebSocket |
 | `Resources/state-rules.json` | The state rules, written by `just gen` |
 
-`swift test` checks the reducer against `testdata/states` and runs the client against the real daemon (`cargo build` first).
+`swift test` checks the reducer against `dev/testdata/states` and runs the client against the real daemon (`cargo build` first).

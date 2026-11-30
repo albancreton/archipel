@@ -14,7 +14,7 @@ The daemon also never looked at the version an adapter answered `initialize` wit
 
 **An adapter without a profile is asked which version it speaks** (`v1::Acp`). The daemon's `initialize` is passed on as it is. An answer of version 2 means every message passes unchanged from then on; an answer of version 1 means the translation. An adapter that refuses the v2 greeting is greeted once more in v1. `"protocol": 1` or `2` in `config.json` skips the question.
 
-**The Pi profile keeps what is Pi's**: one process per session, the startup banner and queue notices, the tool's name taken from the title, the configured model. For the rest it uses the module. The conversations it produces (`testdata/transcripts/pi-v2`) did not change by a byte, which was the check for moving the code.
+**The Pi profile keeps what is Pi's**: one process per session, the startup banner and queue notices, the tool's name taken from the title, the configured model. For the rest it uses the module. The conversations it produces (`dev/testdata/transcripts/pi-v2`) did not change by a byte, which was the check for moving the code.
 
 ## Decisions
 
@@ -60,12 +60,12 @@ The fix for the harness is still the addon; the translation only gives v1 the pl
 
 ## Recordings and live checks of Antigravity
 
-- `tools/record/v1rec.mjs` records a v1 adapter as it speaks. Fourteen sessions of `agy acp` 1.5.18 on Gemini 3.8 Flash are in `testdata/adapters/antigravity-v1`.
-- The test `a_v1_adapter_is_translated_without_being_told_so` plays them, and Pi's without the Pi profile, through the translation. What comes out for Antigravity is stored in `testdata/transcripts/antigravity-v2`, where the core, the daemon and the SDKs test it like any other recording.
+- `dev/record/v1rec.mjs` records a v1 adapter as it speaks. Fourteen sessions of `agy acp` 1.5.18 on Gemini 3.8 Flash are in `dev/testdata/adapters/antigravity-v1`.
+- The test `a_v1_adapter_is_translated_without_being_told_so` plays them, and Pi's without the Pi profile, through the translation. What comes out for Antigravity is stored in `dev/testdata/transcripts/antigravity-v2`, where the core, the daemon and the SDKs test it like any other recording.
 - The player now gives the recorded answer to what the adapter asks. Pi's recordings have no approval, so nothing had needed it.
-- `scripts/scrub-recordings.py` also replaces the account's plan, which Antigravity names in every `session/new` answer.
-- `conformance/` runs for `antigravity`: every scenario that ran for both Claude and Pi, and the two approval ones. All 22 ran and none failed; what they saw is `conformance/baseline/antigravity.json`. Beyond the settings: an approval refused and allowed, two apps answering one approval, three sessions at once, an MCP server given to the session, a picture and files in a prompt, a message sent while a turn runs, an interrupt, and the project's `AGENTS.md` all behave as with Claude. It cannot rename, delete or fork a session. A command left running is not listed, `/compact` leaves no item, and a command's output arrives when the command ends.
-- `tools/watch` has a third kind of source for it. `agy` is in no registry and updates itself, so the watcher asks the installed program for its version and compares what it says at `initialize` with the recording.
+- `dev/scripts/scrub-recordings.py` also replaces the account's plan, which Antigravity names in every `session/new` answer.
+- `dev/conformance/` runs for `antigravity`: every scenario that ran for both Claude and Pi, and the two approval ones. All 22 ran and none failed; what they saw is `dev/conformance/baseline/antigravity.json`. Beyond the settings: an approval refused and allowed, two apps answering one approval, three sessions at once, an MCP server given to the session, a picture and files in a prompt, a message sent while a turn runs, an interrupt, and the project's `AGENTS.md` all behave as with Claude. It cannot rename, delete or fork a session. A command left running is not listed, `/compact` leaves no item, and a command's output arrives when the command ends.
+- `dev/watch` has a third kind of source for it. `agy` is in no registry and updates itself, so the watcher asks the installed program for its version and compares what it says at `initialize` with the recording.
 
 No profile was written. Nothing Antigravity does needed code of its own to work.
 

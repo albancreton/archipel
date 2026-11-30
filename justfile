@@ -8,7 +8,7 @@ gen:
     cargo run -q -p archipel-schema --bin gen
     cd clients/ts && node generate-types.mjs
 
-# Rewrite the expected renderings in testdata/vectors after a deliberate change. Review the diff.
+# Rewrite the expected renderings in dev/testdata/vectors after a deliberate change. Review the diff.
 vectors:
     UPDATE_VECTORS=1 cargo test -q -p archipel-agents --test pi
     UPDATE_VECTORS=1 cargo test -q -p archipel-agents --test v1 a_v1_adapter
@@ -19,7 +19,7 @@ vectors:
 demo scenario="approval_command":
     cargo build -q
     mkdir -p target/demo-home
-    target/debug/archipeld --home target/demo-home --fake testdata/transcripts/claude-v2/{{scenario}}.ndjson
+    target/debug/archipeld --home target/demo-home --fake dev/testdata/transcripts/claude-v2/{{scenario}}.ndjson
 
 # Format, lint and type-check everything.
 check:
@@ -48,22 +48,22 @@ ci: gen
     just check
     just test
 
-# Live checks against a real harness, compared with conformance/baseline. Costs a few cents for Claude.
+# Live checks against a real harness, compared with dev/conformance/baseline. Costs a few cents for Claude.
 conformance agent *args:
     cd conformance && node run.ts {{agent}} {{args}}
 
 # Which lines of the addon system do the tests run? Fails if one is neither run nor accepted with a reason.
 addon-coverage:
-    scripts/addon-coverage.sh
+    dev/scripts/addon-coverage.sh
 
 # Break the addon system's rules one at a time and check that the tests notice. Takes a minute.
 addon-mutations:
-    scripts/addon-mutations.py
+    dev/scripts/addon-mutations.py
 
-# Look for new versions of what the library depends on and write down what changed. Free; see tools/watch/README.md.
+# Look for new versions of what the library depends on and write down what changed. Free; see dev/watch/README.md.
 watch *args:
-    cd tools/watch && node watch.ts {{args}}
+    cd dev/watch && node watch.ts {{args}}
 
-# Take what is personal out of recordings and logs before committing them. `just scrub --check testdata` only looks.
+# Take what is personal out of recordings and logs before committing them. `just scrub --check dev/testdata` only looks.
 scrub *args:
-    scripts/scrub-recordings.py {{args}}
+    dev/scripts/scrub-recordings.py {{args}}

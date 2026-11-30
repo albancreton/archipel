@@ -5,7 +5,7 @@ The library stands on things that move: the ACP v2 schema, the Claude adapter, t
 It never changes the repository's own files. An update stays a decision.
 
 ```
-cd tools/watch
+cd dev/watch
 node watch.ts                       # free: versions, differences, the adapter asked what it can do
 node watch.ts --live                # also the conformance scenarios that spend no model turn, on a new adapter
 node watch.ts --live=all            # every scenario on a new adapter (a few cents for Claude)
@@ -13,7 +13,7 @@ node watch.ts --report              # also an agent's report per changed source,
 node watch.ts claude-adapter pi     # only some sources
 ```
 
-Or `just watch …` from the root. It needs Node 24, `git`, `tar`, and for the adapter checks `npm` and `conformance/config.json`.
+Or `just watch …` from the root. It needs Node 24, `git`, `tar`, and for the adapter checks `npm` and `dev/conformance/config.json`.
 
 ## What one run does
 
@@ -28,7 +28,7 @@ For each source in `sources.json`:
 
 `target/watch/out/<date>/summary.md` has everything found. A line is printed per source: `same`, `NEW` or `FAILED`.
 
-`--live` then runs `conformance/run.ts` against the new adapter. Its verdicts (`same`, `CHANGED`, `FAILED`) are the most direct answer to "does it still behave as we recorded".
+`--live` then runs `dev/conformance/run.ts` against the new adapter. Its verdicts (`same`, `CHANGED`, `FAILED`) are the most direct answer to "does it still behave as we recorded".
 
 `--report` starts an agent per changed source with `brief.md` and the list of files written. The agent may only read. What it prints becomes `docs/updates/<date>-<source>.md`: what changed, what it touches here, proposed steps, and what it could not judge. The agent is the `agent` entry of `sources.json` (`claude -p` with read-only tools); `--agent="…"` uses another for one run. The report is as good as the model: read it as a first pass by someone who read the diff, not as a verdict.
 
@@ -38,7 +38,7 @@ Set `current` in `sources.json` to the version the library now uses. That is the
 
 ## Adding a source
 
-An entry in `sources.json`: `id`, `registry` (`npm`, `crates` or `installed`), `package`, `current`, `why` (given to the agent), `files` (patterns: `*` within a folder, `**` across folders), and where they apply `changelog` (a URL, when the package does not carry its changelog), `schema` (an ACP schema inside the package) and `probe` (the agent in `conformance/config.json` that runs this adapter).
+An entry in `sources.json`: `id`, `registry` (`npm`, `crates` or `installed`), `package`, `current`, `why` (given to the agent), `files` (patterns: `*` within a folder, `**` across folders), and where they apply `changelog` (a URL, when the package does not carry its changelog), `schema` (an ACP schema inside the package) and `probe` (the agent in `dev/conformance/config.json` that runs this adapter).
 
 A program that is in no registry and updates itself, as Antigravity's `agy` does, is `"registry": "installed"`: `package` is the program, asked for its version with `--version`. There is nothing to download, so no files are compared. With `args` (what starts it as an ACP adapter) and `recording` (a recording made with `current`), what the installed one says at `initialize` is compared with the recording. Where the program is not installed the source is `absent`, which is not a failure.
 
@@ -56,7 +56,7 @@ node watch.ts --json            # prints one JSON object and nothing else
 
 **What the machine needs.** A checkout of this repository, Node 24, `git`, `tar` and `npm`, and access to npm, crates.io and GitHub. That is enough for everything free except `--live`: the adapters are installed and started there by the script itself.
 
-`--live` also needs the daemon built (`cargo build`), the harness installed and signed in, and `conformance/config.json`. On a machine without those it says "not run" and goes on.
+`--live` also needs the daemon built (`cargo build`), the harness installed and signed in, and `dev/conformance/config.json`. On a machine without those it says "not run" and goes on.
 
 **With Hermes Agent**, `hermes/` here has a monitor script, a skill and the command that creates the daily job.
 

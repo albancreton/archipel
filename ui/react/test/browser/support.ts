@@ -54,7 +54,7 @@ export interface Daemon {
 
 /**
  * Starts the daemon with a fake agent that replays the recorded session `transcript`
- * (a name in `testdata/transcripts`), reachable by pages served from `origin`.
+ * (a name in `dev/testdata/transcripts`), reachable by pages served from `origin`.
  */
 export async function startDaemon(transcript: string, origin: string): Promise<Daemon> {
   const program = path.join(root, "target/debug/archipeld");
@@ -65,7 +65,7 @@ export async function startDaemon(transcript: string, origin: string): Promise<D
   const start = async () => {
     const started = spawn(program, [
       "--home", home, "--ws", address, "--ws-origin", origin,
-      "--fake", path.join(root, "testdata/transcripts", `${transcript}.ndjson`), "--fake-speed", "0",
+      "--fake", path.join(root, "dev/testdata/transcripts", `${transcript}.ndjson`), "--fake-speed", "0",
     ], { stdio: ["ignore", "ignore", "pipe"] });
     child = started;
     const said: string[] = [];

@@ -47,7 +47,7 @@ Two things were added to the addon system, because without them these could not 
 - **`cx.withdraw(id)`** takes back a question an addon asked and nobody answered. The log records it as cancelled by the addon. Only the asker can.
 - **A subagent an addon announces is a session.** The daemon noted a child session only when the adapter's own update announced it, so an addon could announce a subagent but not add anything to it.
 
-Both have a test in `crates/archipel-server/tests/addons.rs` and lines in `scripts/addon-mutations.py` (15 of 15 broken rules are noticed).
+Both have a test in `crates/archipel-server/tests/addons.rs` and lines in `dev/scripts/addon-mutations.py` (15 of 15 broken rules are noticed).
 
 ## Pi: three fixes moved out of its profile
 
@@ -68,13 +68,13 @@ What stayed in the profile, and why:
 
 The behaviour did not change. Every one of the twelve stored Pi conversations, as the old profile produced it, was compared with what the new profile produces passed through the three addons: the same messages in the same order, apart from the ids of messages.
 
-What `testdata/transcripts/pi-v2` holds did change: it is what the profile passes on, so the banner, the notices and the queue data are in it now, as Antigravity's tool calls are in `antigravity-v2`. The states and renderings made from them (`testdata/states`, `testdata/vectors`) show them too. An app never sees them: the fake agent's recordings pass the same addons.
+What `dev/testdata/transcripts/pi-v2` holds did change: it is what the profile passes on, so the banner, the notices and the queue data are in it now, as Antigravity's tool calls are in `antigravity-v2`. The states and renderings made from them (`dev/testdata/states`, `dev/testdata/vectors`) show them too. An app never sees them: the fake agent's recordings pass the same addons.
 
 ## How it is checked
 
 - **Each addon's own tests**, with made-up messages and with the recorded sessions (`cargo test -p archipel-addons`, 36 tests).
 - **Through the daemon program**: `crates/archipeld/tests/harness_addons.rs` plays recorded Antigravity and Pi sessions against `archipeld` and reads what an app is sent: the plan, the subagent, the terminal, the question answered and declined, and Pi without its banner.
-- **Live**, in `conformance/`, each with the addon on and off:
+- **Live**, in `dev/conformance/`, each with the addon on and off:
 
 | Scenario | With the addon | Without |
 |---|---|---|
@@ -88,5 +88,5 @@ What `testdata/transcripts/pi-v2` holds did change: it is what the profile passe
 ## Not done
 
 - **Claude's baseline does not have the two new scenarios** (`subagent.shown`, `question.asked`) or the new facts. They will show as new on its next run.
-- **Antigravity's recordings are of two versions.** `agy` updated itself to 1.5.20 between the two days; only `question` and `plan` were recorded again, `plan` in an empty folder outside any repository because the first one held this repository's `git status`. `tools/watch/sources.json` still names 1.5.18.
+- **Antigravity's recordings are of two versions.** `agy` updated itself to 1.5.20 between the two days; only `question` and `plan` were recorded again, `plan` in an empty folder outside any repository because the first one held this repository's `git status`. `dev/watch/sources.json` still names 1.5.18.
 - **Claude has no addon folder.** Its profile holds no message fix to move.

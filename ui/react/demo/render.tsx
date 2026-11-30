@@ -8,7 +8,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { ChatView } from "../src/index.ts";
 
 const here = import.meta.dirname;
-const states = path.join(here, "../../../testdata/states");
+const states = path.join(here, "../../../dev/testdata/states");
 // `--theme <name>` uses ui/themes/<name>/react/styles.css and writes to demo/out/<name>.
 const at = process.argv.indexOf("--theme");
 const theme = at > 0 ? process.argv[at + 1] : undefined;

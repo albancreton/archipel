@@ -17,7 +17,7 @@ const ARCHIPELD: &str = env!("CARGO_BIN_EXE_archipeld");
 
 async fn start(home: &Path) -> (Child, String) {
     let recording = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../testdata/transcripts/claude-v2/simple.ndjson");
+        .join("../../dev/testdata/transcripts/claude-v2/simple.ndjson");
     let mut daemon = Command::new(ARCHIPELD)
         .args([
             "--home",

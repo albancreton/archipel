@@ -41,7 +41,7 @@ test("the agent's text cannot put markup, scripts or requests on the page", () =
   assert.match(html, /\[image: pic\]/, "an image is named, not fetched");
 });
 
-const states = path.join(import.meta.dirname, "../../../testdata/states");
+const states = path.join(import.meta.dirname, "../../../dev/testdata/states");
 
 /** A recorded session with `count` more assistant messages. */
 function long(count: number): Conversation {

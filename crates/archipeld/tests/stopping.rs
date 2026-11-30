@@ -347,7 +347,7 @@ impl Addon for Faulty {
 async fn a_daemon_whose_work_has_ended_exits_with_the_reason() {
     let home = home("faulty");
     let recording = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../testdata/transcripts/claude-v2/simple.ndjson");
+        .join("../../dev/testdata/transcripts/claude-v2/simple.ndjson");
     let args = [
         "--home",
         home.to_str().unwrap(),

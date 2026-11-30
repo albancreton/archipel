@@ -9,7 +9,7 @@
 //! # With the real Claude adapter (`claude-agent-acp` on PATH):
 //! cargo run -p embedded-daemon -- /tmp/embedded-home
 //! # Free, with a fake agent that replays a recorded session:
-//! cargo run -p embedded-daemon -- /tmp/embedded-home testdata/transcripts/claude-v2/simple.ndjson
+//! cargo run -p embedded-daemon -- /tmp/embedded-home dev/testdata/transcripts/claude-v2/simple.ndjson
 //! ```
 //!
 //! What you choose yourself, compared with `archipeld`:
@@ -137,7 +137,7 @@ mod tests {
     async fn the_hosted_server_answers_the_programs_own_code_and_apps_on_the_socket() {
         let recording = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../testdata/transcripts/claude-v2/simple.ndjson"
+            "/../../dev/testdata/transcripts/claude-v2/simple.ndjson"
         );
         let server = start(agents(Some(recording)).unwrap(), None).unwrap();
 

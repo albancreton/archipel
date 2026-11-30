@@ -1,9 +1,9 @@
 target/
 node_modules/
-tools/record/work/
+dev/record/work/
 .DS_Store
 .build/
 .swiftpm/
-conformance/config.json
-conformance/work/
-conformance/reports/
+dev/conformance/config.json
+dev/conformance/work/
+dev/conformance/reports/

@@ -26,7 +26,8 @@ async fn soon<T>(wait: impl Future<Output = T>) -> T {
 }
 
 fn recording() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/transcripts/claude-v2/simple.ndjson")
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../dev/testdata/transcripts/claude-v2/simple.ndjson")
 }
 
 fn home(name: &str) -> PathBuf {

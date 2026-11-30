@@ -12,9 +12,9 @@ Setup, on the machine where Hermes runs:
 ```
 git clone https://github.com/albancreton/archipel ~/Dev/archipel
 cd ~/Dev/archipel && pnpm install                      # Node 24
-cp tools/watch/hermes/archipel_watch.py ~/.hermes/scripts/
+cp dev/watch/hermes/archipel_watch.py ~/.hermes/scripts/
 mkdir -p ~/.hermes/skills/software-development/archipel-upstream-watch
-cp tools/watch/hermes/SKILL.md ~/.hermes/skills/software-development/archipel-upstream-watch/
+cp dev/watch/hermes/SKILL.md ~/.hermes/skills/software-development/archipel-upstream-watch/
 python3 ~/.hermes/scripts/archipel_watch.py            # once by hand: downloads what it compares; prints the lines
 
 hermes cron create "0 8 * * *" \
@@ -25,6 +25,6 @@ hermes cron create "0 8 * * *" \
 
 `--deliver discord` sends to the home channel; `discord:<channel id>` to another.
 
-After an update of the library, `current` in `tools/watch/sources.json` changes, the monitor's lines change with it, and the agent answers `[SILENT]` when lines only disappeared.
+After an update of the library, `current` in `dev/watch/sources.json` changes, the monitor's lines change with it, and the agent answers `[SILENT]` when lines only disappeared.
 
 The repository is elsewhere: set `ARCHIPEL_REPO` for the script and change `--workdir`.

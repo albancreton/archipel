@@ -1,4 +1,4 @@
-// Records ACP v2 transcripts from an adapter into testdata/transcripts/<agent>-v2.
+// Records ACP v2 transcripts from an adapter into dev/testdata/transcripts/<agent>-v2.
 //
 //   node v2rec.mjs <scenario|all>                  Claude, on Haiku
 //   AGENT=codex node v2rec.mjs <scenario|all>      Codex, signed in already, on gpt-6.1-terra (the Luna models do not ask for approval)
@@ -27,7 +27,7 @@ const AGENTS = {
     effort: "reasoning_effort",
   },
 }[agent];
-const outDir = path.join(here, `../../testdata/transcripts/${agent}-v2`);
+const outDir = path.join(here, `../testdata/transcripts/${agent}-v2`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const clip = (v, n = 100) => { const s = typeof v === "string" ? v : JSON.stringify(v) ?? ""; return (s.length > n ? s.slice(0, n) + "…" : s).replace(/\n/g, "⏎"); };
 const redact = (s) => s.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[a-z]{2,}/g, "user@example.com");

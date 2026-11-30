@@ -1,7 +1,7 @@
 // Client state, built by applying ACP v2 messages according to the schema's state rules.
 //
 // This is a port of `crates/archipel-core/src/state.rs`. Both must give the same state for the
-// same messages; `testdata/states` holds what that state is for every recorded session.
+// same messages; `dev/testdata/states` holds what that state is for every recorded session.
 
 import { base64Decode, base64Encode, get, idString, isObject, set, type Json, type JsonObject } from "./json.ts";
 import { RULES, type RuleSet, type Rules, type StateRule } from "./rules.ts";
@@ -176,7 +176,7 @@ export class SessionState {
     return state;
   }
 
-  /** The state as plain JSON, in the shape of `testdata/states`. */
+  /** The state as plain JSON, in the shape of `dev/testdata/states`. */
   toJSON(): Json {
     const collections: JsonObject = {};
     for (const [target, entries] of this.collections) collections[target] = Object.fromEntries(entries);

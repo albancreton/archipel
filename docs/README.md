@@ -59,15 +59,15 @@ The project's [README](../README.md) says what archipel is and how to use it. Th
 
 | Path | What |
 |---|---|
-| `conformance/` | Live checks of the real harnesses against a recorded baseline |
-| `tools/watch/` | Looks for new upstream versions and writes down what changed, into `docs/updates/` |
-| `tools/record/` | Records sessions of the real adapters into `testdata/` |
-| `scripts/addon-coverage.sh`, `scripts/addon-mutations.py` | Whether the addon system's tests are enough |
-| `scripts/release.sh` | Tags and publishes a release (see `AGENTS.md`) |
+| `dev/conformance/` | Live checks of the real harnesses against a recorded baseline |
+| `dev/watch/` | Looks for new upstream versions and writes down what changed, into `docs/updates/` |
+| `dev/record/` | Records sessions of the real adapters into `dev/testdata/` |
+| `dev/scripts/addon-coverage.sh`, `dev/scripts/addon-mutations.py` | Whether the addon system's tests are enough |
+| `dev/scripts/release.sh` | Tags and publishes a release (see `AGENTS.md`) |
 
 ## The first live comparison
 
-Live runs on 2026-11-22, before Codex and Antigravity were added (`research/43` and `conformance/` have the later ones). Claude: `claude` 2.1.330, Haiku, adapter `@agentclientprotocol/claude-agent-acp` 0.109.1. Pi: 1.6.0, a local Qwen model, adapter `pi-acp` 0.0.35.
+Live runs on 2026-11-22, before Codex and Antigravity were added (`research/43` and `dev/conformance/` have the later ones). Claude: `claude` 2.1.330, Haiku, adapter `@agentclientprotocol/claude-agent-acp` 0.109.1. Pi: 1.6.0, a local Qwen model, adapter `pi-acp` 0.0.35.
 
 | Content | Claude over ACP | Pi over ACP |
 |---|---|---|

@@ -17,7 +17,7 @@ const ARCHIPELD: &str = env!("CARGO_BIN_EXE_archipeld");
 
 fn recording() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../testdata/transcripts/claude-v2/approval_command.ndjson")
+        .join("../../dev/testdata/transcripts/claude-v2/approval_command.ndjson")
 }
 
 fn home(name: &str) -> PathBuf {

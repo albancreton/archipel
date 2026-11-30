@@ -24,7 +24,7 @@ fn root() -> PathBuf {
 
 /// A recorded session, rebuilt by applying its messages.
 fn recorded(name: &str) -> Conversation {
-    let text = std::fs::read_to_string(root().join(format!("testdata/transcripts/{name}.ndjson")))
+    let text = std::fs::read_to_string(root().join(format!("dev/testdata/transcripts/{name}.ndjson")))
         .expect(name);
     Transcript::parse(&text)
         .expect(name)
@@ -82,7 +82,7 @@ fn press(cx: &mut VisualTestContext, selector: &'static str) {
 #[gpui::test]
 fn every_recorded_session_is_drawn(cx: &mut TestAppContext) {
     cx.update(archipel_gpui::init);
-    let folder = root().join("testdata/transcripts");
+    let folder = root().join("dev/testdata/transcripts");
     let mut drawn = 0;
     for harness in ["claude-v2", "pi-v2"] {
         let mut names: Vec<_> = std::fs::read_dir(folder.join(harness))

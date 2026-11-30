@@ -2,7 +2,7 @@
 //!
 //! The test client sends what the recorded client sent, checks that everything the recorded
 //! adapter sent arrives unchanged and in order, and compares what it ends up holding with the
-//! renderings in `testdata/vectors`.
+//! renderings in `dev/testdata/vectors`.
 
 mod common;
 
@@ -33,7 +33,7 @@ use std::{
 use tokio::sync::mpsc;
 
 fn testdata() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dev/testdata")
 }
 
 /// `set/name`, or just `name` for a Claude recording.
@@ -120,7 +120,7 @@ const HARNESS_V2: &[&str] = &[
 /// already had, and the tests here create the session. `archipel-core`'s tests run them.
 const RELOADS: &[&str] = &["antigravity-v2/reload", "pi-v2/reload"];
 
-/// The recordings in `testdata/transcripts`, which must be exactly [`RECORDINGS`].
+/// The recordings in `dev/testdata/transcripts`, which must be exactly [`RECORDINGS`].
 fn recorded() -> Vec<String> {
     let mut found = Vec::new();
     for (set, _) in RECORDINGS {
@@ -144,7 +144,7 @@ fn recorded() -> Vec<String> {
         .collect();
     assert_eq!(
         found, expected,
-        "testdata/transcripts and RECORDINGS do not name the same recordings"
+        "dev/testdata/transcripts and RECORDINGS do not name the same recordings"
     );
     found
 }
@@ -517,7 +517,7 @@ async fn every_recorded_session_passes_through_unchanged_and_replays_the_same() 
     }
     assert!(
         stale.is_empty(),
-        "testdata/daemon is out of date for {stale:?}; run with UPDATE_VECTORS=1 and review the diff"
+        "dev/testdata/daemon is out of date for {stale:?}; run with UPDATE_VECTORS=1 and review the diff"
     );
 }
 

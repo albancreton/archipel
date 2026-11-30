@@ -44,13 +44,13 @@ A **fake agent** replays a recorded session, so an integration can be run end to
 
 ```sh
 cargo build
-target/debug/archipeld --home /tmp/try --fake testdata/transcripts/claude-v2/approval_command.ndjson --fake-speed 0 &
+target/debug/archipeld --home /tmp/try --fake dev/testdata/transcripts/claude-v2/approval_command.ndjson --fake-speed 0 &
 node examples/node/chat.ts --home /tmp/try --mode default --approve allow-once "anything"
 ```
 
-- The recordings are in `testdata/transcripts/claude-v2/` (17 of them: `simple`, `approval_command`, `question`, `plan`, `subagent`, `interrupt`, …). `codex-v2/`, `pi-v2/` and `antigravity-v2/` next to it hold Codex's, Pi's and Antigravity's.
+- The recordings are in `dev/testdata/transcripts/claude-v2/` (17 of them: `simple`, `approval_command`, `question`, `plan`, `subagent`, `interrupt`, …). `codex-v2/`, `pi-v2/` and `antigravity-v2/` next to it hold Codex's, Pi's and Antigravity's.
 - The fake agent follows its recording: it waits for the kinds of messages the recording has, in that order, and answers with what was recorded. What you send does not matter; the order of the steps does. `approval_command` is: new session, set the mode, one prompt, one approval. If your program hangs against the fake, it sent a step the recording does not have or skipped one.
-- Use a real harness only when the task depends on its behaviour, and then its cheapest model. `conformance/` holds the live checks.
+- Use a real harness only when the task depends on its behaviour, and then its cheapest model. `dev/conformance/` holds the live checks.
 
 ## Build and test
 
@@ -65,7 +65,7 @@ node examples/node/chat.ts --home /tmp/try --mode default --approve allow-once "
 
 On Linux the build needs the OpenSSL headers and `pkg-config` (`apt install libssl-dev pkg-config` on Debian and Ubuntu); the Rust client uses the system's TLS for `wss://` addresses. macOS needs nothing extra.
 
-**Releases.** The version is `version` under `[workspace.package]` in `Cargo.toml`; `archipeld --version` and `archipel --version` print it. `scripts/release.sh`, run on an Apple-silicon Mac from a pushed `main`, tags `v<version>`, builds `archipeld` and `archipel` for Linux (x86-64 and ARM, static) and macOS (Apple silicon and Intel) and publishes them with a `SHA256SUMS` file. It is run by hand: the same builds took over twenty minutes on a GitHub runner. The version is also in the recorded daemon output (`testdata/daemon`), so after changing it run `UPDATE_VECTORS=1 cargo test -p archipel-server --test daemon` and check that nothing else moved.
+**Releases.** The version is `version` under `[workspace.package]` in `Cargo.toml`; `archipeld --version` and `archipel --version` print it. `dev/scripts/release.sh`, run on an Apple-silicon Mac from a pushed `main`, tags `v<version>`, builds `archipeld` and `archipel` for Linux (x86-64 and ARM, static) and macOS (Apple silicon and Intel) and publishes them with a `SHA256SUMS` file. It is run by hand: the same builds took over twenty minutes on a GitHub runner. The version is also in the recorded daemon output (`dev/testdata/daemon`), so after changing it run `UPDATE_VECTORS=1 cargo test -p archipel-server --test daemon` and check that nothing else moved.
 
 Node 22.18 or later runs the TypeScript sources directly; there is no build step. `just` lists the same commands if it is installed.
 
@@ -91,8 +91,8 @@ Node 22.18 or later runs the TypeScript sources directly; there is no build step
 **Harnesses**
 - Claude Code is driven through an adapter that is an npm package and needs Node 22 or later: `npm install -g @agentclientprotocol/claude-agent-acp`. With no `config.json`, the daemon starts `claude-agent-acp` from `PATH`, so after that one command a real session works. `archipeld --help` documents `config.json`.
 - Any other ACP adapter is one entry in `config.json` with its `command` and no `profile`. It may speak ACP v2 or v1: the daemon asks when it starts it and translates v1 (`docs/research/41`).
-- OpenAI's Codex is driven that way, with no launcher of its own: `npm install -g @agentclientprotocol/codex-acp` (it brings Codex with it), then `{"id": "codex", "command": "codex-acp"}`, signed in with `codex login`. Its adapter speaks ACP v2. Seventeen recorded sessions of it are tested (`testdata/transcripts/codex-v2`), and `conformance/` has its live checks. Its adapter says everything in ACP's own kinds; two addons (`codex.*`) change what Codex does by design: a stopped turn's command is cancelled instead of left running in the background, and a turn reads `requires_action` while a question is open, where Codex says `running`. Two things stay different from Claude: `read-only` is the mode that asks before a command writes, and the Luna models do not ask at all; and refusing an approval ends the turn (`docs/research/43`).
-- Google's Antigravity is driven that way, with no launcher of its own: `{"id": "antigravity", "command": "agy", "args": ["acp"]}`, with `agy` installed and signed in. Fourteen recorded sessions of it are tested (`testdata/adapters/antigravity-v1`), and `conformance/` has its live checks. Its adapter says steps, subagents, questions and command output as plain tool calls; four addons (`antigravity.*`) turn them into a `plan` item, a `subagent` item, a question form and a `terminal` item. Two limits stay: a command's output arrives when the command ends, and nothing of what a subagent does is shown.
+- OpenAI's Codex is driven that way, with no launcher of its own: `npm install -g @agentclientprotocol/codex-acp` (it brings Codex with it), then `{"id": "codex", "command": "codex-acp"}`, signed in with `codex login`. Its adapter speaks ACP v2. Seventeen recorded sessions of it are tested (`dev/testdata/transcripts/codex-v2`), and `dev/conformance/` has its live checks. Its adapter says everything in ACP's own kinds; two addons (`codex.*`) change what Codex does by design: a stopped turn's command is cancelled instead of left running in the background, and a turn reads `requires_action` while a question is open, where Codex says `running`. Two things stay different from Claude: `read-only` is the mode that asks before a command writes, and the Luna models do not ask at all; and refusing an approval ends the turn (`docs/research/43`).
+- Google's Antigravity is driven that way, with no launcher of its own: `{"id": "antigravity", "command": "agy", "args": ["acp"]}`, with `agy` installed and signed in. Fourteen recorded sessions of it are tested (`dev/testdata/adapters/antigravity-v1`), and `dev/conformance/` has its live checks. Its adapter says steps, subagents, questions and command output as plain tool calls; four addons (`antigravity.*`) turn them into a `plan` item, a `subagent` item, a question form and a `terminal` item. Two limits stay: a command's output arrives when the command ends, and nothing of what a subagent does is shown.
 - **`archipel agents` is the first thing to run against a real daemon.** It starts every agent and prints `ready`, `needs_login`, or `error` with the reason, and fails unless all are ready. The daemon only learns whether an agent can start when it first needs it, so without this a missing adapter shows up as a failed first message. The reason of an adapter that stopped by itself is how its program ended and the last it printed on stderr; the request that needed the agent fails with the same text.
 - An adapter has 60 seconds to answer when it is started (`startTimeoutSeconds` in `config.json`). One that takes longer is stopped, and what waited for it fails.
 - `archipeld` does not start on a `config.json` it cannot mean: a key it does not know, two agents with one id, a key the agent's profile would not use. `agents` may be left out; the file's other keys then apply to the one agent a daemon without a config has, and to `--fake`.
@@ -114,11 +114,11 @@ Node 22.18 or later runs the TypeScript sources directly; there is no build step
 
 - **A fix for something a harness, an adapter or ACP gets wrong is an addon, never a change to the daemon's core.** So is an optional feature. Only bugs of this library are fixed in the core. `docs/design/addons.md` has the interface; `crates/archipel-addons` has the shipped ones, one file each.
 - **A harness is a launcher and a folder of addons.** The launcher starts its processes (`crates/archipel-agents`; the generic one does for most, Pi and Claude have their own). Everything the harness says in a way of its own is put right by addons in `crates/archipel-addons/src/<harness>/`, not in the launcher (`docs/research/42`).
-- The Rust core, the TypeScript SDK and the Swift SDK hold the same state for the same messages. `testdata/states` is the reference all three are tested against. After changing the schema run `just gen` (or the two commands under `gen` in the `justfile`).
+- The Rust core, the TypeScript SDK and the Swift SDK hold the same state for the same messages. `dev/testdata/states` is the reference all three are tested against. After changing the schema run `just gen` (or the two commands under `gen` in the `justfile`).
 - **The libraries never print.** What the daemon does is said as `tracing` events (`tracing::info!` and the like), with the ids as fields (`app`, `agent`, `session`, `addon`, `error`) and never a token, a pairing code or what a message holds. One event per message is `trace`. Only `archipeld` installs a subscriber; `archipel-schema`, `archipel-core` and `archipel-addon-api` do not depend on `tracing`. `crates/archipel-server/tests/events.rs` checks the events an operator relies on.
 - An example that no test runs goes stale without anyone noticing. Add the test with the example, and say in the table above how far it is checked.
 - Decisions and their reasons are written down in `docs/research/NN-*.md`, and commits say why. Start with `docs/research/19-where-things-stand.md`, then `docs/design/daemon.md`.
-- Two scripts say whether the addon system's tests are enough: `scripts/addon-coverage.sh` and `scripts/addon-mutations.py`.
+- Two scripts say whether the addon system's tests are enough: `dev/scripts/addon-coverage.sh` and `dev/scripts/addon-mutations.py`.
 
 ## Where things are
 
@@ -128,9 +128,13 @@ Node 22.18 or later runs the TypeScript sources directly; there is no build step
 | `clients/ts`, `clients/swift` | The client SDKs. Their READMEs have a ten-line example and a file table |
 | `ui/react`, `ui/swift`, `ui/gpui` | The component kits. `ui/gpui` is a Cargo workspace of its own, so the daemon's build does not carry GPUI; its `live` crate follows a daemon from a GPUI app. `ui/COMPONENTS.md` describes every component a set needs, for anyone making or redesigning one |
 | `ui/themes` | Looks for the kits, one folder per theme with its DESIGN.md and a version per kit (`minitel/react`, a stylesheet; `minitel/swift`, the `ArchipelMinitel` library; `minitel/gpui`, the `archipel-gpui-minitel` crate) |
+| `schema/` | The data model: the pinned ACP v2 schema, the state rules and archipel's additions, that the types of all three languages are generated from |
 | `examples/` | What the table above points to |
-| `testdata/` | Recorded sessions, and the state each must produce |
-| `tools/watch/` | Looks for new versions of the adapters, harnesses and ACP, and writes down what changed |
-| `conformance/` | Live checks of the real harnesses (Claude Code, Codex, Pi, Antigravity) against a recorded baseline |
+| `dev/` | What exists to test and maintain the library, not to use it (`dev/README.md`) |
+| `dev/testdata/` | Recorded sessions, and the state each must produce |
+| `dev/conformance/` | Live checks of the real harnesses (Claude Code, Codex, Pi, Antigravity) against a recorded baseline |
+| `dev/record/` | Records sessions of the real adapters into `dev/testdata/` |
+| `dev/watch/` | Looks for new versions of the adapters, harnesses and ACP, and writes down what changed |
+| `dev/scripts/` | Releases, scrubbing recordings, and the two checks of the addon tests |
 | `docs/design/` | The daemon's design, and the addon interface |
-| `docs/research/` | How each decision was reached, in order |
+| `docs/research/` | How each decision was reached, in order. `docs/README.md` indexes them |

@@ -404,7 +404,7 @@ export class Session {
     return this.mirror.conversation;
   }
 
-  /** The whole conversation as JSON, in the shape of `testdata/states`. */
+  /** The whole conversation as JSON, in the shape of `dev/testdata/states`. */
   toJSON(): Json {
     return this.mirror.conversation.toJSON();
   }

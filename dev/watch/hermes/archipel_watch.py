@@ -41,7 +41,7 @@ if pull.returncode != 0:
     sys.stderr.write("could not update %s (git pull --ff-only):\n%s" % (repo, (pull.stderr or pull.stdout)[-1000:]))
     sys.exit(1)
 
-run = subprocess.run(["node", "watch.ts", "--json"], cwd=os.path.join(repo, "tools/watch"), env=env, capture_output=True, text=True, timeout=1800)
+run = subprocess.run(["node", "watch.ts", "--json"], cwd=os.path.join(repo, "dev/watch"), env=env, capture_output=True, text=True, timeout=1800)
 try:
     result = json.loads(run.stdout)
 except ValueError:

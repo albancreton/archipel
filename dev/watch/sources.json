@@ -27,7 +27,7 @@
       "registry": "npm",
       "package": "@agentclientprotocol/claude-agent-acp",
       "current": "0.109.1",
-      "why": "Everything Claude says passes through it. The recordings in testdata/transcripts/claude-v2 and the conformance baseline were made with this version.",
+      "why": "Everything Claude says passes through it. The recordings in dev/testdata/transcripts/claude-v2 and the conformance baseline were made with this version.",
       "files": ["dist/**/*.js", "package.json"],
       "changelog": "https://raw.githubusercontent.com/agentclientprotocol/claude-agent-acp/main/CHANGELOG.md",
       "probe": "claude"
@@ -63,7 +63,7 @@
       "registry": "npm",
       "package": "pi-acp",
       "current": "0.0.35",
-      "why": "Pi speaks ACP v1 through it. The recordings in testdata/adapters/pi-v1 were made with this version.",
+      "why": "Pi speaks ACP v1 through it. The recordings in dev/testdata/adapters/pi-v1 were made with this version.",
       "files": ["dist/index.js", "README.md", "package.json"],
       "probe": "pi"
     },
@@ -72,7 +72,7 @@
       "registry": "npm",
       "package": "@agentclientprotocol/codex-acp",
       "current": "2.12.1",
-      "why": "Everything Codex says passes through it, with no profile and no addon of ours. The recordings in testdata/transcripts/codex-v2 and the conformance baseline were made with this version.",
+      "why": "Everything Codex says passes through it, with no profile and no addon of ours. The recordings in dev/testdata/transcripts/codex-v2 and the conformance baseline were made with this version.",
       "files": ["dist/index.js", "README.md", "package.json"],
       "probe": "codex"
     },
@@ -89,10 +89,10 @@
       "registry": "installed",
       "package": "agy",
       "current": "1.5.18",
-      "why": "Google's Antigravity CLI. `agy acp` speaks ACP v1 and gets the translation every v1 adapter gets (crates/archipel-agents/src/v1.rs). The recordings in testdata/adapters/antigravity-v1 and the conformance baseline were made with this version. It updates itself, so the version on a machine moves without anyone deciding it.",
+      "why": "Google's Antigravity CLI. `agy acp` speaks ACP v1 and gets the translation every v1 adapter gets (crates/archipel-agents/src/v1.rs). The recordings in dev/testdata/adapters/antigravity-v1 and the conformance baseline were made with this version. It updates itself, so the version on a machine moves without anyone deciding it.",
       "files": [],
       "args": ["acp"],
-      "recording": "testdata/adapters/antigravity-v1/simple.ndjson"
+      "recording": "dev/testdata/adapters/antigravity-v1/simple.ndjson"
     }
   ]
 }

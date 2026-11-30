@@ -122,7 +122,7 @@ pub struct Info {
     pub because: &'static str,
     /// What has to happen upstream for it to be removed. Empty for one meant to stay.
     pub until: &'static str,
-    /// The conformance scenario that shows whether it is still needed (`conformance/`).
+    /// The conformance scenario that shows whether it is still needed (`dev/conformance/`).
     pub scenario: Option<&'static str>,
 }
 

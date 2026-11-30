@@ -13,7 +13,7 @@ final class RenderTests: XCTestCase {
     /// A recorded session, rebuilt by applying its messages.
     func conversation(_ name: String) throws -> Conversation {
         var conversation = Conversation()
-        let text = try String(contentsOf: Self.root.appendingPathComponent("testdata/transcripts/\(name).ndjson"), encoding: .utf8)
+        let text = try String(contentsOf: Self.root.appendingPathComponent("dev/testdata/transcripts/\(name).ndjson"), encoding: .utf8)
         for line in text.split(separator: "\n") {
             let frame = try JSON(parsing: String(line))
             if let message = frame["m"], let direction = frame["dir"]?.string.flatMap(Direction.init(rawValue:)) {

@@ -79,9 +79,9 @@ The full inventory is in `22-claude-terminal-vs-adapter.md`. It was made by read
 
 The user's request: recurring tasks that watch ACP v2, Claude Code, the Claude adapter and Pi; a script fetches the latest version of each, makes a diff against the version we last used, and hands any diff to an agent that writes a report to start the update work. It could ship as part of the library.
 
-Proposal: `tools/watch/`, in TypeScript (the user reads it more easily than Rust).
+Proposal: `dev/watch/`, in TypeScript (the user reads it more easily than Rust).
 
-**What it watches.** One file, `tools/watch/sources.json`, lists each source with the version we are on and which of its files matter to us:
+**What it watches.** One file, `dev/watch/sources.json`, lists each source with the version we are on and which of its files matter to us:
 
 | Source | Why we depend on it | What to compare |
 |---|---|---|
@@ -96,7 +96,7 @@ Where each one publishes its releases and changelog is to be confirmed when the 
 **What one run does.**
 
 1. For each source, ask the registry for the newest version. Same as ours: done.
-2. Download both versions, keep the files that matter, write the diff to `tools/watch/out/<date>/<source>.diff`.
+2. Download both versions, keep the files that matter, write the diff to `dev/watch/out/<date>/<source>.diff`.
 3. Free check, no model: run our replay tests against the new schema, and ask the new adapter for its `initialize` answer and `session/options`, compared with what we recorded.
 4. If anything differs, start an agent with the diffs and a fixed brief. It writes `docs/updates/<date>-<source>.md`: what changed, what touches us (schema types, state rules, behaviours we rely on, recordings to redo), a proposed list of steps, and what it could not judge.
 5. Optional, costs a little: replay a handful of live scenarios on the new versions with the cheapest model and compare their structure with the recordings.

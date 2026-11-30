@@ -8,7 +8,7 @@ import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ChatView, SessionList, SettingsBar, ago, byFolder, settingsOf, withSession, withoutSession } from "../src/index.ts";
 
-const states = path.join(import.meta.dirname, "../../../testdata/states");
+const states = path.join(import.meta.dirname, "../../../dev/testdata/states");
 const load = (name: string) => Conversation.fromJSON(JSON.parse(readFileSync(path.join(states, `${name}.json`), "utf8")));
 
 test("the settings an agent reports are read by kind, whatever they are called", () => {

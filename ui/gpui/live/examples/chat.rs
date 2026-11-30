@@ -8,7 +8,7 @@
 //!
 //! To try it with no model and no account, start a daemon with the fake agent first:
 //!
-//!   target/debug/archipeld --home /tmp/try --fake testdata/transcripts/claude-v2/simple.ndjson &
+//!   target/debug/archipeld --home /tmp/try --fake dev/testdata/transcripts/claude-v2/simple.ndjson &
 
 use archipel_client::{Endpoint, option, switch};
 use archipel_gpui::parts::{NoticeTone, notice};

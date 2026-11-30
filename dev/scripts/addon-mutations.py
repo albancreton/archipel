@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Do the addon tests notice when a rule of the addon system is broken?
 
-Line coverage (scripts/addon-coverage.sh) says a line ran, not that a test would fail if
+Line coverage (dev/scripts/addon-coverage.sh) says a line ran, not that a test would fail if
 it were wrong. This breaks one rule at a time in the daemon, runs the addon tests, and
 expects them to fail. It restores the file afterwards.
 
@@ -13,7 +13,7 @@ import pathlib
 import subprocess
 import sys
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "crates/archipel-server/src"
 DAEMON = [SOURCE / "daemon.rs", *sorted((SOURCE / "daemon").glob("*.rs"))]
 # `removed` has the tests of what an addon is told when a session goes.

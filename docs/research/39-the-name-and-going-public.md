@@ -35,7 +35,7 @@ The target repository is public, and the recordings held what the harnesses said
 - the user's own commands and the commands of installed plugins, with their descriptions;
 - paths of a temporary folder in a few research notes.
 
-`scripts/scrub-recordings.py` takes these out, and `just vectors` remade the states, renderings and daemon recordings from the scrubbed sources. The script reads the home folder and the user's name from the environment, so it holds no name itself; it is kept for the next recording.
+`dev/scripts/scrub-recordings.py` takes these out, and `just vectors` remade the states, renderings and daemon recordings from the scrubbed sources. The script reads the home folder and the user's name from the environment, so it holds no name itself; it is kept for the next recording.
 
 What is still there and was judged harmless: the names of tools a harness listed (a browser tool, MCP servers of plugins in two spike logs), usage and rate-limit numbers, and the fixture prompts.
 

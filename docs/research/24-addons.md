@@ -145,7 +145,7 @@ Not covered by a test: a held app-side message when its app disconnects (it is d
 
 Asked by the user: "can we assert the proper test coverage of the whole addon system?"
 
-Two measures, both now scripts in `scripts/` and commands in the justfile.
+Two measures, both now scripts in `dev/scripts/` and commands in the justfile.
 
 **Lines run.** With the compiler's own coverage instrumentation (`-C instrument-coverage`, needs `rustup component add llvm-tools`, which I installed). First result: the interface crate at 87% of lines, the daemon file at 91%. The lines no test ran were mostly combinations: releasing each kind of held message in each way, an addon releasing what another holds, an addon's question held when the adapter stops, a call to an adapter that is not running, and the default of every hook. Eleven tests were added for them (four in the interface crate, one for the shipped list, four on the adapter side, two on the app side) and every test setup now has an addon that implements nothing as its innermost layer. Result: no line of the addon system is left unrun, except seven marked `cov:` with a reason (defensive returns that cannot be reached, and one core path that needs an adapter that stopped reading).
 

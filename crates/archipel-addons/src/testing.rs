@@ -62,7 +62,7 @@ pub fn removed<'a>(
 /// `{"dir": "in" | "out", "m": …}`.
 pub fn frames(set: &str, scenario: &str) -> Vec<Value> {
     let path = format!(
-        "{}/../../testdata/transcripts/{set}/{scenario}.ndjson",
+        "{}/../../dev/testdata/transcripts/{set}/{scenario}.ndjson",
         env!("CARGO_MANIFEST_DIR")
     );
     let text = std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{path}: {error}"));
@@ -77,7 +77,7 @@ pub fn frames(set: &str, scenario: &str) -> Vec<Value> {
 /// The names of the recorded sessions of `set`.
 pub fn scenarios(set: &str) -> Vec<String> {
     let folder = format!(
-        "{}/../../testdata/transcripts/{set}",
+        "{}/../../dev/testdata/transcripts/{set}",
         env!("CARGO_MANIFEST_DIR")
     );
     let mut names: Vec<String> = std::fs::read_dir(&folder)

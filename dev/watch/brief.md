@@ -17,7 +17,7 @@ For each change that matters: the file or behaviour of ours it touches, and why.
 - `schema/acp-v2.schema.json` and the generated state rules (`schema/state-rules.json`): a changed rule changes the state every client holds.
 - The addons in `crates/archipel-addons`: each fixes a fault of an adapter or a harness. Say if upstream has repaired a fault an addon works around (then the addon can go), or changed what an addon relies on.
 - The profiles in `crates/archipel-agents` (Claude, and the Pi translation from ACP v1).
-- The recordings in `testdata/transcripts` and the conformance baseline in `conformance/baseline`: which would have to be made again.
+- The recordings in `dev/testdata/transcripts` and the conformance baseline in `dev/conformance/baseline`: which would have to be made again.
 - The client SDKs (`clients/ts`, `clients/swift`) and the kits (`ui/react`, `ui/swift`): new kinds of item or capability they could show.
 
 ## Proposed steps

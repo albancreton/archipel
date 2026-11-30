@@ -8,7 +8,7 @@ import test from "node:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Activity, AgentStatus, ChatView, ConnectionStatus, agentProblem, backgroundOf, todosOf, usageOf } from "../src/index.ts";
 
-const states = path.join(import.meta.dirname, "../../../testdata/states");
+const states = path.join(import.meta.dirname, "../../../dev/testdata/states");
 const load = (name: string) => Conversation.fromJSON(JSON.parse(readFileSync(path.join(states, `${name}.json`), "utf8")));
 const agent = (readiness: Archipel.AgentReadiness, detail?: string): Archipel.AgentInfo => ({ agentId: "claude", name: "Claude", readiness, detail });
 

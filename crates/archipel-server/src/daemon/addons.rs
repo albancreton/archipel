@@ -354,7 +354,7 @@ impl Daemon {
     }
 
     // The addon system says what it does from functions of their own. What an event is made
-    // of only runs when somebody listens, and `scripts/addon-coverage.sh` wants every line of
+    // of only runs when somebody listens, and `dev/scripts/addon-coverage.sh` wants every line of
     // the functions it names run by a test.
 
     /// Says what became of something an addon asked for at [`MAX_NESTED_EFFECTS`].

@@ -20,7 +20,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { Adapter, type AgentConfig } from "../../conformance/lib.ts";
+import { Adapter, type AgentConfig } from "../conformance/lib.ts";
 import { changelogBetween, differences, matches, newer, noSchemaChanges, schemaChanges, type Json, type SchemaChanges } from "./lib.ts";
 
 interface Source {
@@ -37,7 +37,7 @@ interface Source {
   changelog?: string;
   /** The ACP schema inside the package, to compare by what we use of it. */
   schema?: string;
-  /** The agent in conformance/config.json that runs this adapter: its `initialize` answer is compared. */
+  /** The agent in dev/conformance/config.json that runs this adapter: its `initialize` answer is compared. */
   probe?: string;
   /** For `installed`: the arguments that start the program as an ACP adapter. */
   args?: string[];
@@ -151,7 +151,7 @@ function install(source: Source, version: string): string | null {
 const bare = (id: string): AgentConfig => ({ daemon: { id, profile: id, command: "node", args: [] } });
 
 const conformance = (): { agents: Record<string, AgentConfig> } | null => {
-  const file = path.join(root, "conformance/config.json");
+  const file = path.join(root, "dev/conformance/config.json");
   return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null;
 };
 
@@ -310,12 +310,12 @@ function schemaNotes(changes: SchemaChanges): string[] {
 /** Runs conformance scenarios against the new adapter and returns what the run printed. */
 function live(finding: Finding, all: boolean): string {
   const agents = conformance()?.agents;
-  if (!agents?.[finding.source.probe!]) return "not run: conformance/config.json has no such agent on this machine";
+  if (!agents?.[finding.source.probe!]) return "not run: dev/conformance/config.json has no such agent on this machine";
   const id = finding.source.probe!;
   const file = path.join(out, `${finding.source.id}.conformance-config.json`);
   writeFileSync(file, JSON.stringify({ agents: { ...agents, [id]: withAdapter(agents[id]!, finding.entry!) } }, null, 2));
   const run = spawnSync("node", ["run.ts", id, `--config=${file}`, ...(all ? [] : ["--free"])], { cwd: path.join(root, "conformance"), encoding: "utf8", timeout: 3_600_000 });
-  cpSync(path.join(root, "conformance/reports", `${id}.md`), path.join(out, `${finding.source.id}.conformance.md`));
+  cpSync(path.join(root, "dev/conformance/reports", `${id}.md`), path.join(out, `${finding.source.id}.conformance.md`));
   finding.written.push(relative(path.join(out, `${finding.source.id}.conformance.md`)));
   return run.stdout.trim();
 }

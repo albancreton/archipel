@@ -2,7 +2,7 @@
 
 ## In short
 
-- The only file the watch tool compares (`sdk-tools.d.ts`, per `tools/watch/sources.json`) gains one optional field, `listedKind`, on an artifact listing type. It is type-only, and nothing of ours reads artifacts. The Agent SDK note from the same day already judged this line irrelevant.
+- The only file the watch tool compares (`sdk-tools.d.ts`, per `dev/watch/sources.json`) gains one optional field, `listedKind`, on an artifact listing type. It is type-only, and nothing of ours reads artifacts. The Agent SDK note from the same day already judged this line irrelevant.
 - The changelog (2.1.331 and 2.1.332) is mostly terminal, VS Code and Desktop work, Code Mode, and model routing on Bedrock, Foundry and Agent Platform. It says nothing about the `~/.claude/sessions` registry, the fields `Claude::elsewhere` reads, `CLAUDE_CONFIG_DIR`, or resume settings. No addon can be removed.
 - The diff cannot show a change to the registry, because the watch tool compares only the declaration file. So the registry is "not mentioned", not "verified unchanged".
 - Work: no code change. Adopting the version is a pin bump plus a few free checks, and a paid message-while-busy check, which the Agent SDK note already asks for. Re-recording is needed only if those checks show a change.
@@ -25,15 +25,15 @@ Changelog, grouped by theme (2.1.332 is lines 1 to 153, 2.1.331 lines 154 to 290
 - **The open-elsewhere check** (`Claude::elsewhere`, `crates/archipel-agents/src/lib.rs`, around line 162). It reads `sessionId`, `pid`, `status` and `entrypoint` from `<pid>.json` in `~/.claude/sessions` (or `$CLAUDE_CONFIG_DIR/sessions`). The changelog does not mention that directory or those fields. Two items could change what the registry shows. Line 22 is about Remote Control displaying "running", and line 48 is about session IDs changing across restarts. Either could change the message text or which session matches. A dead pid is already skipped, because `started_by_this_process` returns `None` and `find_map` moves on.
 - **Addons:** `acp.restore-settings` depends on `session/resume` with `configOptions`, and its `until` says the fix belongs upstream or in adapters. Nothing in the changelog does that, so it stays. `pi.check-setting-values` is Pi only.
 - **Profile** (`claude()` in the same file): `CLAUDE_CODE_THINKING_DISPLAY` and the registry path are not mentioned in the changelog.
-- **Recordings and baseline** (`testdata/transcripts/claude-v2`, 17 files, and `conformance/baseline/claude.json`): recorded with `claude 2.1.330` in their headers. The CLI bump alone does not require re-recording. The headless-subagent fix could change the order of updates in `subagent.ndjson` and `subagents_parallel.ndjson`, and the mid-turn change could affect `steer.ndjson` and `turn.message_while_busy`. Those would show only in a live run on 2.1.332.
+- **Recordings and baseline** (`dev/testdata/transcripts/claude-v2`, 17 files, and `dev/conformance/baseline/claude.json`): recorded with `claude 2.1.330` in their headers. The CLI bump alone does not require re-recording. The headless-subagent fix could change the order of updates in `subagent.ndjson` and `subagents_parallel.ndjson`, and the mid-turn change could affect `steer.ndjson` and `turn.message_while_busy`. Those would show only in a live run on 2.1.332.
 - **Client SDKs and kits:** no new item kind. `listedKind` would appear only inside an artifact tool's output, which a kit would draw as a generic tool call, if it shows it at all. The `server:skill` names could reach the composer's command list if the adapter forwards them as commands. I did not check how the kits list commands.
 
 ## Proposed steps
 
-1. Make no code change for this update. When the version is adopted, bump `current` in `tools/watch/sources.json` from `2.1.330` to `2.1.332`.
+1. Make no code change for this update. When the version is adopted, bump `current` in `dev/watch/sources.json` from `2.1.330` to `2.1.332`.
 2. Read the registry without a model call. With a Claude session open in a terminal on 2.1.332, read `~/.claude/sessions/*.json`, and compare the keys with the ones `docs/research/20` lists for 2.1.330. Check that `cargo test -p archipel-agents` still passes. That test uses a synthetic registry, so it does not check the real format.
 3. Check the open-elsewhere refusal for free. In a folder already trusted by Claude, open a terminal session the daemon lists, then send a prompt through the daemon. The expected result is error `-32004` before any model turn, with `openElsewhere` set. `docs/research/20` could not finish this with a real second terminal, because the trust dialog blocked it.
-4. Run `cd conformance && node run.ts claude --free` against the same `claude` binary, and compare with `conformance/baseline/claude.json`.
+4. Run `cd conformance && node run.ts claude --free` against the same `claude` binary, and compare with `dev/conformance/baseline/claude.json`.
 5. Run a small paid check on Haiku: `node run.ts claude turn.message_while_busy approval.answered`. This is the check the Agent SDK note asks for. It costs a few cents.
 6. Only if steps 4 or 5 show a change: re-record `steer.ndjson`, `approval_command`, `subagent` and `subagents_parallel`, then update the baseline with `--update`.
 7. Do steps 2 to 6 once, together with the adapter update in `docs/updates/2026-11-24-claude-adapter.md`. That update changes prompt-while-busy, and this CLI version is the one it would drive.
@@ -67,4 +67,4 @@ Files to read:
 - `target/watch/out/2026-11-24/claude-code.diff`
 - `target/watch/out/2026-11-24/claude-code.changelog.md`
 
-Also read: `AGENTS.md`, `schema/README.md`, the parts of `docs/design/daemon.md` on ACP, profiles and addons, `crates/archipel-agents/src/lib.rs`, `crates/archipel-addons/src/acp/restore_settings.rs`, `tools/watch/sources.json` and `tools/watch/watch.ts`, `conformance/scenarios.ts` (names only), `docs/research/20`, `docs/updates/2026-11-24-claude-agent-sdk.md`, and the header and grep hits of `docs/updates/2026-11-24-claude-adapter.md`.
+Also read: `AGENTS.md`, `schema/README.md`, the parts of `docs/design/daemon.md` on ACP, profiles and addons, `crates/archipel-agents/src/lib.rs`, `crates/archipel-addons/src/acp/restore_settings.rs`, `dev/watch/sources.json` and `dev/watch/watch.ts`, `dev/conformance/scenarios.ts` (names only), `docs/research/20`, `docs/updates/2026-11-24-claude-agent-sdk.md`, and the header and grep hits of `docs/updates/2026-11-24-claude-adapter.md`.

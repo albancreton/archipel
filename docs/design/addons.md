@@ -149,8 +149,8 @@ Two scripts say whether those tests are enough:
 
 | Script | What it answers | Fails when |
 |---|---|---|
-| `scripts/addon-coverage.sh` | Which lines of the addon system does no test run? | A line is neither run nor marked `cov:` with the reason no test reaches it |
-| `scripts/addon-mutations.py` | Would a test fail if a rule were broken? It breaks one rule at a time in the daemon (layer order, who may release a hold, who sees whose messages, …) | A broken rule goes unnoticed |
+| `dev/scripts/addon-coverage.sh` | Which lines of the addon system does no test run? | A line is neither run nor marked `cov:` with the reason no test reaches it |
+| `dev/scripts/addon-mutations.py` | Would a test fail if a rule were broken? It breaks one rule at a time in the daemon (layer order, who may release a hold, who sees whose messages, …) | A broken rule goes unnoticed |
 
 The second exists because the first is not enough: with every line run, two of twelve broken rules were still not noticed. A new rule of the addon system gets a line in the mutation list.
 
@@ -174,7 +174,7 @@ An addon that is not named runs if it is a fix and does not if it is a feature. 
 
 ## How a fix gets removed
 
-Every fix names a conformance scenario (`conformance/`). The scenario records two things: what happens with the addons as shipped, and what the harness does with the addon switched off. When an upstream release repairs the fault, the second one shows `CHANGED` on the next run. That is the signal: delete the addon's file and its line in `archipel_addons::all()`, and drop the "unaided" part of the scenario.
+Every fix names a conformance scenario (`dev/conformance/`). The scenario records two things: what happens with the addons as shipped, and what the harness does with the addon switched off. When an upstream release repairs the fault, the second one shows `CHANGED` on the next run. That is the signal: delete the addon's file and its line in `archipel_addons::all()`, and drop the "unaided" part of the scenario.
 
 A platform-specific fault is handled inside the addon: `applies` gets the operating system, and Rust's `#[cfg(target_os = …)]` is there for code that only compiles on one.
 

@@ -1,6 +1,6 @@
 # Watching upstream
 
-2026-11-24. Step 6 of the second plan (section D of note 21): a script that looks for new versions of what the library depends on, writes down what changed, and can hand that to an agent that writes the report an update starts from. It is in `tools/watch`, in TypeScript; how to use it is in its README.
+2026-11-24. Step 6 of the second plan (section D of note 21): a script that looks for new versions of what the library depends on, writes down what changed, and can hand that to an agent that writes the report an update starts from. It is in `dev/watch`, in TypeScript; how to use it is in its README.
 
 ## What was confirmed while writing it
 
@@ -24,7 +24,7 @@ The Claude Code package on npm is a launcher around a binary, so only its tool t
 - **Free by default.** Versions, differences, the schema comparison and asking the adapter what it can do cost nothing. The agent (`--report`) and the paid scenarios (`--live=all`) are flags.
 - **The schema is compared by what we use of it**, not as text: methods, types, and the `x-state` rules. Most of a schema diff is wording.
 - **A new adapter is asked directly** what it says at `initialize`, next to the old one. It is installed without running install scripts.
-- **The conformance run is the real check.** `conformance/run.ts` takes `--config=FILE`, and the script points it at the new adapter.
+- **The conformance run is the real check.** `dev/conformance/run.ts` takes `--config=FILE`, and the script points it at the new adapter.
 - **The agent only reads**, and what it prints is the report. It cannot change the repository.
 
 ## The first run
@@ -64,4 +64,4 @@ The user wants it run by an agent platform on another machine that reports to th
 
 Checked on Linux the same day (x86-64, Node 24): the whole free run, including installing and starting both adapter versions, takes about 15 seconds once the downloads are cached.
 
-`tools/watch/hermes` holds what the user's Hermes Agent needs to run it daily: a monitor script whose unchanged output keeps the agent asleep, and a skill for the report and the message.
+`dev/watch/hermes` holds what the user's Hermes Agent needs to run it daily: a monitor script whose unchanged output keeps the agent asleep, and a skill for the report and the message.

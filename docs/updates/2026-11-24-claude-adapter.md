@@ -39,8 +39,8 @@ Changelog entries for 0.110.0 to 0.112.0, plus the diff.
 ## What it touches here
 
 **Message while busy**
-- `testdata/transcripts/claude-v2/steer.ndjson` was recorded on 0.109.1 with queued semantics. It would change if re-recorded.
-- `conformance/scenarios.ts` `turn.message_while_busy` checks `secondMessageAccepted`, `secondMessageAnswered` and `userMessagesShown`. It does not check whether the first turn finished, so it could pass while the first turn is cut short. It has not been run.
+- `dev/testdata/transcripts/claude-v2/steer.ndjson` was recorded on 0.109.1 with queued semantics. It would change if re-recorded.
+- `dev/conformance/scenarios.ts` `turn.message_while_busy` checks `secondMessageAccepted`, `secondMessageAnswered` and `userMessagesShown`. It does not check whether the first turn finished, so it could pass while the first turn is cut short. It has not been run.
 - `README.md:106` says Claude's "Message while busy" is "yes (steering, advertised under `_meta`)". The advertisement is gone, and the behaviour changed. `docs/research/22-claude-terminal-vs-adapter.md` says "Queued, and cancelled with the turn". That is a dated research note.
 - `docs/design/daemon.md:187` ("the adapter queues or steers") is still true. The daemon does not change.
 
@@ -50,7 +50,7 @@ Changelog entries for 0.110.0 to 0.112.0, plus the diff.
 
 **`promptQueueing` removal**
 - `crates/archipel-server/src/daemon.rs:957-970` passes the adapter's capabilities to apps unchanged, so apps no longer see the flag. No code reads it: grep finds no use in `crates/`, `clients/` or `ui/`.
-- All 27 Claude fixtures still carry `promptQueueing` in their `initialize` result: 17 files in `testdata/transcripts/claude-v2` and 10 in `testdata/daemon/claude-v2`. They record 0.109.1. The fakes replay them correctly, but they no longer describe the adapter.
+- All 27 Claude fixtures still carry `promptQueueing` in their `initialize` result: 17 files in `dev/testdata/transcripts/claude-v2` and 10 in `dev/testdata/daemon/claude-v2`. They record 0.109.1. The fakes replay them correctly, but they no longer describe the adapter.
 
 **Terminal bytes**
 - Only output that contains a CR changes, so LF-only recordings should be unaffected. I could not confirm that, because the frames are base64 and my decoding command was blocked. The `terminal_*` frames are in `approval_command`, `approval_denied`, `background`, `command_output`, `failing_command`, `files`, `interrupt`, `plan` and `steer`.
@@ -71,17 +71,17 @@ Changelog entries for 0.110.0 to 0.112.0, plus the diff.
 - `clients/ts`, `clients/swift`, `ui/react`, `ui/swift`: nothing new to show. No kit reads `_meta.claudeCode`, `mcpServerStatus` or `cursor_update`.
 - The ACP SDK update (`docs/updates/2026-11-24-acp-sdk.md`) concludes that no recording needs re-recording. It did not consider these adapter changes, so read the two reports together.
 
-**Conformance (`conformance/baseline/claude.json`)**
+**Conformance (`dev/conformance/baseline/claude.json`)**
 - The seven free scenarios are the whole free set: `settings.listed`, `settings.switch`, `settings.rejects_unknown`, `session.empty`, `session.options`, `session.initial_settings`, `session.rename_delete`. All are `same`, with 8 sessions made and 8 deleted.
 - The turn-cost scenarios that touch the changes have not run: `turn.message_while_busy`, `turn.interrupt`, `approval.answered`, `approval.two_apps`, `reopen.keeps_settings` and `.unaided`, `session.fork`, `session.mcp_server`, `shell.output_streams`, `background.listed`, `attach.late`.
 
 ## Proposed steps
 
 1. **Record what was run, and leave the 0.109.1 baseline alone.** `docs/research/25` set the pattern: a newer adapter's run is kept beside the old baseline. The seven free scenarios are already `same`.
-2. **Run the turn scenarios that the diff touches, live, on Haiku.** Use the commands in `conformance/README.md`. Before running, add a fact to `turn.message_while_busy` for whether the first turn finished, so the change shows. Read `reopen.keeps_settings.unaided` to decide whether `acp.restore-settings` can go. Expected: the message-while-busy fact changes, and the other scenarios stay `same`.
+2. **Run the turn scenarios that the diff touches, live, on Haiku.** Use the commands in `dev/conformance/README.md`. Before running, add a fact to `turn.message_while_busy` for whether the first turn finished, so the change shows. Read `reopen.keeps_settings.unaided` to decide whether `acp.restore-settings` can go. Expected: the message-while-busy fact changes, and the other scenarios stay `same`.
 3. **Decide the message-while-busy policy.** Either accept the adapter's `now`, or restore queueing. Restoring it is a fix for an adapter behaviour, so by `AGENTS.md` it is an addon, not a core change. The addon interface can hold a request and release it from a later hook, so holding a second `session/prompt` until the turn is idle may be possible. That is untested.
 4. **Update the docs that describe the old behaviour.** `README.md:106`, and the `because` text in `restore_settings.rs` once step 2 has settled it.
-5. **Re-record only what step 2 shows to differ.** Start with `steer`, then the approval, subagent and background transcripts. Then run `cargo build`, `cargo test --workspace`, `pnpm -r test` and `swift test`, and read any `testdata/states` diff before accepting it.
+5. **Re-record only what step 2 shows to differ.** Start with `steer`, then the approval, subagent and background transcripts. Then run `cargo build`, `cargo test --workspace`, `pnpm -r test` and `swift test`, and read any `dev/testdata/states` diff before accepting it.
 6. **Check terminal bytes.** Decode the `terminal_*` frames in the nine transcripts listed above and look for CR. If there is none, keep them.
 7. **Only then move the adapter pin** in the watcher config and in the docs that cite 0.109.1.
 

@@ -36,7 +36,7 @@ let chat = live_chat(&session, None, window, cx);               // draws and act
 **Tests.** `cargo test --workspace` (after `cargo build` at the repository's root, for the daemon):
 
 - the parts that are plain logic: reading ANSI codes, patches, Markdown, settings, commands and mentions, times;
-- `tests/kit.rs` draws every recorded session of `testdata/transcripts` and uses the kit as a person would, in GPUI's test windows: it presses folds, tool calls and their groups, approval buttons, menus and session rows, checks which calls are grouped, and types into the question form and the composer;
+- `tests/kit.rs` draws every recorded session of `dev/testdata/transcripts` and uses the kit as a person would, in GPUI's test windows: it presses folds, tool calls and their groups, approval buttons, menus and session rows, checks which calls are grouped, and types into the question form and the composer;
 - `live/tests/daemon.rs` drives a whole turn through a `ChatView` against a daemon with the fake agent: the message is typed and sent, the approval pressed, the turn followed to its end.
 
 GPUI's test windows lay out and take input but draw nothing, so no test looks at pixels.

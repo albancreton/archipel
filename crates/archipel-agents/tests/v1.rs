@@ -4,7 +4,7 @@
 //! Antigravity's `agy acp`, so what is checked is the translation every v1 adapter gets.
 //!
 //! The v2 conversations made from Antigravity's are stored in
-//! `testdata/transcripts/antigravity-v2`, where the core's tests treat them like any other
+//! `dev/testdata/transcripts/antigravity-v2`, where the core's tests treat them like any other
 //! recording. Set `UPDATE_VECTORS=1` to rewrite them.
 
 mod common;
@@ -155,7 +155,7 @@ async fn a_v1_adapter_is_translated_without_being_told_so() {
     }
     assert!(
         stale.is_empty(),
-        "the translation of {stale:?} differs from testdata/transcripts/antigravity-v2; run with UPDATE_VECTORS=1 and review the diff"
+        "the translation of {stale:?} differs from dev/testdata/transcripts/antigravity-v2; run with UPDATE_VECTORS=1 and review the diff"
     );
 }
 

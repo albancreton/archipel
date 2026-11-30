@@ -35,7 +35,7 @@ Three differences an app would otherwise find out the hard way:
 ## Loose ends
 
 - **One unexplained timeout.** Pi's `background.listed` ran five times: four took 4 to 6 seconds, one hung until the 240-second limit. The model may have started the command differently that time; the scenario does not record enough when it times out to say. It is in the baseline from a good run and may fail again.
-- Pi cannot delete sessions, so each run leaves its sessions in Pi's folder for `conformance/work/pi` (already the case before).
+- Pi cannot delete sessions, so each run leaves its sessions in Pi's folder for `dev/conformance/work/pi` (already the case before).
 - Still not live scenarios: extra folders at session creation (the TypeScript and Swift SDKs do not pass `additionalDirectories` yet), a slow client being disconnected, a session of several thousand items, the cost of the first message after reopening a long session, a process that opens a session between the daemon's check and the prompt, and a full disk with the real store.
 - The newest adapter version was not tried (as agreed).
 

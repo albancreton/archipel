@@ -6,7 +6,7 @@ import XCTest
 /// Needs `cargo build` first: it starts `target/debug/archipeld`.
 @MainActor
 final class LiveTests: XCTestCase {
-    static let root = StateTests.testdata.deletingLastPathComponent()
+    static let root = StateTests.testdata.deletingLastPathComponent().deletingLastPathComponent()
 
     /// Starts a daemon in a fresh directory. Returns the process and its WebSocket address.
     func daemon(home: URL, scenario: String) throws -> (Process, URL) {
@@ -14,7 +14,7 @@ final class LiveTests: XCTestCase {
         process.executableURL = Self.root.appendingPathComponent("target/debug/archipeld")
         process.arguments = [
             "--home", home.path, "--ws", "127.0.0.1:0", "--fake-speed", "0",
-            "--fake", Self.root.appendingPathComponent("testdata/transcripts/\(scenario).ndjson").path,
+            "--fake", Self.root.appendingPathComponent("dev/testdata/transcripts/\(scenario).ndjson").path,
         ]
         let errors = Pipe()
         process.standardError = errors
@@ -59,7 +59,7 @@ final class LiveTests: XCTestCase {
         await session.until { session.turnState == "idle" }
 
         let expected = try JSON(parsing: String(
-            contentsOf: Self.root.appendingPathComponent("testdata/daemon/claude-v2/approval_denied.state.json"), encoding: .utf8))
+            contentsOf: Self.root.appendingPathComponent("dev/testdata/daemon/claude-v2/approval_denied.state.json"), encoding: .utf8))
         XCTAssertNil(difference(session.conversation.json, expected))
         // The summary for the session list follows the update itself.
         for _ in 0..<200 where app.sessions.first?.state != "idle" {

@@ -40,7 +40,7 @@ Fresh daemon home, real adapter, no prompt sent.
 
 - `archipel sessions --logged`: 0 sessions. `archipel sessions`: 114, all marked as harness-only. The adapter answered the list in under 100 ms.
 - An observer token over WebSocket: listing works; opening a harness-only session is refused (`-32003`).
-- The owner opened the session recorded as `subagent` in `testdata`. The daemon adopted it: 24 log entries, including the subagent's child session nested under its parent.
+- The owner opened the session recorded as `subagent` in `dev/testdata`. The daemon adopted it: 24 log entries, including the subagent's child session nested under its parent.
 - The rendering of the adopted session against the one recorded live differs in two places only: one line break inside a message, and the final turn state has no stop reason.
 - The observer could then read the session, and its prompt was refused.
 - No process left behind after stopping the daemon. The log file is readable by its owner only.

@@ -8,7 +8,7 @@ use std::{fs, path::Path, time::Duration};
 
 fn simple() -> Transcript {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../testdata/transcripts/claude-v2/simple.ndjson");
+        .join("../../dev/testdata/transcripts/claude-v2/simple.ndjson");
     Transcript::parse(&fs::read_to_string(path).unwrap()).unwrap()
 }
 

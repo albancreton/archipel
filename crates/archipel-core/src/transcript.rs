@@ -1,7 +1,7 @@
 //! Recorded sessions: every JSON-RPC message between a client and an adapter, with timestamps.
 //!
 //! A transcript is a text file with one JSON object per line. The first line is the [`Header`];
-//! each following line is a [`Frame`]. See `testdata/README.md`.
+//! each following line is a [`Frame`]. See `dev/testdata/README.md`.
 
 use crate::state::{ApplyError, Conversation, Direction};
 use archipel_schema::rules::RuleSet;

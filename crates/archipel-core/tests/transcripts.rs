@@ -1,6 +1,6 @@
-//! Runs every recorded transcript in `testdata/transcripts` through the core.
+//! Runs every recorded transcript in `dev/testdata/transcripts` through the core.
 //!
-//! Set `UPDATE_VECTORS=1` to rewrite the expected renderings in `testdata/vectors`.
+//! Set `UPDATE_VECTORS=1` to rewrite the expected renderings in `dev/testdata/vectors`.
 
 use archipel_core::{
     log::{LogEntry, Record, condense, condense_delta},
@@ -21,7 +21,7 @@ use std::{
 const HANDWRITTEN: &str = "handwritten-v2/";
 
 fn testdata() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dev/testdata")
 }
 
 /// Every transcript as `(set/name, transcript)`, sorted.
@@ -29,7 +29,7 @@ fn transcripts() -> Vec<(String, Transcript)> {
     let root = testdata().join("transcripts");
     let mut found = Vec::new();
     for set in fs::read_dir(&root)
-        .expect("testdata/transcripts exists")
+        .expect("dev/testdata/transcripts exists")
         .flatten()
     {
         if !set.path().is_dir() {
@@ -189,7 +189,7 @@ fn reduce_log<'a>(
     sessions
 }
 
-/// The files with this extension under a folder of `testdata`, as `set/name`.
+/// The files with this extension under a folder of `dev/testdata`, as `set/name`.
 fn names_in(folder: &str, extension: &str) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     for set in fs::read_dir(testdata().join(folder))
@@ -245,7 +245,7 @@ fn rendering_matches_the_vectors() {
     }
     assert!(
         stale.is_empty(),
-        "renderings or states differ from testdata/vectors and testdata/states for {stale:?}; run with UPDATE_VECTORS=1 and review the diff"
+        "renderings or states differ from dev/testdata/vectors and dev/testdata/states for {stale:?}; run with UPDATE_VECTORS=1 and review the diff"
     );
     // A transcript that was removed or renamed must not leave its results behind: the other
     // SDKs would go on being checked against a state that nothing produces.
@@ -257,7 +257,7 @@ fn rendering_matches_the_vectors() {
             .collect();
         assert!(
             left.is_empty(),
-            "testdata/{folder} holds files for transcripts that do not exist: {left:?}"
+            "dev/testdata/{folder} holds files for transcripts that do not exist: {left:?}"
         );
     }
 }

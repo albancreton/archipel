@@ -6,7 +6,7 @@ import path from "node:path";
 import test from "node:test";
 import { Conversation, Mirror, SessionState, type Direction, type Json, type RuleSet } from "../src/index.ts";
 
-const testdata = path.join(import.meta.dirname, "../../../testdata");
+const testdata = path.join(import.meta.dirname, "../../../dev/testdata");
 
 function frames(file: string): { dir: Direction; m: Json }[] {
   return readFileSync(file, "utf8")

@@ -1,7 +1,7 @@
 //! Runs the Pi profile against recorded `pi-acp` sessions (ACP v1) and checks what it tells the
 //! daemon (ACP v2).
 //!
-//! The v2 conversations it produces are stored in `testdata/transcripts/pi-v2`, where the core's
+//! The v2 conversations it produces are stored in `dev/testdata/transcripts/pi-v2`, where the core's
 //! tests treat them like any other recording. Set `UPDATE_VECTORS=1` to rewrite them.
 
 mod common;
@@ -101,7 +101,7 @@ async fn recorded_pi_sessions_come_out_as_acp_v2() {
     }
     assert!(
         stale.is_empty(),
-        "the translation of {stale:?} differs from testdata/transcripts/pi-v2; run with UPDATE_VECTORS=1 and review the diff"
+        "the translation of {stale:?} differs from dev/testdata/transcripts/pi-v2; run with UPDATE_VECTORS=1 and review the diff"
     );
 }
 

@@ -569,6 +569,6 @@ The kits have the same components and say the same things, but do not look alike
 
 ## Checking a new set
 
-- Draw every file of `testdata/states/`: they are real recorded sessions, the same the SDKs are tested against. `ui/react/demo/render.tsx` does it for React.
+- Draw every file of `dev/testdata/states/`: they are real recorded sessions, the same the SDKs are tested against. `ui/react/demo/render.tsx` does it for React.
 - Drive a session end to end against the fake agent, with no model and no account (see `AGENTS.md`, "Check your work without spending money").
 - Compare the catalogues (`pnpm catalog` in `ui/react`, `swift run ArchipelCatalog` at the root, `cargo run -p archipel-gpui-catalog` in `ui/gpui`) for the states a recording does not reach: menus open, a row being renamed, a refused setting.

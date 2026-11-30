@@ -39,7 +39,7 @@ fn daemon(recording: &str) -> Daemon {
         .arg("--home")
         .arg(&home)
         .arg("--fake")
-        .arg(root().join(format!("testdata/transcripts/claude-v2/{recording}.ndjson")))
+        .arg(root().join(format!("dev/testdata/transcripts/claude-v2/{recording}.ndjson")))
         .args(["--fake-speed", "0"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())

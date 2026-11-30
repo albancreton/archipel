@@ -1,5 +1,5 @@
 //! What the tests of the v1 translation share: the recorded sessions of v1 adapters
-//! (`testdata/adapters`), and the daemon's side of a conversation that plays one of them.
+//! (`dev/testdata/adapters`), and the daemon's side of a conversation that plays one of them.
 #![allow(dead_code)]
 
 use archipel_core::{state::Direction, transcript::Transcript};
@@ -13,7 +13,7 @@ use std::{
 };
 
 pub fn testdata() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dev/testdata")
 }
 
 /// The recordings of one adapter, such as `pi-v1`, of which there are `at_least` so many.

@@ -7,7 +7,7 @@ use std::path::Path;
 #[tokio::test]
 async fn a_spawned_adapter_answers_and_stops_when_dropped() {
     let transcript = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../testdata/transcripts/claude-v2/simple.ndjson");
+        .join("../../dev/testdata/transcripts/claude-v2/simple.ndjson");
     let process = Process {
         command: env!("CARGO_BIN_EXE_fake-adapter").to_owned(),
         args: vec![transcript.display().to_string()],

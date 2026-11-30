@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Takes what is personal out of recorded sessions and logs before they are committed.
 
-    scripts/scrub-recordings.py [--check] [--word NAME=REPLACEMENT ...] PATH ...
+    dev/scripts/scrub-recordings.py [--check] [--word NAME=REPLACEMENT ...] PATH ...
 
 A recording holds whatever the harness said on the machine it was made on: the home folder
 and the project's path, the account's plan, the names of local model servers, and the user's
@@ -13,7 +13,7 @@ base64 (a command's output is recorded that way).
 - `--check` changes nothing and exits with 1 if something would change.
 
 `.ndjson` and `.json` files are read as JSON, so the account and the command list are found by
-their place. Other files get the text replacements only. After scrubbing `testdata/`, run
+their place. Other files get the text replacements only. After scrubbing `dev/testdata/`, run
 `just vectors`: the expected states and renderings are made from the recordings.
 """
 import base64, binascii, json, os, re, sys
@@ -37,7 +37,7 @@ dashed = home.replace("/", "-")  # how Claude Code names a project's folder
 rules = [
     # The scratch project the recordings were made in, then any other path under the home folder.
     (re.compile(re.escape(dashed) + r"-Dev-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*?-(?:spikes-acp-probe|tools-record)-work"), "-work-probe"),
-    (re.compile(re.escape(home) + r"/Dev/[A-Za-z0-9-]+/(?:spikes/acp-probe|tools/record)/work"), "/work/probe"),
+    (re.compile(re.escape(home) + r"/Dev/[A-Za-z0-9-]+/(?:spikes/acp-probe|dev/record)/work"), "/work/probe"),
     (re.compile(re.escape(home) + r"/Dev/([A-Za-z0-9-]+)"), r"/work/\1"),
     (re.compile(re.escape(dashed) + r"-Dev-"), "-work-"),
     (re.compile(re.escape(home)), "/Users/dev"),

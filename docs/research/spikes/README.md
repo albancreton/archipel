@@ -2,7 +2,7 @@
 
 Throwaway scripts from the first experiments, kept as a record of how the findings in notes 05, 06, 09, 10 and 11 were made. They were written in a scratch directory and contain paths from that session; expect to edit paths before running one again.
 
-Their raw logs are not kept in this repository. The recordings the library is tested with are in `testdata/`, and are made by `tools/record`.
+Their raw logs are not kept in this repository. The recordings the library is tested with are in `dev/testdata/`, and are made by `dev/record`.
 
 ## acp-probe
 
@@ -14,7 +14,7 @@ A raw ACP client (newline-delimited JSON-RPC over stdio, no SDK) that drives an 
 - `m0.mjs`: the milestone 0 probes (`multi`, `load`, `permwait`, `bg`, `think`, `todo`, `picompact`, `v2`, `v2b`); `m0pi.sh` runs one for Pi.
 - `fork.mjs`, `list.mjs`, `twoproc.mjs`: one question each (forking, listing, one session in two processes).
 
-They need the adapters that `tools/record` installs.
+They need the adapters that `dev/record` installs.
 
 ## t3-claude, t3-pi-replay
 

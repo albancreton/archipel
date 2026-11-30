@@ -9,7 +9,7 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 
 export const here = import.meta.dirname;
-export const root = path.join(here, "..");
+export const root = path.join(here, "../..");
 
 export interface AgentConfig {
   /** The agent's entry in the daemon's `config.json`. */

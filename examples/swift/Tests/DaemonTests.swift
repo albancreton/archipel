@@ -12,7 +12,7 @@ final class DaemonTests: XCTestCase {
     func testTheDaemonIsStartedOnceAndFoundTheSecondTime() async throws {
         let archipeld = root + "/target/debug/archipeld"
         try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: archipeld), "run `cargo build` first")
-        let recording = root + "/testdata/transcripts/claude-v2/simple.ndjson"
+        let recording = root + "/dev/testdata/transcripts/claude-v2/simple.ndjson"
         let home = home()
         defer { try? FileManager.default.removeItem(atPath: home) }
 

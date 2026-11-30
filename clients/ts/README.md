@@ -26,4 +26,4 @@ for (const { requestId } of session.pendingRequests()) session.approve(requestId
 
 A browser page cannot set the header the WebSocket token travels in; see `subprotocol` in `transports.ts` and the daemon's `--ws-origin`.
 
-`pnpm test` checks the reducer against `testdata/states` (every recorded session must give exactly the reference state) and runs the client against the real daemon (`cargo build` first).
+`pnpm test` checks the reducer against `dev/testdata/states` (every recorded session must give exactly the reference state) and runs the client against the real daemon (`cargo build` first).
