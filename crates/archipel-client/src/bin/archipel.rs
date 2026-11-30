@@ -524,6 +524,11 @@ async fn set(
 ///
 /// The daemon's log is asked first, which starts no agent. Only for a session that is not in
 /// it are the harnesses asked for theirs, which starts every agent.
+///
+/// A beginning that one logged session has is taken for that session without asking the
+/// harnesses, so a harness's own session whose whole id is the beginning of a logged one
+/// cannot be named here. The harnesses' ids are UUIDs, all of one length, where that cannot
+/// happen; asking every time would start every agent for each command.
 async fn session(daemon: &mut Connection, args: &mut Vec<String>) -> Result<String, Failure> {
     if args.is_empty() {
         return Err("which session? see `archipel sessions`".into());
