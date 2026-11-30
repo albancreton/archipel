@@ -396,12 +396,15 @@ impl Store for SqliteStore {
     ) -> Result<u64, StoreError> {
         let tx = self.writing()?;
         let seq = append_in(&tx, root, session_id, record, at)?;
-        tx.prepare_cached(
-            "UPDATE sessions SET title = COALESCE(?2, title), state = COALESCE(?3, state)
-             WHERE session_id = ?1",
-        )
-        .and_then(|mut statement| statement.execute(params![root, change.title, change.state]))
-        .map_err(failed)?;
+        // Most entries change neither: a streamed chunk is then one write to the row, not two.
+        if !change.is_empty() {
+            tx.prepare_cached(
+                "UPDATE sessions SET title = COALESCE(?2, title), state = COALESCE(?3, state)
+                 WHERE session_id = ?1",
+            )
+            .and_then(|mut statement| statement.execute(params![root, change.title, change.state]))
+            .map_err(failed)?;
+        }
         tx.commit().map_err(failed)?;
         Ok(seq)
     }

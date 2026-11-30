@@ -172,7 +172,7 @@ fn log_filter(given: Option<String>) -> Result<Targets, Failure> {
     };
     let wrong = || {
         format!(
-            "{from} {text}: not off, error, warn, info, debug or trace, nor a list such as              `warn,archipel_server=debug`"
+            "{from} {text}: not off, error, warn, info, debug or trace, nor a list such as `warn,archipel_server=debug`"
         )
     };
     // A word that is no level would be taken for a part of the daemon, and silence the rest.
