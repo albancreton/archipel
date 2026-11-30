@@ -49,7 +49,8 @@ import re, sys
 ADDON_FUNCTIONS = """
 own_updates last_update updates session inward scope_name step_of_flow step_of_keep
 send answer_addon client_message edge edge_answer agent_for app serve
-agent_view addon_id hook origin source mark effect hold release dispatch settle pass
+agent_view addon_id hook run_hook origin source mark effect too_deep hold release dispatch
+settle pass
 ask log_ask answered_by answered deliver over cancelled
 """.split()
 

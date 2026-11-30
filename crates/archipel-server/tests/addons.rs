@@ -1952,8 +1952,9 @@ async fn an_addon_that_knows_its_agent_by_the_adapters_name_is_told_when_it_stop
 }
 
 /// Asks the adapter again whenever it gets an answer. With [`Echo`] nearer the adapter,
-/// which answers at once, the two would go on for ever inside one hook.
-struct Again(Arc<Mutex<usize>>);
+/// which answers at once, the two would go on for ever inside one hook. Notes of each
+/// answer whether it was an error.
+struct Again(Arc<Mutex<Vec<bool>>>);
 
 impl Addon for Again {
     fn info(&self) -> Info {
@@ -1967,8 +1968,9 @@ impl Addon for Again {
         Verdict::Pass
     }
 
-    fn reply(&mut self, cx: &mut Cx<'_>, _id: u64, _outcome: &Outcome) {
-        *self.0.lock().unwrap() += 1;
+    fn reply(&mut self, cx: &mut Cx<'_>, _id: u64, outcome: &Outcome) {
+        let failed = matches!(outcome, Outcome::Error { .. });
+        self.0.lock().unwrap().push(failed);
         cx.call("loop/ping", json!({}));
     }
 }
@@ -1989,7 +1991,7 @@ impl Addon for Echo {
 }
 
 async fn addons_that_set_each_other_off_without_end_are_stopped_and_the_daemon_lives() {
-    let replies = Arc::new(Mutex::new(0));
+    let replies = Arc::new(Mutex::new(Vec::new()));
     let (launched, mut adapters) = mpsc::unbounded_channel();
     let server = Server::builder()
         .agent(agent("demo", None, launched))
@@ -2005,8 +2007,9 @@ async fn addons_that_set_each_other_off_without_end_are_stopped_and_the_daemon_l
     response(&mut app, 1).await;
 
     // Each answer makes the addon ask again, from inside the hook that was told. That
-    // stops at a depth, where what it asks for is dropped. The message it was looking at
-    // when it all began goes on, and so does the daemon.
+    // stops at a depth. The addon is not left waiting for the request it made there: it
+    // is answered with an error, and what it asks for on hearing that is dropped. The
+    // message it was looking at when it all began goes on, and so does the daemon.
     for round in 1..=2 {
         ask(&app, 1 + round, "session/prompt", prompt("go")).await;
         let asked = next(&mut adapter).await;
@@ -2014,8 +2017,114 @@ async fn addons_that_set_each_other_off_without_end_are_stopped_and_the_daemon_l
         answer(&adapter, &asked, json!({"messageId": "m"})).await;
         let (answered, _) = response(&mut app, 1 + round).await;
         assert_eq!(answered["result"]["messageId"], "m");
-        assert_eq!(*replies.lock().unwrap(), 16 * round as usize);
+        let mut expected = vec![false; 16];
+        expected.push(true);
+        assert_eq!(std::mem::take(&mut *replies.lock().unwrap()), expected);
     }
+    server.shutdown().await;
+}
+
+/// Holds every prompt. Told `_x/deep/go`, it sets off answers to itself until what it asks
+/// for is no longer carried out, and there lets go of the prompt, asks to be woken, and
+/// asks the user something.
+struct Deep {
+    held: Option<u64>,
+    depth: usize,
+    /// What it heard of since: `woken`, and how its question ended.
+    heard: Trace,
+}
+
+impl Addon for Deep {
+    fn info(&self) -> Info {
+        info("test.deep")
+    }
+
+    fn request(&mut self, _cx: &mut Cx<'_>, request: &mut Request<'_>) -> Verdict {
+        if request.method == "session/prompt" {
+            self.held = Some(request.id);
+            return Verdict::Hold;
+        }
+        Verdict::Pass
+    }
+
+    fn notification(&mut self, cx: &mut Cx<'_>, notification: &mut Notification<'_>) -> Keep {
+        if notification.method == "_x/deep/go" {
+            self.depth = 0;
+            cx.call("loop/ping", json!({}));
+        }
+        Keep::Yes
+    }
+
+    fn reply(&mut self, cx: &mut Cx<'_>, _id: u64, outcome: &Outcome) {
+        self.depth += 1;
+        match self.depth {
+            ..16 => drop(cx.call("loop/ping", json!({}))),
+            16 => {
+                if let Some(held) = self.held.take() {
+                    cx.release(held, Verdict::Pass);
+                }
+                cx.wake(Duration::ZERO);
+                cx.ask("elicitation/create", json!({"sessionId": "s1"}));
+            }
+            _ => {
+                let failed = matches!(outcome, Outcome::Error { .. });
+                self.heard.lock().unwrap().push(format!("asked {failed}"));
+            }
+        }
+    }
+
+    fn timer(&mut self, _cx: &mut Cx<'_>, _id: u64) {
+        self.heard.lock().unwrap().push("woken".to_owned());
+    }
+}
+
+async fn what_an_addon_asks_for_too_deep_does_not_leave_it_or_anybody_waiting() {
+    let heard = Trace::default();
+    let deep = Deep {
+        held: None,
+        depth: 0,
+        heard: heard.clone(),
+    };
+    let (launched, mut adapters) = mpsc::unbounded_channel();
+    let server = Server::builder()
+        .agent(agent("demo", None, launched))
+        .addon(deep)
+        .addon(Echo)
+        .start();
+    let (mut app, theirs) = Link::pair();
+    server.connect(theirs);
+    ask(&app, 1, "session/new", json!({"cwd": "/work"})).await;
+    let mut adapter = started(&mut adapters).await;
+    let new = next(&mut adapter).await;
+    answer(&adapter, &new, json!({"sessionId": "s1"})).await;
+    response(&mut app, 1).await;
+
+    // The prompt is held. The addon lets go of it sixteen levels deep, where the daemon
+    // carries out nothing more. The prompt is not left held for good: it goes on once the
+    // daemon is done with the message at hand.
+    ask(&app, 2, "session/prompt", prompt("go")).await;
+    let go = json!({"jsonrpc": "2.0", "method": "_x/deep/go", "params": {"sessionId": "s1"}});
+    app.tx.send(go).await.unwrap();
+    let asked = next(&mut adapter).await;
+    assert_eq!(asked["method"], "session/prompt", "{asked}");
+    answer(&adapter, &asked, json!({"messageId": "m"})).await;
+    let (answered, before) = response(&mut app, 2).await;
+    assert_eq!(answered["result"]["messageId"], "m");
+    // The question it asked there was put to nobody, and it was told so. The timer it set
+    // there runs: setting one sets nothing off.
+    assert!(
+        before
+            .iter()
+            .all(|message| message["method"] != "elicitation/create"),
+        "{before:?}"
+    );
+    common::within("the timer", async {
+        while !heard.lock().unwrap().contains(&"woken".to_owned()) {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    })
+    .await;
+    assert!(heard.lock().unwrap().contains(&"asked true".to_owned()));
     server.shutdown().await;
 }
 
@@ -2168,5 +2277,6 @@ common::on_both_runtimes!(
     a_request_to_an_adapter_that_is_not_running_fails_at_once,
     an_addon_that_knows_its_agent_by_the_adapters_name_is_told_when_it_stops,
     addons_that_set_each_other_off_without_end_are_stopped_and_the_daemon_lives,
+    what_an_addon_asks_for_too_deep_does_not_leave_it_or_anybody_waiting,
     a_refusal_carries_the_addons_own_data_next_to_its_id,
 );

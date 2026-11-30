@@ -38,6 +38,9 @@ MUTATIONS = [
  ("an addon that knows its agent by the adapter's name is not told that the adapter stopped", "        agent.stopping.clone_from(&adapter.initialized);\n", ""),
  ("session_removed hook not called", "                addon.session_removed(cx, &removed);", ""),
  ("app_call passes the app-side hooks", "                self.handle(client, wire::request(id, &method, params));", "                self.client_message(client, wire::request(id, &method, params));"),
+ ("a request made too deep is not answered", "                    addon.reply(cx, id, &refused);", "                    let _ = (addon, cx, id, &refused);"),
+ ("a hold ended too deep stays held", "                if let Err(mpsc::error::TrySendError::Full(later)) = self.events.try_send(later) {", "                if let Err(mpsc::error::TrySendError::Full(later)) = Err::<(), _>(mpsc::error::TrySendError::Closed(later)) {"),
+ ("a request whose answer is held is replayed as cancelled", "                && !self.answer_is_held(request_id)\n", ""),
 ]
 
 

@@ -12,7 +12,10 @@ use archipel_core::{
     store::{MemoryStore, SessionRecord, Store, StoreError},
 };
 use archipel_schema::ext;
-use archipel_server::Server;
+use archipel_server::{
+    Addon, Server,
+    addon::{Cx, Info, Kind, MethodCall, Outcome, Verdict},
+};
 use archipel_transport::Link;
 use common::{agent, answer, ask, gone, next, response, started, update, within};
 use serde_json::{Value, json};
@@ -381,8 +384,68 @@ async fn a_session_made_and_deleted_is_said_and_no_event_holds_what_a_message_sa
     assert!(told.is_empty(), "{told:?}");
 }
 
+/// Calls a method of its own again whenever it gets an answer, which it gives itself at
+/// once: without a limit that would never end.
+struct Runaway(&'static str);
+
+impl Addon for Runaway {
+    fn info(&self) -> Info {
+        Info {
+            id: self.0,
+            kind: Kind::Feature,
+            summary: "",
+            because: "",
+            until: "",
+            scenario: None,
+        }
+    }
+
+    fn method(&mut self, cx: &mut Cx<'_>, call: &MethodCall<'_>) -> Verdict {
+        if call.method == "_x/runaway/go" {
+            cx.app_call("_x/runaway/again", json!({}));
+        }
+        Verdict::Answer(json!({}))
+    }
+
+    fn reply(&mut self, cx: &mut Cx<'_>, _id: u64, _outcome: &Outcome) {
+        cx.app_call("_x/runaway/again", json!({}));
+    }
+}
+
+async fn what_an_addon_asked_for_too_deep_is_said_with_what_became_of_it() {
+    listen();
+    let id: &'static str = unique("test.runaway").leak();
+    let (launched, _adapters) = mpsc::unbounded_channel();
+    let server = Server::builder()
+        .agent(agent(&unique("agent"), None, launched))
+        .addon(Runaway(id))
+        .start();
+    let (mut app, theirs) = Link::pair();
+    server.connect(theirs);
+    ask(&app, 1, "_x/runaway/go", json!({})).await;
+    response(&mut app, 1).await;
+
+    let too_deep = "what an addon asked for was not carried out when it asked: addons set each other off too deep";
+    let refused = said("the request that was refused", |said| {
+        said.has("addon", id) && said.message == too_deep && said.has("effect", "app_call")
+    })
+    .await;
+    assert_eq!(refused.level, Level::WARN);
+    assert_eq!(refused.field("levels"), Some("16"), "{refused:?}");
+    assert_eq!(
+        refused.field("instead"),
+        Some("answered with an error"),
+        "{refused:?}"
+    );
+    // What it asked for on being told so is dropped, and that is said too.
+    let dropped = all(|said| said.has("addon", id) && said.has("instead", "dropped"));
+    assert_eq!(dropped.len(), 1, "{dropped:?}");
+    server.shutdown().await;
+}
+
 common::on_both_runtimes!(
     an_adapter_starting_and_stopping_is_said_with_its_agent_and_the_reason,
     a_log_that_cannot_be_written_is_an_error_once_and_said_when_it_works_again,
     a_session_made_and_deleted_is_said_and_no_event_holds_what_a_message_says,
+    what_an_addon_asked_for_too_deep_is_said_with_what_became_of_it,
 );

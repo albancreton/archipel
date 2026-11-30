@@ -129,6 +129,13 @@ pub(crate) enum Event {
         agent: String,
         id: u64,
     },
+    /// Something an addon asked for that was put off, to be carried out now. See
+    /// [`Daemon::too_deep`].
+    Deferred {
+        addon: usize,
+        agent: String,
+        effect: addon::Effect,
+    },
     Shutdown,
 }
 
@@ -292,6 +299,11 @@ impl Daemon {
                 Event::Timer { addon, agent, id } => {
                     self.hook(addon, &agent, false, |addon, cx, _| addon.timer(cx, id));
                 }
+                Event::Deferred {
+                    addon,
+                    agent,
+                    effect,
+                } => self.effect(addon, &agent, effect),
                 Event::FromClient { client, message } => self.client_message(client, message),
                 Event::ClientClosed { client } => self.drop_client(client),
                 Event::FromAgent {

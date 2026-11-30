@@ -89,9 +89,12 @@
 //!
 //! What an addon asks for through [`Cx`] happens when its hook returns, before the message
 //! it was looking at moves on. Carrying it out can run other hooks, which may ask for more.
-//! That may nest 16 levels deep; what is asked for beyond that is dropped, and the daemon
-//! says so on its error output. It keeps addons that answer each other without end from
-//! taking the daemon down, and nothing else comes near it.
+//! That may nest 16 levels deep; what is asked for beyond that is not carried out there, and
+//! the daemon says so on its error output. It keeps addons that answer each other without
+//! end from taking the daemon down, and nothing else comes near it. An addon is not left
+//! waiting for what it asked for there: a request is answered in [`Addon::reply`] with an
+//! error, ending a hold is put off until the message at hand is done with, a timer is set,
+//! and the rest is dropped.
 //!
 //! See `docs/design/addons.md`.
 
