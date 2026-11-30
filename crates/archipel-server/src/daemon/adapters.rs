@@ -486,6 +486,7 @@ impl Daemon {
                         subscribers: BTreeSet::from([client]),
                         pending: IndexMap::new(),
                         unstored: false,
+                        lost: None,
                     },
                 );
                 tracing::info!(
@@ -541,6 +542,7 @@ impl Daemon {
                         subscribers: BTreeSet::from([client]),
                         pending: IndexMap::new(),
                         unstored: false,
+                        lost: None,
                     },
                 );
                 tracing::info!(session = %session_id, agent = %agent_id, "a session was created");
@@ -549,54 +551,7 @@ impl Daemon {
                 self.log_setup(&session_id, &response["result"]);
                 self.early_updates(agent_id, &session_id);
             }
-            Call::Resume { root } => {
-                let Some(session) = self.sessions.get_mut(&root) else {
-                    return;
-                };
-                session.resuming = false;
-                let adopting = std::mem::take(&mut session.adopting);
-                let queued = std::mem::take(&mut session.queued);
-                if let Some(result) = response.get("result") {
-                    session.live = true;
-                    tracing::info!(
-                        session = %root,
-                        agent = %agent_id,
-                        loaded = adopting,
-                        "a session is live at its agent"
-                    );
-                    // The history is all there: the log can be taken for the session. If
-                    // that cannot be written down, the next daemon loads it once more.
-                    if adopting && let Err(error) = self.store.set_mark(&root, Mark::Loading, false)
-                    {
-                        tracing::error!(
-                            session = %root,
-                            error = %error,
-                            "a loaded session stays marked as being loaded, so the next daemon loads it again"
-                        );
-                    }
-                    self.log_setup(&root, result);
-                    self.announce(&root);
-                    for (client, message) in queued {
-                        self.handle(client, message);
-                    }
-                } else {
-                    tracing::warn!(
-                        session = %root,
-                        agent = %agent_id,
-                        code = response.pointer("/error/code").and_then(serde_json::Value::as_i64),
-                        "a session could not be resumed at its agent"
-                    );
-                    if adopting {
-                        // Nothing usable was loaded: do not keep a half-empty log.
-                        self.load_failed(&root);
-                    }
-                    for (client, message) in queued {
-                        if let Some(id) = message.get("id") {
-                            self.send(client, wire::relay(id, response));
-                        }
-                    }
-                }
-            }
+            Call::Resume { root } => self.resumed(agent_id, &root, response),
             Call::Delete {
                 client,
                 id,
@@ -640,6 +595,90 @@ impl Daemon {
                     addon.reply(cx, id, &outcome);
                 });
             }
+        }
+    }
+
+    /// An adapter answered the daemon's `session/resume`: the session is live there, or
+    /// could not be resumed. For a session whose history was asked for with it, this is
+    /// where the load ends, one way or the other.
+    fn resumed(&mut self, agent_id: &str, root: &str, response: &Value) {
+        let Some(session) = self.sessions.get_mut(root) else {
+            return;
+        };
+        session.resuming = false;
+        let adopting = session.adopting;
+        let Some(result) = response.get("result") else {
+            session.adopting = false;
+            let queued = std::mem::take(&mut session.queued);
+            tracing::warn!(
+                session = %root,
+                agent = %agent_id,
+                code = response.pointer("/error/code").and_then(serde_json::Value::as_i64),
+                "a session could not be resumed at its agent"
+            );
+            if adopting {
+                // Nothing usable was loaded: do not keep a half-empty log.
+                self.load_failed(root);
+            }
+            for (client, message) in queued {
+                if let Some(id) = message.get("id") {
+                    self.send(client, wire::relay(id, response));
+                }
+            }
+            return;
+        };
+        if adopting {
+            // The setup values are the last of what is loaded. That the adapter is done says
+            // nothing of the store: every write since the load began has to have worked
+            // before the log is taken for the session.
+            self.log_setup(root, result);
+            let Some(session) = self.sessions.get_mut(root) else {
+                return;
+            };
+            session.adopting = false;
+            if let Some(error) = session.lost.take() {
+                let queued = std::mem::take(&mut session.queued);
+                tracing::error!(
+                    session = %root,
+                    agent = %agent_id,
+                    error = %error,
+                    "a session's history was loaded from its harness but not all of it could be stored; what was stored is dropped, and the session is loaded again when it is next opened"
+                );
+                self.load_failed(root);
+                for (client, message) in queued {
+                    if let Some(id) = message.get("id") {
+                        self.refuse_unstored(client, id, &error);
+                    }
+                }
+                return;
+            }
+            // The history is all there: the log can be taken for the session. If that
+            // cannot be written down, the next daemon loads it once more.
+            if let Err(error) = self.store.set_mark(root, Mark::Loading, false) {
+                tracing::error!(
+                    session = %root,
+                    error = %error,
+                    "a loaded session stays marked as being loaded, so the next daemon loads it again"
+                );
+            }
+        }
+        let Some(session) = self.sessions.get_mut(root) else {
+            return;
+        };
+        session.live = true;
+        let queued = std::mem::take(&mut session.queued);
+        tracing::info!(
+            session = %root,
+            agent = %agent_id,
+            loaded = adopting,
+            "a session is live at its agent"
+        );
+        if !adopting {
+            self.log_setup(root, result);
+        }
+        self.announce(root);
+        for (client, message) in queued {
+            self.handle(client, message);
         }
     }
 

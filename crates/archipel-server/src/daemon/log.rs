@@ -11,7 +11,7 @@ use archipel_addon_api as addon;
 use archipel_core::{
     log::{LogEntry, Record},
     state::SessionState,
-    store::{Mark, Store, SummaryChange},
+    store::{Mark, StoreError, SummaryChange},
 };
 use archipel_schema::ext;
 use indexmap::IndexMap;
@@ -61,28 +61,26 @@ impl Daemon {
     /// the harness.
     ///
     /// None of this stops the daemon from starting. What cannot be done is said, and is done
-    /// when the session is next opened or deleted.
+    /// when the session is next opened or deleted. Until then a half-loaded session whose
+    /// copy is still there is not served ([`Daemon::set_aside`]).
     pub(super) fn close_interrupted(&mut self) {
-        let marked = |store: &dyn Store, mark: Mark| {
-            store.marked(mark).unwrap_or_else(|error| {
-                tracing::error!(
-                    mark = mark.name(),
-                    error = %error,
-                    "which sessions are marked could not be read at start"
-                );
-                Vec::new()
-            })
-        };
-        for session in marked(self.store.as_ref(), Mark::Loading) {
-            if let Err(error) = self.forget(&session, addon::Removal::Forgotten) {
-                tracing::error!(
-                    session = %session,
-                    error = %error,
-                    "a session the last daemon had half loaded could not be removed"
-                );
-            }
+        if let Err(error) = self.drop_half_loaded() {
+            tracing::error!(
+                mark = Mark::Loading.name(),
+                error = %error,
+                "which sessions the last daemon left half loaded could not be read at start; until it can, no session is read from the log"
+            );
+            self.marks_unread = true;
         }
-        for session in marked(self.store.as_ref(), Mark::Deleted) {
+        let deleted = self.store.marked(Mark::Deleted).unwrap_or_else(|error| {
+            tracing::error!(
+                mark = Mark::Deleted.name(),
+                error = %error,
+                "which sessions are marked could not be read at start"
+            );
+            Vec::new()
+        });
+        for session in deleted {
             if let Err(error) = self.forget(&session, addon::Removal::Deleted) {
                 tracing::error!(
                     session = %session,
@@ -91,6 +89,11 @@ impl Daemon {
                 );
                 self.undeleted.insert(session);
             }
+        }
+        if self.marks_unread {
+            // Reading a session would be refused. Its turns stay listed as running until the
+            // marks can be read and the session is opened, which closes them.
+            return;
         }
         // One session whose record cannot be read makes the whole list unreadable. Its
         // turns then stay listed as running until the session is opened, which closes them.
@@ -108,6 +111,7 @@ impl Daemon {
             .into_iter()
             .filter(|record| record.state.as_deref().is_some_and(|state| state != "idle"))
             .map(|record| record.session_id)
+            .filter(|session| !self.aside.contains(session))
             .collect();
         for session in unfinished {
             if let Err(error) = self.load(&session) {
@@ -147,6 +151,32 @@ impl Daemon {
         change
     }
 
+    /// Drops the sessions that a daemon which stopped had half loaded from their harness. One
+    /// whose copy cannot be removed is set aside, so that the part is not taken for the
+    /// whole.
+    ///
+    /// # Errors
+    /// When the store cannot say which sessions those are. None was dropped then.
+    pub(super) fn drop_half_loaded(&mut self) -> Result<(), StoreError> {
+        let marked = self.store.marked(Mark::Loading)?;
+        self.marks_unread = false;
+        for session in marked {
+            // One in memory is being loaded by this daemon, or was and is still marked.
+            if self.sessions.contains_key(&session) || self.aside.contains(&session) {
+                continue;
+            }
+            if let Err(error) = self.forget(&session, addon::Removal::Forgotten) {
+                tracing::error!(
+                    session = %session,
+                    error = %error,
+                    "a session the last daemon had half loaded could not be removed; it is not served until it can be"
+                );
+                self.set_aside(&session);
+            }
+        }
+        Ok(())
+    }
+
     /// Numbers a record, stores it, and sends it to every attached app. What the record
     /// changes in the session's title or turn state is stored in the same step, so the log
     /// and the session list never disagree, whenever the daemon stops.
@@ -179,6 +209,14 @@ impl Daemon {
                         error = %error,
                         "an event of a session was dropped: its log cannot be written, so what the session says now is not kept"
                     );
+                }
+                // A history that is being loaded has a hole from here on, whatever is stored
+                // after it. Whoever ends the load finds this.
+                if let Some(session) = self.sessions.get_mut(root)
+                    && session.adopting
+                    && session.lost.is_none()
+                {
+                    session.lost = Some(error.clone());
                 }
                 // There is no request to refuse here, so the attached apps are told, once.
                 if let Some(session) = self.sessions.get_mut(root)

@@ -105,8 +105,19 @@ impl Daemon {
         if request.limit == Some(0) {
             return self.refuse(client, id, wire::INVALID_PARAMS, "limit must be 1 or more");
         }
+        // A session the last daemon left half loaded is not listed as the daemon's. Which
+        // those are has to be known first.
+        if self.marks_unread
+            && let Err(error) = self.drop_half_loaded()
+        {
+            return self.refuse_unstored(client, id, &error);
+        }
         let records = match self.store.sessions() {
-            Ok(records) => records,
+            Ok(mut records) => {
+                // The copy of one that was set aside is not a session of the log.
+                records.retain(|record| !self.aside.contains(&record.session_id));
+                records
+            }
             Err(error) => {
                 return self.refuse_unstored(client, id, &error);
             }

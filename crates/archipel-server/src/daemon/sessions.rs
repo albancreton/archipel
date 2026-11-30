@@ -8,11 +8,13 @@
 use super::{
     Daemon,
     adapters::{Call, Ready},
+    catalogue::HarnessSession,
     now,
     pipeline::Ask,
     text,
 };
 use crate::wire;
+use archipel_addon_api as addon;
 use archipel_core::{
     log::{LogEntry, Record},
     store::{Mark, SessionRecord, StoreError},
@@ -41,6 +43,9 @@ pub(super) struct Session {
     pub(super) pending: IndexMap<String, Pending>,
     /// The last write to the session's log failed, and the attached apps have been told.
     pub(super) unstored: bool,
+    /// The first write to the session's log that failed while its history was being loaded.
+    /// A write that works afterwards does not undo it: the history has a hole.
+    pub(super) lost: Option<StoreError>,
 }
 
 pub(super) struct Pending {
@@ -54,12 +59,23 @@ impl Daemon {
     /// Finds the root session of `session_id`, reading it from the store if it is not in
     /// memory. `None` when there is no such session.
     ///
+    /// A session that was set aside ([`Daemon::set_aside`]) is not read: removing its copy
+    /// is tried again, and when that works it is the harness's, to be loaded afresh.
+    ///
     /// # Errors
     /// When the store cannot be read. A session whose log cannot be read is not loaded: its
-    /// open requests and its subagents would be missed.
+    /// open requests and its subagents would be missed. Nor is any session while the store
+    /// cannot say which ones are half loaded, or one whose partial copy cannot be removed.
     pub(super) fn load(&mut self, session_id: &str) -> Result<Option<String>, StoreError> {
         if let Some(root) = self.roots.get(session_id) {
             return Ok(Some(root.clone()));
+        }
+        if self.marks_unread {
+            self.drop_half_loaded()?;
+        }
+        if self.aside.contains(session_id) {
+            self.reclaim(session_id)?;
+            return Ok(None);
         }
         let Some(record) = self.store.session(session_id)? else {
             return Ok(None);
@@ -95,6 +111,7 @@ impl Daemon {
                 subscribers: BTreeSet::new(),
                 pending: IndexMap::new(),
                 unstored: false,
+                lost: None,
             },
         );
         tracing::debug!(
@@ -188,6 +205,7 @@ impl Daemon {
                         subscribers: BTreeSet::new(),
                         pending: IndexMap::new(),
                         unstored: false,
+                        lost: None,
                     },
                 );
                 tracing::info!(
@@ -202,6 +220,27 @@ impl Daemon {
             }
         }
         None
+    }
+
+    /// Removes the copy of a session that was set aside, which could not be removed before.
+    /// The session is then its harness's, as it was before the daemon began to load it.
+    ///
+    /// # Errors
+    /// When the copy still cannot be removed, or cannot be read.
+    fn reclaim(&mut self, session_id: &str) -> Result<(), StoreError> {
+        let stored = self.store.session(session_id)?;
+        self.forget(session_id, addon::Removal::Forgotten)?;
+        if let Some(record) = stored {
+            // What its harness listed since is newer than what the copy said.
+            self.harness
+                .entry(session_id.to_owned())
+                .or_insert(HarnessSession {
+                    agent: record.agent_id,
+                    cwd: record.cwd,
+                    title: record.title,
+                });
+        }
+        Ok(())
     }
 
     /// Stores a session whose history is about to be loaded from its harness. It is marked
