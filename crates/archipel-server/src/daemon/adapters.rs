@@ -250,10 +250,14 @@ impl Daemon {
             let _ = events.send(closed).await;
         });
         // An adapter that starts and then says nothing would keep everything that needs it
-        // waiting. It gets this long to answer `initialize`.
+        // waiting. It gets this long to answer `initialize`. A daemon that has ended is not
+        // waited for: the limit can be long, and this would keep its channel until then.
         let (events, name, limit) = (self.events.clone(), agent_id.to_owned(), self.start_timeout);
         tokio::spawn(async move {
-            tokio::time::sleep(limit).await;
+            tokio::select! {
+                () = tokio::time::sleep(limit) => {}
+                () = events.closed() => return,
+            }
             let overdue = Event::StartOverdue {
                 agent: name,
                 generation,
@@ -884,6 +888,13 @@ impl Daemon {
             .get(agent_id)
             .and_then(|agent| agent.running.as_ref())
             .is_some_and(|adapter| adapter.tx.try_send(message).is_ok())
+    }
+
+    /// Takes a place in an adapter's queue for a message to come, which is then sure to be
+    /// taken. `None` when the queue is full or the adapter is gone.
+    pub(super) fn room(&self, agent_id: &str) -> Option<mpsc::OwnedPermit<Value>> {
+        let adapter = self.agents.get(agent_id)?.running.as_ref()?;
+        adapter.tx.clone().try_reserve_owned().ok()
     }
 
     /// Gives up on an adapter that does not take what it is sent, as [`Daemon::dispatch`]

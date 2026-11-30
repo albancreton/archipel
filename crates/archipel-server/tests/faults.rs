@@ -9,12 +9,15 @@ use archipel_core::{
     store::{MemoryStore, SessionRecord, Store, StoreError},
 };
 use archipel_schema::ext;
-use archipel_server::Server;
+use archipel_server::{
+    Addon, Server,
+    addon::{AgentRequest, Cx, Info, Kind, Verdict},
+};
 use archipel_transport::Link;
 use common::{agent, answer, ask, gone, next, response, started, update, within};
 use serde_json::{Value, json};
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use tokio::sync::mpsc;
@@ -347,10 +350,13 @@ async fn an_app_that_stops_reading_is_disconnected_and_catches_up_when_it_return
     server.shutdown().await;
 }
 
-/// A store that fails every write while `broken` is set.
+/// A store that fails every write while `broken` is set, and the write of an answer to a
+/// request while `deaf` is. What it holds can be given to a second daemon, as a file would be.
+#[derive(Clone, Default)]
 struct Unreliable {
-    inner: MemoryStore,
+    inner: Arc<Mutex<MemoryStore>>,
     broken: Arc<AtomicBool>,
+    deaf: Arc<AtomicBool>,
 }
 
 impl Unreliable {
@@ -360,22 +366,26 @@ impl Unreliable {
         }
         Ok(())
     }
+
+    fn inner(&self) -> std::sync::MutexGuard<'_, MemoryStore> {
+        self.inner.lock().unwrap()
+    }
 }
 
 impl Store for Unreliable {
     fn put_session(&mut self, record: &SessionRecord) -> Result<(), StoreError> {
         self.check()?;
-        self.inner.put_session(record)
+        self.inner().put_session(record)
     }
     fn sessions(&self) -> Result<Vec<SessionRecord>, StoreError> {
-        self.inner.sessions()
+        self.inner().sessions()
     }
     fn session(&self, session_id: &str) -> Result<Option<SessionRecord>, StoreError> {
-        self.inner.session(session_id)
+        self.inner().session(session_id)
     }
     fn delete_session(&mut self, session_id: &str) -> Result<(), StoreError> {
         self.check()?;
-        self.inner.delete_session(session_id)
+        self.inner().delete_session(session_id)
     }
     fn append(
         &mut self,
@@ -385,20 +395,20 @@ impl Store for Unreliable {
         at: u64,
     ) -> Result<u64, StoreError> {
         self.check()?;
-        self.inner.append(root, session_id, record, at)
+        if self.deaf.load(Ordering::SeqCst) && matches!(record, Record::Resolved { .. }) {
+            return Err(StoreError("the disk is full".into()));
+        }
+        self.inner().append(root, session_id, record, at)
     }
     fn after(&self, root: &str, seq: u64) -> Result<Vec<LogEntry>, StoreError> {
-        self.inner.after(root, seq)
+        self.inner().after(root, seq)
     }
 }
 
 async fn a_store_that_fails_is_reported_to_the_apps_and_the_daemon_carries_on() {
     let (launched, mut adapters) = mpsc::unbounded_channel();
-    let broken = Arc::new(AtomicBool::new(false));
-    let store = Unreliable {
-        inner: MemoryStore::default(),
-        broken: broken.clone(),
-    };
+    let store = Unreliable::default();
+    let broken = store.broken.clone();
     let server = Server::builder()
         .agent(agent("claude", None, launched))
         .store(store)
@@ -623,11 +633,8 @@ async fn a_cancel_the_adapter_cannot_take_ends_the_turn_instead_of_being_lost() 
 
 async fn a_session_whose_copy_cannot_be_removed_is_not_reported_as_deleted() {
     let (launched, mut adapters) = mpsc::unbounded_channel();
-    let broken = Arc::new(AtomicBool::new(false));
-    let store = Unreliable {
-        inner: MemoryStore::default(),
-        broken: broken.clone(),
-    };
+    let store = Unreliable::default();
+    let broken = store.broken.clone();
     let server = Server::builder()
         .agent(agent("claude", None, launched))
         .store(store)
@@ -674,6 +681,248 @@ async fn a_session_whose_copy_cannot_be_removed_is_not_reported_as_deleted() {
     server.shutdown().await;
 }
 
+const ALLOW: &str = "allow";
+
+fn allow() -> Value {
+    json!({"outcome": {"outcome": "selected", "optionId": ALLOW}})
+}
+
+/// The adapter asks to run a command in `s1`, as its request 7. Returns the id the app
+/// answers it by.
+async fn asked_to_allow(app: &mut Link, adapter: &Link) -> Value {
+    let approval = json!({"jsonrpc": "2.0", "id": 7, "method": "session/request_permission",
+        "params": {"sessionId": "s1",
+            "subject": {"type": "tool_call", "toolCall": {"toolCallId": "t1", "title": "rm -rf build"}},
+            "options": [{"optionId": ALLOW, "name": "Allow", "kind": "allow_once"}]}});
+    adapter.tx.send(approval).await.unwrap();
+    loop {
+        let message = next(app).await;
+        if message["method"] == "session/request_permission" {
+            return message["id"].clone();
+        }
+    }
+}
+
+/// What the adapter is sent next must be the app's next request: it was sent nothing before.
+async fn nothing_more_for_the_adapter(app: &mut Link, adapter: &mut Link, id: u64) {
+    let title = json!({"sessionId": "s1", "title": "t"});
+    ask(app, id, "session/set_title", title).await;
+    let asked = next(adapter).await;
+    assert_eq!(asked["method"], "session/set_title", "{asked}");
+    answer(adapter, &asked, json!({})).await;
+    response(app, id).await;
+}
+
+/// Opens `s1` on a new connection. Returns that connection and what it was replayed that is
+/// about the request `asked`.
+async fn replayed(server: &archipel_server::Handle, asked: &Value) -> (Link, Vec<Value>) {
+    let (mut other, theirs) = Link::pair();
+    server.connect(theirs);
+    let attach = json!({"sessionId": "s1"});
+    ask(&other, 1, ext::METHOD_SESSION_ATTACH, attach).await;
+    let mut about = Vec::new();
+    loop {
+        let message = next(&mut other).await;
+        if message["params"]["update"]["sessionUpdate"] == "replay_complete" {
+            return (other, about);
+        }
+        if message["id"] == *asked || message["params"]["requestId"] == *asked {
+            about.push(message);
+        }
+    }
+}
+
+async fn an_answer_the_log_cannot_take_is_not_handed_over_and_the_request_stays_open() {
+    let (launched, mut adapters) = mpsc::unbounded_channel();
+    let store = Unreliable::default();
+    let broken = store.broken.clone();
+    let server = Server::builder()
+        .agent(agent("claude", None, launched))
+        .store(store)
+        .start();
+    let (mut app, theirs) = Link::pair();
+    server.connect(theirs);
+    ask(&app, 0, "initialize", json!({"info": {"name": "phone"}})).await;
+    let mut adapter = session(&mut app, &mut adapters).await;
+    let asked = asked_to_allow(&mut app, &adapter).await;
+
+    // The log stops taking writes, and the user allows the command. What the adapter is
+    // told and what the log says must not differ, so the adapter is told nothing, and the
+    // app is told that its answer was not taken.
+    broken.store(true, Ordering::SeqCst);
+    answer(&app, &json!({"id": asked}), allow()).await;
+    let told = loop {
+        let message = next(&mut app).await;
+        assert_ne!(message["method"], ext::NOTIFICATION_REQUEST_RESOLVED);
+        let about = message["params"]["message"].as_str().unwrap_or_default();
+        if message["method"] == ext::NOTIFICATION_SESSION_ERROR && about.contains("still open") {
+            break message;
+        }
+    };
+    assert_eq!(told["params"]["code"], ext::ERROR_STORAGE);
+    assert_eq!(told["params"]["sessionId"], "s1");
+    nothing_more_for_the_adapter(&mut app, &mut adapter, 2).await;
+
+    // An app that opens the session now is asked too. It is not told of a cancellation:
+    // nothing was cancelled.
+    let (mut other, about) = replayed(&server, &asked).await;
+    assert_eq!(about.len(), 1, "{about:?}");
+    assert_eq!(about[0]["method"], "session/request_permission");
+
+    // A second answer while the log still fails is refused the same way, and told again.
+    answer(&app, &json!({"id": asked}), allow()).await;
+    loop {
+        let message = next(&mut app).await;
+        assert_ne!(message["method"], ext::NOTIFICATION_REQUEST_RESOLVED);
+        if message["method"] == ext::NOTIFICATION_SESSION_ERROR {
+            break;
+        }
+    }
+    nothing_more_for_the_adapter(&mut app, &mut adapter, 3).await;
+
+    // The log works again and the user answers again. The adapter gets the answer, once,
+    // and every app is told who gave it.
+    broken.store(false, Ordering::SeqCst);
+    answer(&app, &json!({"id": asked}), allow()).await;
+    let handed = next(&mut adapter).await;
+    assert_eq!(handed["id"], 7, "{handed}");
+    assert_eq!(handed["result"], allow());
+    for link in [&mut app, &mut other] {
+        let resolved = loop {
+            let message = next(link).await;
+            if message["method"] == ext::NOTIFICATION_REQUEST_RESOLVED {
+                break message;
+            }
+        };
+        assert_eq!(resolved["params"]["requestId"], asked);
+        assert_eq!(resolved["params"]["outcome"], allow());
+        assert_eq!(resolved["params"]["resolvedBy"], "phone");
+    }
+    nothing_more_for_the_adapter(&mut app, &mut adapter, 4).await;
+
+    // A replay says what the adapter was told.
+    let (_, about) = replayed(&server, &asked).await;
+    assert_eq!(about.len(), 1, "{about:?}");
+    assert_eq!(about[0]["method"], ext::NOTIFICATION_REQUEST_RESOLVED);
+    assert_eq!(about[0]["params"]["outcome"], allow());
+    server.shutdown().await;
+}
+
+/// Allows every command in the user's place.
+struct Allows;
+
+impl Addon for Allows {
+    fn info(&self) -> Info {
+        Info {
+            id: "test.allows",
+            kind: Kind::Feature,
+            summary: "",
+            because: "",
+            until: "",
+            scenario: None,
+        }
+    }
+
+    fn agent_request(&mut self, _cx: &mut Cx<'_>, _request: &mut AgentRequest<'_>) -> Verdict {
+        Verdict::Answer(allow())
+    }
+}
+
+async fn an_addons_answer_the_log_cannot_take_is_not_handed_over_either() {
+    let (launched, mut adapters) = mpsc::unbounded_channel();
+    let store = Unreliable::default();
+    // The request is logged, and the answer to it is not.
+    store.deaf.store(true, Ordering::SeqCst);
+    let server = Server::builder()
+        .agent(agent("claude", None, launched))
+        .store(store)
+        .addon(Allows)
+        .start();
+    let (mut app, theirs) = Link::pair();
+    server.connect(theirs);
+    let mut adapter = session(&mut app, &mut adapters).await;
+    let asked = asked_to_allow(&mut app, &adapter).await;
+
+    // There is nobody to ask again, so the adapter is told why it has no answer. It is not
+    // told that the command is allowed: a replay could not say so.
+    let refused = next(&mut adapter).await;
+    assert_eq!(refused["id"], 7, "{refused}");
+    assert_eq!(refused["error"]["code"], ext::ERROR_STORAGE, "{refused}");
+    nothing_more_for_the_adapter(&mut app, &mut adapter, 2).await;
+    let (_, about) = replayed(&server, &asked).await;
+    assert_eq!(about.len(), 1, "{about:?}");
+    assert_eq!(about[0]["method"], ext::NOTIFICATION_REQUEST_RESOLVED);
+    assert_eq!(
+        about[0]["params"]["outcome"],
+        json!({"outcome": {"outcome": "cancelled"}})
+    );
+    server.shutdown().await;
+}
+
+async fn an_answer_a_stopped_daemon_had_logged_is_replayed_with_the_turn_it_interrupted() {
+    let (launched, mut adapters) = mpsc::unbounded_channel();
+    let store = Unreliable::default();
+    let server = Server::builder()
+        .agent(agent("claude", None, launched))
+        .store(store.clone())
+        .start();
+    let (mut app, theirs) = Link::pair();
+    server.connect(theirs);
+    ask(&app, 0, "initialize", json!({"info": {"name": "phone"}})).await;
+    let adapter = session(&mut app, &mut adapters).await;
+    let running = json!({"sessionUpdate": "state_update", "state": "running"});
+    update(&adapter, "s1", running).await;
+    let call = json!({"sessionUpdate": "tool_call_update", "toolCallId": "t1", "title": "rm -rf build", "status": "pending"});
+    update(&adapter, "s1", call).await;
+    let asked = asked_to_allow(&mut app, &adapter).await;
+
+    // The user allows the command, and the daemon stops once the answer is in the log. The
+    // adapter here never reads it: whether a real one did is not known to anybody.
+    answer(&app, &json!({"id": asked}), allow()).await;
+    loop {
+        let message = next(&mut app).await;
+        if message["method"] == ext::NOTIFICATION_REQUEST_RESOLVED {
+            break;
+        }
+    }
+    server.shutdown().await;
+    drop(adapter);
+
+    // The next daemon says what was decided, and that the turn ended there: the command is
+    // shown as allowed and not finished, never as refused.
+    let (launched, _adapters) = mpsc::unbounded_channel();
+    let server = Server::builder()
+        .agent(agent("claude", None, launched))
+        .store(store)
+        .start();
+    let (mut other, theirs) = Link::pair();
+    server.connect(theirs);
+    let attach = json!({"sessionId": "s1"});
+    ask(&other, 1, ext::METHOD_SESSION_ATTACH, attach).await;
+    let mut replay = Vec::new();
+    loop {
+        let message = next(&mut other).await;
+        if message["params"]["update"]["sessionUpdate"] == "replay_complete" {
+            break;
+        }
+        replay.push(message);
+    }
+    let place = |wanted: &dyn Fn(&Value) -> bool| replay.iter().position(wanted);
+    let resolved = place(&|message| message["params"]["requestId"] == asked)
+        .unwrap_or_else(|| panic!("the answer is replayed: {replay:?}"));
+    assert_eq!(replay[resolved]["params"]["outcome"], allow());
+    assert_eq!(replay[resolved]["params"]["resolvedBy"], "phone");
+    let ended = place(&|message| message["params"]["update"]["stopReason"] == "cancelled")
+        .unwrap_or_else(|| panic!("the turn is closed: {replay:?}"));
+    assert!(resolved < ended, "{replay:?}");
+    let call = place(&|message| {
+        let update = &message["params"]["update"];
+        update["toolCallId"] == "t1" && update["status"] == "cancelled"
+    });
+    assert!(call.is_some(), "the command did not finish: {replay:?}");
+    server.shutdown().await;
+}
+
 common::on_both_runtimes!(
     an_adapter_that_dies_fails_what_waited_on_it_and_the_next_request_starts_another,
     an_adapter_that_cannot_be_started_is_reported_and_tried_again_on_the_next_request,
@@ -683,4 +932,7 @@ common::on_both_runtimes!(
     an_answer_the_adapter_cannot_take_is_not_recorded_as_given,
     a_cancel_the_adapter_cannot_take_ends_the_turn_instead_of_being_lost,
     a_session_whose_copy_cannot_be_removed_is_not_reported_as_deleted,
+    an_answer_the_log_cannot_take_is_not_handed_over_and_the_request_stays_open,
+    an_addons_answer_the_log_cannot_take_is_not_handed_over_either,
+    an_answer_a_stopped_daemon_had_logged_is_replayed_with_the_turn_it_interrupted,
 );

@@ -18,6 +18,7 @@ use archipel_schema::ext;
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use tokio::sync::mpsc;
 
 /// How deep what addons ask for may nest: an addon's hook asks for something, carrying that
 /// out runs a hook that asks for something, and so on. The addons the library ships stay
@@ -211,6 +212,22 @@ impl Daemon {
         check: bool,
         run: impl FnOnce(&mut dyn addon::Addon, &mut addon::Cx<'_>, addon::Agent<'_>) -> T,
     ) -> Option<T> {
+        let (out, effects) = self.run_hook(index, agent_id, check, run)?;
+        for effect in effects {
+            self.effect(index, agent_id, effect);
+        }
+        Some(out)
+    }
+
+    /// Runs one hook of one addon and returns what it asked for, which is the caller's to
+    /// carry out. See [`Daemon::hook`].
+    fn run_hook<T>(
+        &mut self,
+        index: usize,
+        agent_id: &str,
+        check: bool,
+        run: impl FnOnce(&mut dyn addon::Addon, &mut addon::Cx<'_>, addon::Agent<'_>) -> T,
+    ) -> Option<(T, Vec<addon::Effect>)> {
         let mut addon = self.addons.get_mut(index)?.take()?;
         let agent = Self::agent_view(&self.agents, agent_id);
         let ran = (!check || addon.applies(&agent)).then(|| {
@@ -226,10 +243,7 @@ impl Daemon {
         self.addons[index] = Some(addon);
         let (out, effects, last) = ran?;
         self.ids = last;
-        for effect in effects {
-            self.effect(index, agent_id, effect);
-        }
-        Some(out)
+        Some((out, effects))
     }
 
     /// Who a kept message is from, as an addon is told.
@@ -275,29 +289,82 @@ impl Daemon {
     /// This happens before the message the addon was looking at moves on, so it runs inside
     /// the hook's own call. What it sets off may run hooks that ask for more, and so on:
     /// addons that answer each other without end would overflow the stack and take the
-    /// daemon down. Past [`MAX_NESTED_EFFECTS`] levels an effect is dropped instead, and
-    /// the daemon says so.
-    fn effect(&mut self, index: usize, agent_id: &str, effect: addon::Effect) {
+    /// daemon down. Past [`MAX_NESTED_EFFECTS`] levels an effect is not carried out there
+    /// ([`Daemon::too_deep`]), and the daemon says so.
+    pub(super) fn effect(&mut self, index: usize, agent_id: &str, effect: addon::Effect) {
         if self.nesting >= MAX_NESTED_EFFECTS {
-            self.say_too_deep(index, &effect);
-            return;
+            return self.too_deep(index, agent_id, effect, false);
         }
         self.nesting += 1;
         self.carry_out(index, agent_id, effect);
         self.nesting -= 1;
     }
 
+    /// What becomes of something an addon asked for at [`MAX_NESTED_EFFECTS`] levels, where
+    /// it is not carried out. The addon must not be left waiting for it:
+    ///
+    /// - A request (`call`, `ask`, `app_call`) is answered in `reply` with an error. What
+    ///   the addon asks for from that `reply` is treated the same, except that a request is
+    ///   dropped: it has just been told why, and an answer to every answer would never end.
+    /// - Ending a hold or taking back a question is put off until the daemon is done with
+    ///   the message at hand, where it starts from the first level again. Dropped, the held
+    ///   message would stay held for good and whoever waits for it with it.
+    /// - A timer is set: that sets nothing off now.
+    /// - What nobody waits for (a notification, an update, a message to one app) is dropped.
+    fn too_deep(&mut self, index: usize, agent_id: &str, effect: addon::Effect, told: bool) {
+        use addon::Effect;
+        match effect {
+            Effect::Call { id, .. } | Effect::Ask { id, .. } | Effect::AppCall { id, .. }
+                if !told =>
+            {
+                self.say_too_deep(index, &effect, "answered with an error");
+                let refused = addon::Outcome::Error {
+                    code: wire::INTERNAL_ERROR,
+                    message: "addons set each other off too deep".to_owned(),
+                    data: Some(json!({"addon": self.addon_id(index)})),
+                };
+                let more = self.run_hook(index, agent_id, false, |addon, cx, _| {
+                    addon.reply(cx, id, &refused);
+                });
+                for effect in more.map(|((), more)| more).unwrap_or_default() {
+                    self.too_deep(index, agent_id, effect, true);
+                }
+            }
+            Effect::Release { .. }
+            | Effect::ReleaseWith { .. }
+            | Effect::Discard { .. }
+            | Effect::Withdraw { .. } => {
+                self.say_too_deep(index, &effect, "put off");
+                let later = Event::Deferred {
+                    addon: index,
+                    agent: agent_id.to_owned(),
+                    effect,
+                };
+                // The daemon reads this channel itself, so it cannot wait for room in it.
+                if let Err(mpsc::error::TrySendError::Full(later)) = self.events.try_send(later) {
+                    // cov: needs the daemon's own queue full while it handles a message.
+                    let events = self.events.clone();
+                    // cov: as above.
+                    tokio::spawn(async move { events.send(later).await });
+                }
+            }
+            Effect::Wake { .. } => self.carry_out(index, agent_id, effect),
+            _ => self.say_too_deep(index, &effect, "dropped"),
+        }
+    }
+
     // The addon system says what it does from functions of their own. What an event is made
     // of only runs when somebody listens, and `scripts/addon-coverage.sh` wants every line of
     // the functions it names run by a test.
 
-    /// Says that what an addon asked for was dropped at [`MAX_NESTED_EFFECTS`].
-    fn say_too_deep(&self, index: usize, effect: &addon::Effect) {
+    /// Says what became of something an addon asked for at [`MAX_NESTED_EFFECTS`].
+    fn say_too_deep(&self, index: usize, effect: &addon::Effect, instead: &str) {
         tracing::warn!(
             addon = %self.addon_id(index),
             effect = effect_name(effect),
             levels = MAX_NESTED_EFFECTS,
-            "what an addon asked for was dropped: addons set each other off too deep"
+            instead,
+            "what an addon asked for was not carried out when it asked: addons set each other off too deep"
         );
     }
 
@@ -397,7 +464,12 @@ impl Daemon {
             addon::Effect::Wake { id, after } => {
                 let (events, agent) = (self.events.clone(), agent_id.to_owned());
                 tokio::spawn(async move {
-                    tokio::time::sleep(after).await;
+                    // A daemon that has ended is not waited for: the time can be long, and
+                    // this would keep its channel until then.
+                    tokio::select! {
+                        () = tokio::time::sleep(after) => {}
+                        () = events.closed() => return,
+                    }
                     let woken = Event::Timer {
                         addon: index,
                         agent,

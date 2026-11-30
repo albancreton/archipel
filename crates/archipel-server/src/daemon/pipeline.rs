@@ -18,7 +18,7 @@ use crate::wire;
 use archipel_addon_api as addon;
 use archipel_core::log::{LogEntry, Record};
 use archipel_schema::ext;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// A message between an app and the daemon, on its way through the addons.
 pub(super) struct Edge {
@@ -689,7 +689,7 @@ impl Daemon {
     }
 
     /// A request made of the user has its answer. The layers from `from` on see it, up to
-    /// whoever asked; then it is handed over and logged.
+    /// whoever asked; then it is logged and handed over ([`Daemon::conclude`]).
     pub(super) fn answered(&mut self, agent_id: &str, from: usize, mut answered: Answered) {
         let end = match answered.ask.asker {
             Asker::Adapter(_) => self.addons.len(),
@@ -715,28 +715,110 @@ impl Daemon {
                 return self.hold(index, agent_id, id, HeldWhat::Answer(answered.into()));
             }
         }
-        let answer = answered.outcome.to_json();
-        let taken = match &answered.ask.asker {
-            Asker::Adapter(id) => self.offer(agent_id, wire::relay(id, &answer)),
-            Asker::Addon { .. } => true,
+        self.conclude(agent_id, answered);
+    }
+
+    /// A request made of the user has the answer every layer has seen. It is written to the
+    /// log, and only then handed to whoever asked: what the log says was answered is then
+    /// never less than what an adapter was told. An approval the adapter acted on while the
+    /// log knew nothing of it would be replayed as cancelled.
+    ///
+    /// An adapter's place in its queue is taken before the write, so that an answer the log
+    /// holds cannot fail to be handed over, and nothing is written for an answer that cannot
+    /// be. If the daemon stops between the two, the log holds the answer and, since the next
+    /// daemon closes the turn, that the turn was interrupted after it.
+    fn conclude(&mut self, agent_id: &str, answered: Answered) {
+        let room = match &answered.ask.asker {
+            Asker::Adapter(id) => match self.room(agent_id) {
+                Some(room) => Some((room, wire::relay(id, &answered.outcome.to_json()))),
+                None => return self.not_taken(agent_id, &answered),
+            },
+            Asker::Addon { .. } => None,
         };
+        let root = answered
+            .entry
+            .as_ref()
+            .and_then(|entry| self.roots.get(&entry.session_id).cloned());
+        if let (Some(entry), Some(root)) = (&answered.entry, root) {
+            let outcome = wire::as_logged(&answered.outcome);
+            if !self.resolve(&root, entry, outcome, answered.by.clone()) {
+                // The place in the adapter's queue is given back: it gets nothing.
+                drop(room);
+                return self.not_recorded(agent_id, &root, answered);
+            }
+        }
+        match room {
+            Some((room, message)) => drop(room.send(message)),
+            None => self.deliver(agent_id, &answered.ask.asker, &answered.outcome),
+        }
+    }
+
+    /// The adapter has no room for an answer, or is gone. The log does not say the answer
+    /// was given: the request ends as cancelled, and the daemon gives up on the adapter.
+    fn not_taken(&mut self, agent_id: &str, answered: &Answered) {
         if let Some(entry) = &answered.entry
             && let Some(root) = self.roots.get(&entry.session_id).cloned()
         {
-            if taken {
-                let outcome = wire::as_logged(&answered.outcome);
-                self.resolve(&root, entry, outcome, answered.by);
-            } else {
-                // The adapter did not get the answer, so the log does not say it was given.
-                let outcome = wire::cancelled_as_logged(&answered.ask.method);
-                self.resolve(&root, entry, outcome, Some("daemon".to_owned()));
-            }
+            let outcome = wire::cancelled_as_logged(&answered.ask.method);
+            self.resolve(&root, entry, outcome, Some("daemon".to_owned()));
         }
-        if !taken {
-            self.give_up(agent_id);
+        self.give_up(agent_id);
+    }
+
+    /// The log did not take an answer, so whoever asked was not given it.
+    ///
+    /// The user's answer is as if it had not been given: the request is open again, for any
+    /// attached app to answer, and the apps are told why. Whoever asked goes on waiting.
+    ///
+    /// An addon's answer in the user's place has nobody to give it again. Whoever asked is
+    /// told that the log cannot be written, as for a request that could not be logged at
+    /// all, and a replay shows the request as cancelled, which is then true.
+    fn not_recorded(&mut self, agent_id: &str, root: &str, answered: Answered) {
+        let Answered {
+            ask, source, entry, ..
+        } = answered;
+        let open_again = matches!(source, Source::App(_));
+        tracing::warn!(
+            session = %root,
+            agent = %agent_id,
+            method = %ask.method,
+            open_again,
+            "an answer to a request made of the user was not handed over: the session log cannot be written"
+        );
+        if !open_again {
+            let outcome = addon::Outcome::Error {
+                code: ext::ERROR_STORAGE,
+                message:
+                    "the session log cannot be written, so the answer to the request cannot be kept"
+                        .to_owned(),
+                data: None,
+            };
+            return self.deliver(agent_id, &ask.asker, &outcome);
         }
-        if let Asker::Addon { .. } = answered.ask.asker {
-            self.deliver(agent_id, &answered.ask.asker, &answered.outcome);
+        let (Some(entry), Some(session)) = (entry, self.sessions.get_mut(root)) else {
+            return;
+        };
+        let Record::Request { request_id, .. } = &entry.record else {
+            return;
+        };
+        let request_id = request_id.clone();
+        self.requests.insert(request_id.clone(), root.to_owned());
+        session.pending.insert(request_id, Pending { ask, entry });
+        // In the order they were asked, which is the order a replay sends them in.
+        session
+            .pending
+            .sort_by(|_, one, _, other| one.entry.seq.cmp(&other.entry.seq));
+        let subscribers: Vec<u64> = session.subscribers.iter().copied().collect();
+        let message = wire::notification(
+            ext::NOTIFICATION_SESSION_ERROR,
+            json!(ext::SessionErrorNotification {
+                session_id: root.to_owned(),
+                code: ext::ERROR_STORAGE,
+                message: "the session log cannot be written, so the answer to a request was not taken; the request is still open".to_owned(),
+            }),
+        );
+        for client in subscribers {
+            self.send(client, message.clone());
         }
     }
 

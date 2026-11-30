@@ -155,6 +155,13 @@ impl Daemon {
         for session in self.sessions.values_mut() {
             session.subscribers.remove(&client);
         }
+        // What it asked of an adapter that is still starting has nobody to answer to, and
+        // would keep others' requests out of a queue that is full.
+        for agent in self.agents.values_mut() {
+            if let Some(adapter) = &mut agent.running {
+                adapter.waiting.retain(|(asker, _)| *asker != client);
+            }
+        }
         self.asked.retain(|(asker, _), _| *asker != client);
         self.held
             .retain(|_, held| !matches!(&held.what, HeldWhat::Edge(edge) if edge.client == client));

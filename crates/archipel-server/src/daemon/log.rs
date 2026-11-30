@@ -27,25 +27,29 @@ fn kind_of(record: &Record) -> &str {
 }
 
 impl Daemon {
+    /// Writes how a request made of the user ended into the log, which tells the attached
+    /// apps. Says whether the log took it: an answer it did not take must not be handed to
+    /// whoever asked (`conclude` in `pipeline`).
     pub(super) fn resolve(
         &mut self,
         root: &str,
         request: &LogEntry,
         outcome: Value,
         by: Option<String>,
-    ) {
-        if let Record::Request {
+    ) -> bool {
+        let Record::Request {
             request_id, method, ..
         } = &request.record
-        {
-            let record = Record::Resolved {
-                request_id: request_id.clone(),
-                method: method.clone(),
-                outcome,
-                resolved_by: by,
-            };
-            self.log(root, &request.session_id, record);
-        }
+        else {
+            return false;
+        };
+        let record = Record::Resolved {
+            request_id: request_id.clone(),
+            method: method.clone(),
+            outcome,
+            resolved_by: by,
+        };
+        self.log(root, &request.session_id, record).is_some()
     }
 
     /// Closes the turns that were under way when the last daemon stopped, at start rather
