@@ -1,5 +1,6 @@
 import ArchipelClient
 import ArchipelMinitel
+import ArchipelChatExample
 import ArchipelUI
 import SwiftUI
 import XCTest

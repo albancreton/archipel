@@ -19,13 +19,20 @@ public func contentText(_ content: JSON?) -> String {
     }
 }
 
-struct Badge: View {
+/// A status in a pill: `idle`, `running`, `needs you`, `exit 1`… Its colour follows the word
+/// (`Tone(status:)`), or `tone` when given.
+public struct Badge: View {
     let text: String
     /// Set to choose the colour; otherwise it follows the text.
     var tone: Tone?
+
+    public init(text: String, tone: Tone? = nil) {
+        self.text = text
+        self.tone = tone
+    }
     @Environment(\.archipelTheme) private var theme
     @Environment(\.self) private var environment
-    var body: some View {
+    public var body: some View {
         let color = theme.color(tone ?? Tone(status: text))
         let words = Text(text.replacingOccurrences(of: "_", with: " ")).font(theme.fonts.meta).lineLimit(1)
         switch theme.badge {

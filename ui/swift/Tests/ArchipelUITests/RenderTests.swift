@@ -1,6 +1,7 @@
 import ArchipelClient
 import SwiftUI
 import XCTest
+import ArchipelChatExample
 @testable import ArchipelUI
 
 /// Draws recorded sessions with the SwiftUI views, off screen, and keeps the pictures.

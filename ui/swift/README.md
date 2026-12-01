@@ -1,14 +1,22 @@
 # SwiftUI component kit
 
-`ArchipelUI`: one view per kind of item, and a chat view assembled from them. Optional.
+`ArchipelUI`: parts to build a session's view from, one view per kind of item and the controls around them. Optional. The kit draws no layout of its own: an app arranges the parts as it likes, and rewrites the ones it wants different.
 
 ```swift
-LiveChatView(session: session)                       // a ArchipelSession; draws and acts on it
-LiveChatView(session: session) { self.session = $0 } // also offers the fork, and hands you the copy
-ChatView(conversation: conversation, actions: actions) // from plain state, with your own closures
+let actions = ChatActions(session: session)          // every action, on a ArchipelSession
+SessionTimeline(conversation: session.conversation, state: state, actions: actions)
+ActivityView(state: state)
+SettingControl(setting: model, change: actions.setOption)   // one setting, where the app wants it
+ComposerField(model: composer)                       // with SuggestionMenu, AttachmentChips, .composerDrops
 ```
 
-`SettingsBar(settings: Setting.all(from: state.values["configOptions"]), change: …)` draws the agent's settings (model, effort, permission mode, switches) from what the agent reports; `LiveChatView` shows it above the composer. A change the agent refuses is shown under the bar. Before a session exists, read them with `client.sessionOptions` and pass the choices to `client.newSession(cwd:agentId:configOptions:)`; this needs an agent with `session.options` (Claude has it, Pi does not).
+A whole chat assembled from them, `ChatView` / `LiveChatView` (title bar, timeline, activity, settings bar, composer), is an example in `ui/swift/Example` (target `ArchipelChatExample`): copy it as a start. The catalogue, the demo and the tests use it.
+
+**Composer parts.** `ComposerModel` holds the draft, the attachments and mentions, the `/` and `@` suggestions, and sends (`submit()`; a refused message goes back into it). `ComposerField` is its text field (Return sends or takes a suggestion; arrows, Tab and Escape work the menu), `SuggestionMenu` and `AttachmentChips` draw the rest, `.composerDrops(model)` adds the file dialog (`model.picking`) and drops. `Composer` is the kit's own arrangement of them, with Attach, Send and Stop buttons.
+
+**Small parts** for views of your own: `Badge(text:tone:)`, `.archipelButton(primary:)`, `.archipelField()`, `describe(error)`.
+
+`SettingsBar(settings: Setting.all(from: state.values["configOptions"]), change: …)` draws the agent's settings (model, effort, permission mode, switches) from what the agent reports, a `SettingControl` each; a change the agent refuses is shown under the bar. `Setting.category` (`model`, `thought_level`, `mode`, or the agent's own) tells an app which is which, to place one apart. Before a session exists, read them with `client.sessionOptions` and pass the choices to `client.newSession(cwd:agentId:configOptions:)`; this needs an agent with `session.options` (Claude has it, Pi does not).
 
 ```swift
 SessionList(

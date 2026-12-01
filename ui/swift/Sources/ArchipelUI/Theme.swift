@@ -190,12 +190,12 @@ extension View {
     }
 
     /// A button in the theme: the primary one of its group, or another.
-    func archipelButton(primary: Bool = false) -> some View {
+    public func archipelButton(primary: Bool = false) -> some View {
         modifier(ThemedButton(primary: primary))
     }
 
     /// A text field in the theme.
-    func archipelField() -> some View {
+    public func archipelField() -> some View {
         modifier(ThemedField())
     }
 }

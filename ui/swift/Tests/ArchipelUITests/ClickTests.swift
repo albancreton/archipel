@@ -1,6 +1,7 @@
 import ArchipelClient
 import SwiftUI
 import XCTest
+import ArchipelChatExample
 @testable import ArchipelUI
 
 /// The SwiftUI views used as a person would: buttons pressed, text typed. See `Screen`.
