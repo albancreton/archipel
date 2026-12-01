@@ -191,6 +191,38 @@
         },
         "capabilities": {
           "description": "What the agent said it can do in its `initialize` answer, once it has been started.\n`session.title`, `session.delete` and `session.options` say whether a session can be\nrenamed, deleted, and its settings read before it exists. Absent until the agent has\nstarted: `_archipel/sessions/list` with its id starts it."
+        },
+        "source": {
+          "description": "Where the agent comes from: named in the daemon's config, or one of the harnesses\nthe daemon knows, offered because its config names no agents. Absent from a daemon\nolder than this field.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "program": {
+          "description": "The program the daemon starts for this agent, with its whole path, once found. Looked\nfor on the daemon's `PATH` and where npm and the harnesses' installers put programs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "install": {
+          "description": "How to install the harness, for a person to read: a command when there is one. Given\nfor a harness the daemon knows.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "login": {
+          "description": "How to sign in to the harness, for a person to read. Given for a harness the daemon\nknows.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -222,7 +254,7 @@
           "const": "needs_login"
         },
         {
-          "description": "Its program was not found when the daemon tried to start it. `detail` names it.",
+          "description": "Its program is not there: it was not found when the daemon looked, or when the daemon\ntried to start it. `detail` names it, and `install` says how to install it when the\ndaemon knows.",
           "type": "string",
           "const": "not_installed"
         },
@@ -230,6 +262,20 @@
           "description": "It could not be started, or stopped with an error. `detail` says why.",
           "type": "string",
           "const": "error"
+        }
+      ]
+    },
+    "AgentSource": {
+      "oneOf": [
+        {
+          "description": "Named in the daemon's config, or given by the program that hosts the daemon.",
+          "type": "string",
+          "const": "configured"
+        },
+        {
+          "description": "A harness the daemon knows, offered because its config names no agents (or asks for\nthem with `discover`). One that is `not_installed` is something the user may install,\nnot a fault.",
+          "type": "string",
+          "const": "discovered"
         }
       ]
     },

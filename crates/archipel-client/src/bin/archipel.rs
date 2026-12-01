@@ -15,8 +15,10 @@ archipel: talk to the archipel daemon
 
   archipel agents                          start every agent the daemon has and say whether each
                                          works: `ready`, `needs_login`, `not_installed`, or `error`
-                                         with the reason. Fails unless all are ready. Run this
-                                         first
+                                         with the reason, and how to install or sign in. A
+                                         harness the daemon found by itself (no `agents` in its
+                                         config) may be missing; every other agent must be
+                                         ready, and one at least. Run this first
   archipel sessions [--logged]             all sessions, newest first. `+` marks those only the
                                          harness knows; opening one loads its history.
                                          --logged leaves those out and starts no agent
@@ -177,21 +179,38 @@ async fn run(mut args: Vec<String>) -> Result<(), Failure> {
                 let _ = daemon.call(ext::METHOD_SESSIONS_LIST, only).await;
             }
             let listed = daemon.call(ext::METHOD_AGENTS_LIST, json!({})).await?;
-            let mut unusable = 0;
+            let (mut unusable, mut usable) = (0, 0);
             for agent in listed["agents"].as_array().into_iter().flatten() {
                 let readiness = text(agent, "readiness");
                 println!(
-                    "{:<10} {:<14} {:<11} {} {}",
+                    "{:<12} {:<14} {:<14} {} {}",
                     text(agent, "agentId"),
                     text(agent, "name"),
                     readiness,
                     text(agent, "version"),
                     text(agent, "detail"),
                 );
-                unusable += usize::from(readiness != "ready");
+                let hint = match readiness {
+                    "not_installed" => Some(("install", "install")),
+                    "needs_login" => Some(("sign in", "login")),
+                    _ => None,
+                };
+                if let Some((label, key)) = hint
+                    && let Some(how) = agent[key].as_str()
+                {
+                    println!("{:<12} {label}: {how}", "");
+                }
+                // A harness the daemon offered by itself may simply not be installed here.
+                let optional =
+                    readiness == "not_installed" && text(agent, "source") == "discovered";
+                usable += usize::from(readiness == "ready");
+                unusable += usize::from(readiness != "ready" && !optional);
             }
             if unusable > 0 {
                 return Err(format!("{unusable} agent(s) cannot be used as they are").into());
+            }
+            if usable == 0 {
+                return Err("no agent can be used: install one of those above".into());
             }
         }
         "sessions" => {

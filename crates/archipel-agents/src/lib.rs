@@ -9,6 +9,7 @@
 //! `pi-acp` process per session. What a harness says in a way of its own is not put right
 //! here but by addons (`crates/archipel-addons`).
 
+pub mod catalog;
 pub mod fake;
 pub mod pi;
 mod registry;
@@ -20,7 +21,9 @@ use serde_json::{Value, json};
 use std::{
     any::Any,
     collections::BTreeMap,
+    ffi::OsString,
     io,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{
         Arc, Mutex,
@@ -79,6 +82,26 @@ pub trait Launcher: Send + Sync {
     fn elsewhere(&self, _session_id: &str) -> Option<Elsewhere> {
         None
     }
+
+    /// The program the adapter runs, and whether it is there, found without starting
+    /// anything. `None` for an adapter that is not a program, or that cannot tell.
+    ///
+    /// The daemon asks when apps list the agents and before it starts one, so that a missing
+    /// program is reported as such without a failed start. An answer looks at the disk and
+    /// nothing else.
+    fn program(&self) -> Option<Program> {
+        None
+    }
+}
+
+/// Where an adapter's program is, as [`Launcher::program`] says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Program {
+    /// Found at this path.
+    Found(PathBuf),
+    /// Not found: neither on the `PATH` it would be started with, nor in the other places
+    /// it is looked for. Holds the command as it was given.
+    Missing(String),
 }
 
 /// A process outside the daemon that has a session open.
@@ -114,6 +137,12 @@ pub struct Process {
     /// Show everything the adapter prints on stderr. Without it only the last of it is
     /// shown, and only when the adapter stops by itself with a failure.
     pub show_stderr: bool,
+    /// Folders to look in for a bare command that is not on the `PATH`, such as
+    /// [`catalog::places`]. A daemon run as a service gets a short `PATH`, without the
+    /// folders where npm and the harnesses' installers put their programs. A program found
+    /// here is started with its folder first on its `PATH`, so that what it runs in turn
+    /// (`node`, the harness) is found next to it.
+    pub places: Vec<PathBuf>,
 }
 
 impl Launcher for Process {
@@ -121,6 +150,13 @@ impl Launcher for Process {
         self.start(Arc::new(|line| {
             tracing::warn!(reason = %line, "an adapter's program ended with a failure");
         }))
+    }
+
+    fn program(&self) -> Option<Program> {
+        Some(match self.locate() {
+            Some((found, _)) => Program::Found(found),
+            None => Program::Missing(self.command.clone()),
+        })
     }
 }
 
@@ -178,11 +214,47 @@ pub async fn processes_ended() {
 const LAST_WORDS: usize = 2048;
 
 impl Process {
+    /// The `PATH` the program is started with: the one given in `env`, or the daemon's.
+    fn path(&self) -> OsString {
+        self.env
+            .get("PATH")
+            .map(OsString::from)
+            .or_else(|| std::env::var_os("PATH"))
+            .unwrap_or_default()
+    }
+
+    /// Where the program is, and whether it was found in one of [`Process::places`] rather
+    /// than on the `PATH`. A command with a folder in it is only looked for there.
+    fn locate(&self) -> Option<(PathBuf, bool)> {
+        let command = Path::new(&self.command);
+        if command.components().count() > 1 {
+            return executable(command).then(|| (command.to_owned(), false));
+        }
+        let path = self.path();
+        let on_path = std::env::split_paths(&path).map(|dir| (dir, false));
+        let elsewhere = self.places.iter().map(|dir| (dir.clone(), true));
+        on_path
+            .chain(elsewhere)
+            .map(|(dir, placed)| (dir.join(command), placed))
+            .find(|(candidate, _)| executable(candidate))
+    }
+
     fn start(&self, report: Report) -> io::Result<Running> {
-        let mut command = tokio::process::Command::new(&self.command);
+        let placed = self.locate().filter(|(_, placed)| *placed);
+        let mut command = match &placed {
+            Some((found, _)) => tokio::process::Command::new(found),
+            None => tokio::process::Command::new(&self.command),
+        };
+        command.args(&self.args).envs(&self.env);
+        if let Some(dir) = placed.as_ref().and_then(|(found, _)| found.parent()) {
+            let rest = self.path();
+            let path = std::env::join_paths(
+                std::iter::once(dir.to_owned()).chain(std::env::split_paths(&rest)),
+            )
+            .map_err(io::Error::other)?;
+            command.env("PATH", path);
+        }
         command
-            .args(&self.args)
-            .envs(&self.env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(if self.show_stderr {
@@ -428,6 +500,26 @@ impl Launcher for Claude {
 
     fn elsewhere(&self, session_id: &str) -> Option<Elsewhere> {
         registry::look(&self.registry).get(session_id).cloned()
+    }
+
+    fn program(&self) -> Option<Program> {
+        self.process.program()
+    }
+}
+
+/// Whether `path` is a file that may be run.
+fn executable(path: &Path) -> bool {
+    let Ok(found) = std::fs::metadata(path) else {
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        found.is_file() && found.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        found.is_file()
     }
 }
 

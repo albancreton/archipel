@@ -279,7 +279,7 @@ impl Daemon {
     pub(super) fn new_session(&mut self, client: u64, id: Value, message: &Value) {
         let agent = text(message, "/params/_meta/archipel/agentId")
             .map(str::to_owned)
-            .or_else(|| self.agents.keys().next().cloned())
+            .or_else(|| self.default_agent())
             .filter(|agent| self.agents.contains_key(agent));
         let Some(agent) = agent else {
             return self.refuse(client, &id, wire::INVALID_PARAMS, "no such agent");
@@ -603,7 +603,7 @@ impl Daemon {
             None => {
                 let named = text(message, "/params/_meta/archipel/agentId")
                     .map(str::to_owned)
-                    .or_else(|| self.agents.keys().next().cloned())
+                    .or_else(|| self.default_agent())
                     .filter(|agent| self.agents.contains_key(agent));
                 match named {
                     Some(agent) => agent,

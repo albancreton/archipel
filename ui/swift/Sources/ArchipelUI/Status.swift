@@ -9,14 +9,24 @@ public struct AgentProblem: Equatable, Identifiable {
     public var text: String
 
     /// From one entry of `client.agents()`. Nil when the agent is ready, or was not started
-    /// yet: then nothing is wrong as far as anyone knows.
+    /// yet: then nothing is wrong as far as anyone knows. Nil too for a harness the daemon
+    /// offered by itself (`source: "discovered"`) that is not installed: that is something to
+    /// add, with its `install`, not a fault.
     public init?(agent: JSON) {
         let name = agent["name"]?.string ?? agent["agentId"]?.string ?? "The agent"
         let detail = agent["detail"]?.string.map { " (\($0))" } ?? ""
         switch agent["readiness"]?.string {
         case "starting": (tone, text) = (.wait, "\(name) is starting…")
-        case "needs_login": (tone, text) = (.act, "\(name) is not signed in. Sign in with \(name)'s own program, then try again.")
-        case "not_installed": (tone, text) = (.bad, "\(name) is not installed on the daemon's machine\(detail).")
+        case "needs_login":
+            if let login = agent["login"]?.string {
+                (tone, text) = (.act, "\(name) is not signed in. Sign in on the daemon's machine (\(login)), then try again.")
+            } else {
+                (tone, text) = (.act, "\(name) is not signed in. Sign in with \(name)'s own program, then try again.")
+            }
+        case "not_installed":
+            if agent["source"]?.string == "discovered" { return nil }
+            let install = agent["install"]?.string.map { " To install it there: \($0)." } ?? ""
+            (tone, text) = (.bad, "\(name) is not installed on the daemon's machine\(detail).\(install)")
         case "error": (tone, text) = (.bad, "\(name) could not be started\(detail).")
         default: return nil
         }

@@ -6,6 +6,11 @@
  */
 export type AgentReadiness = "ready" | "not_started" | "starting" | "needs_login" | "not_installed" | "error";
 /**
+ * This interface was referenced by `ArchipelExtensionsToACPV2Draft`'s JSON-Schema
+ * via the `definition` "AgentSource".
+ */
+export type AgentSource = "configured" | "discovered";
+/**
  * What a connected app may do. Each level includes the ones before it.
  *
  * This interface was referenced by `ArchipelExtensionsToACPV2Draft`'s JSON-Schema
@@ -139,6 +144,27 @@ export interface AgentInfo {
   capabilities?: {
     [k: string]: unknown;
   };
+  /**
+   * Where the agent comes from: named in the daemon's config, or one of the harnesses
+   * the daemon knows, offered because its config names no agents. Absent from a daemon
+   * older than this field.
+   */
+  source?: AgentSource | null;
+  /**
+   * The program the daemon starts for this agent, with its whole path, once found. Looked
+   * for on the daemon's `PATH` and where npm and the harnesses' installers put programs.
+   */
+  program?: string | null;
+  /**
+   * How to install the harness, for a person to read: a command when there is one. Given
+   * for a harness the daemon knows.
+   */
+  install?: string | null;
+  /**
+   * How to sign in to the harness, for a person to read. Given for a harness the daemon
+   * knows.
+   */
+  login?: string | null;
 }
 /**
  * `_archipel/sessions/list` request.

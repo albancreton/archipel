@@ -248,9 +248,18 @@ async fn agents_starts_each_agent_and_fails_with_the_reason_when_one_cannot_star
             ..Process::default()
         }),
     };
+    // Found by the daemon, not asked for: being absent is no fault.
+    let mut offered = archipel_agents::catalog::harness("codex")
+        .unwrap()
+        .spec(Process {
+            command: "/no/such/codex-acp".into(),
+            ..Process::default()
+        });
+    offered.id = "offered".into();
     let server = Server::builder()
         .agent(fake("works", "simple"))
         .agent(missing)
+        .discovered_agent(offered)
         .start();
     let daemon = Daemon::start(&socket, server);
 
@@ -266,8 +275,16 @@ async fn agents_starts_each_agent_and_fails_with_the_reason_when_one_cannot_star
     );
     assert!(
         lines[1].starts_with("missing")
-            && lines[1].contains(" error ")
-            && lines[1].contains("could not start the agent: /no/such/adapter"),
+            && lines[1].contains(" not_installed ")
+            && lines[1].contains("`/no/such/adapter` is not there"),
+        "{printed}"
+    );
+    assert!(
+        lines[2].starts_with("offered") && lines[2].contains(" not_installed "),
+        "{printed}"
+    );
+    assert!(
+        lines[3].trim() == "install: npm install -g @agentclientprotocol/codex-acp",
         "{printed}"
     );
     assert!(!output.status.success());

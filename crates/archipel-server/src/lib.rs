@@ -28,6 +28,7 @@ mod wire;
 
 use archipel_agents::AgentSpec;
 use archipel_core::store::{MemoryStore, Store};
+use archipel_schema::ext::AgentSource;
 use archipel_transport::Link;
 use std::{
     sync::{
@@ -62,7 +63,7 @@ impl Server {
 
 /// Collects what a daemon needs before it starts.
 pub struct Builder {
-    agents: Vec<AgentSpec>,
+    agents: Vec<(AgentSpec, AgentSource)>,
     store: Box<dyn Store>,
     retention: Option<Duration>,
     share: bool,
@@ -71,10 +72,20 @@ pub struct Builder {
 }
 
 impl Builder {
-    /// Adds an agent the daemon can start. The first one added is the default.
+    /// Adds an agent the daemon can start. The default agent, for an app that names none, is
+    /// the first one added whose program is there (or that cannot tell).
     #[must_use]
     pub fn agent(mut self, spec: AgentSpec) -> Self {
-        self.agents.push(spec);
+        self.agents.push((spec, AgentSource::Configured));
+        self
+    }
+
+    /// Adds an agent that was not asked for but found: one of the harnesses this library
+    /// knows (`archipel_agents::catalog`). Apps are told so (`source: discovered`), so that
+    /// one whose program is missing reads as something to install, not a fault.
+    #[must_use]
+    pub fn discovered_agent(mut self, spec: AgentSpec) -> Self {
+        self.agents.push((spec, AgentSource::Discovered));
         self
     }
 

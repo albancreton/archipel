@@ -19,6 +19,11 @@ test("an agent that cannot be used is named with the reason, and one that can is
   assert.match(agentProblem(agent("needs_login"))!.text, /not signed in/);
   assert.match(agentProblem(agent("not_installed", "claude-agent-acp: No such file"))!.text, /not installed on the daemon's machine \(claude-agent-acp: No such file\)/);
   assert.match(agentProblem(agent("error", "it stopped"))!.text, /could not be started \(it stopped\)/);
+  const known = { install: "npm install -g some-adapter", login: "some login" };
+  assert.match(agentProblem({ ...agent("not_installed"), ...known })!.text, /not installed on the daemon's machine\. To install it there: npm install -g some-adapter\.$/);
+  assert.match(agentProblem({ ...agent("needs_login"), ...known })!.text, /Sign in on the daemon's machine \(some login\), then try again\.$/);
+  assert.equal(agentProblem({ ...agent("not_installed"), source: "discovered" }), null, "offered, not asked for: nothing is wrong");
+  assert.equal(agentProblem({ ...agent("error"), source: "discovered" })?.tone, "bad", "a found harness that fails is a fault");
   assert.equal(renderToStaticMarkup(<AgentStatus agents={[agent("ready"), agent("not_started")]} />), "");
   const html = renderToStaticMarkup(<AgentStatus agents={[agent("needs_login"), { ...agent("starting"), agentId: "pi", name: "Pi" }]} onRetry={() => {}} />);
   assert.match(html, /role="alert"><span>Claude is not signed in.*?<button type="button">Try again<\/button>/);

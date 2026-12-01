@@ -319,7 +319,7 @@ impl Daemon {
             .and_then(|id| self.roots.get(id))
             .and_then(|root| self.sessions.get(root))
             .map(|session| session.record.agent_id.clone())
-            .or_else(|| self.agents.keys().next().cloned())
+            .or_else(|| self.default_agent())
             .unwrap_or_default()
     }
 

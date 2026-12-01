@@ -29,7 +29,9 @@ pub struct AgentProblem {
 
 impl AgentProblem {
     /// From one entry of the client's agents. `None` when the agent is ready, or was not started
-    /// yet: then nothing is wrong as far as anyone knows.
+    /// yet: then nothing is wrong as far as anyone knows. `None` too for a harness the daemon
+    /// offered by itself (`source: "discovered"`) that is not installed: that is something to
+    /// add, with its `install`, not a fault.
     #[must_use]
     pub fn of(agent: &Value) -> Option<Self> {
         let name = [text(agent, "name"), text(agent, "agentId"), "The agent"]
@@ -43,13 +45,24 @@ impl AgentProblem {
             "starting" => (NoticeTone::Wait, format!("{name} is starting…")),
             "needs_login" => (
                 NoticeTone::Act,
-                format!(
-                    "{name} is not signed in. Sign in with {name}'s own program, then try again."
-                ),
+                match text(agent, "login") {
+                    "" => format!(
+                        "{name} is not signed in. Sign in with {name}'s own program, then try again."
+                    ),
+                    login => format!(
+                        "{name} is not signed in. Sign in on the daemon's machine ({login}), then try again."
+                    ),
+                },
             ),
+            "not_installed" if text(agent, "source") == "discovered" => return None,
             "not_installed" => (
                 NoticeTone::Bad,
-                format!("{name} is not installed on the daemon's machine{detail}."),
+                match text(agent, "install") {
+                    "" => format!("{name} is not installed on the daemon's machine{detail}."),
+                    install => format!(
+                        "{name} is not installed on the daemon's machine{detail}. To install it there: {install}."
+                    ),
+                },
             ),
             "error" => (
                 NoticeTone::Bad,
@@ -469,4 +482,38 @@ pub fn open_elsewhere(key: &str, holder: &OpenElsewhere, fork: Option<Fork>, cx:
                 .detach();
             }))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_problem_says_how_to_install_or_sign_in_and_a_harness_offered_but_absent_is_none() {
+        let agent = |readiness: &str, source: &str| {
+            json!({"agentId": "codex", "name": "Codex", "readiness": readiness, "source": source,
+                   "install": "npm install -g some-adapter", "login": "some login"})
+        };
+        let text = |agent: &Value| AgentProblem::of(agent).map(|problem| problem.text);
+        assert_eq!(
+            text(&agent("not_installed", "configured")).as_deref(),
+            Some(
+                "Codex is not installed on the daemon's machine. To install it there: npm install -g some-adapter."
+            )
+        );
+        assert_eq!(
+            text(&agent("needs_login", "discovered")).as_deref(),
+            Some(
+                "Codex is not signed in. Sign in on the daemon's machine (some login), then try again."
+            )
+        );
+        assert_eq!(text(&agent("not_installed", "discovered")), None);
+        assert!(text(&agent("error", "discovered")).is_some());
+        let plain = json!({"agentId": "x", "name": "X", "readiness": "not_installed"});
+        assert_eq!(
+            text(&plain).as_deref(),
+            Some("X is not installed on the daemon's machine.")
+        );
+    }
 }

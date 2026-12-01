@@ -10,7 +10,7 @@ Use this when sessions should go on while apps come and go, or when the machine 
 | `__PATH__` | The `PATH` the daemon runs with. It must contain the adapters (`claude-agent-acp`, `pi-acp`), `node`, and the harnesses (`claude`, `pi`). Your shell's `$PATH` is the simple choice |
 | `__HOME__` | Your home folder (macOS file only, for the log) |
 
-The `PATH` line is the one that goes wrong. A service does not get your shell's `PATH`, so without it the daemon starts and every agent fails with "could not start the agent".
+The `PATH` line is the one that goes wrong. A service does not get your shell's `PATH`. The daemon also looks where npm, nvm, Volta, Bun, Homebrew and the harnesses' installers put programs, and starts one it finds there with that folder first on its `PATH`, so the usual installs are found without it; a program kept anywhere else is not, and its agent is then listed as `not_installed`. To see what a service would find, run `archipeld agents` with its environment, e.g. `env -i HOME=$HOME PATH=/usr/bin:/bin archipeld agents`.
 
 ## macOS
 

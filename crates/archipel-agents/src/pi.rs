@@ -74,6 +74,10 @@ impl Launcher for Pi {
             guard: None,
         })
     }
+
+    fn program(&self) -> Option<crate::Program> {
+        self.adapter.program()
+    }
 }
 
 async fn run(config: Pi, daemon: Link) {

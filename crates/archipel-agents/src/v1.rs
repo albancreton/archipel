@@ -688,6 +688,10 @@ impl Launcher for Acp {
     fn elsewhere(&self, session_id: &str) -> Option<Elsewhere> {
         self.adapter.elsewhere(session_id)
     }
+
+    fn program(&self) -> Option<crate::Program> {
+        self.adapter.program()
+    }
 }
 
 /// Greets the adapter, then either passes every message on (v2) or translates (v1). Ends, and

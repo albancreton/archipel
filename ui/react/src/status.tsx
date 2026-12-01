@@ -5,13 +5,21 @@ import type { Archipel, ArchipelClient, JsonObject, SessionState } from "@archip
 import { useSyncExternalStore } from "react";
 import { PlanMark } from "./items.tsx";
 
-/** What to tell the user about an agent that cannot be used as it is, or null when it can. */
+/**
+ * What to tell the user about an agent that cannot be used as it is, or null when it can. A
+ * harness the daemon offered by itself (`source: "discovered"`) that is not installed is no
+ * fault, and gets nothing: list it elsewhere, with its `install`, as something to add.
+ */
 export function agentProblem(agent: Archipel.AgentInfo): { tone: "wait" | "act" | "bad"; text: string } | null {
   const detail = agent.detail ? ` (${agent.detail})` : "";
   switch (agent.readiness) {
     case "starting": return { tone: "wait", text: `${agent.name} is starting…` };
-    case "needs_login": return { tone: "act", text: `${agent.name} is not signed in. Sign in with ${agent.name}'s own program, then try again.` };
-    case "not_installed": return { tone: "bad", text: `${agent.name} is not installed on the daemon's machine${detail}.` };
+    case "needs_login": return { tone: "act", text: agent.login
+      ? `${agent.name} is not signed in. Sign in on the daemon's machine (${agent.login}), then try again.`
+      : `${agent.name} is not signed in. Sign in with ${agent.name}'s own program, then try again.` };
+    case "not_installed":
+      if (agent.source === "discovered") return null;
+      return { tone: "bad", text: `${agent.name} is not installed on the daemon's machine${detail}.${agent.install ? ` To install it there: ${agent.install}.` : ""}` };
     case "error": return { tone: "bad", text: `${agent.name} could not be started${detail}.` };
     // Ready, or not started yet: nothing is wrong as far as anyone knows.
     default: return null;

@@ -265,7 +265,7 @@ impl Daemon {
                 // started for an app that may act. An app that only reads starts nothing: it
                 // waits if the agent is on its way up, and else is answered at once.
                 let may_start = self.scope(client) >= Scope::Interact;
-                let ready = match self.agents.keys().next().cloned() {
+                let ready = match self.default_agent() {
                     Some(agent) if may_start || self.is_running(&agent) => {
                         self.ensure_ready(&agent, client, &message)
                     }
@@ -342,7 +342,7 @@ impl Daemon {
     }
 
     fn forward_to_default_agent(&mut self, client: u64, id: Value, message: &Value) {
-        let Some(agent) = self.agents.keys().next().cloned() else {
+        let Some(agent) = self.default_agent() else {
             return self.refuse(
                 client,
                 &id,

@@ -18,7 +18,7 @@
 
 mod credentials;
 
-use archipel_agents::{AgentSpec, Fake, Process, claude, pi::Pi, v1::Acp};
+use archipel_agents::{AgentSpec, Fake, Process, Program, catalog, claude, pi::Pi, v1::Acp};
 use archipel_client::args::{self, switch, value};
 use archipel_core::transcript::Transcript;
 use archipel_server::{
@@ -55,6 +55,7 @@ archipeld: the archipel daemon
   archipeld [--home DIR] token list
   archipeld [--home DIR] token remove NAME
   archipeld [--home DIR] addons
+  archipeld [--home DIR] agents
   archipeld --version
 
   --home DIR         where the daemon keeps its files (default: $ARCHIPEL_HOME or ~/.archipel;
@@ -115,13 +116,25 @@ hashes are stored. An observe connection starts no agent: it reads what is in th
   token add    prints a token to copy by hand.
   token remove revokes one. All of these work while the daemon runs.
 
+Agents: without a config, or without `agents` in it, the daemon offers every harness it knows:
+claude (claude-agent-acp), codex (codex-acp), opencode (opencode acp), antigravity (agy acp)
+and pi (pi-acp). Those whose program is found are used; the first of them is the default.
+The others are listed to apps as not installed, with how to install them, and are never
+started. Programs are looked for on PATH, then where npm, nvm, Volta, Bun, Homebrew and the
+harnesses' installers put them, and in DIR/adapters/node_modules/.bin. They are looked for
+again whenever apps list the agents, so one installed later needs no restart.
+  agents    prints the agents this daemon offers, where each program was found, and how to
+            install a missing one or sign in. Starts nothing; the daemon need not run.
+
 config.json:
   {\"agents\": [{\"id\": \"claude\", \"profile\": \"claude\", \"command\": \"claude-agent-acp\",
                \"args\": [], \"env\": {}}],
    \"retentionDays\": 30}
-Without it, or without `agents` in it, one agent `claude` is started as `claude-agent-acp`
-from PATH. Each agent has an id of its own. The daemon does not start on a config it cannot
-mean: a key it does not know, an id used twice, a key the agent's profile would not use.
+`agents` names the only agents the daemon offers; `\"discover\": true` adds the harnesses it
+knows that the list does not name (an agent listed with a known id takes that harness's
+place, e.g. to give it `env`). Each agent has an id of its own. The daemon does not start
+on a config it cannot mean: a key it does not know, an id used twice, a key the agent's
+profile would not use.
 Adapters run in a process group of their own, so that what they start stops with them.
 Pi: {\"id\": \"pi\", \"profile\": \"pi\", \"command\": \"pi-acp\", \"model\": \"provider/model\",
      \"idleSeconds\": 600}. One pi process runs per session and is stopped when idle.
@@ -144,8 +157,11 @@ use credentials::Failure;
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Config {
-    /// Absent: the one agent a daemon without a config has.
+    /// Absent: every harness the daemon knows (`archipel_agents::catalog`).
     agents: Option<Vec<AgentConfig>>,
+    /// Also offer every harness the daemon knows that `agents` does not name. Absent: only
+    /// when there is no `agents`.
+    discover: Option<bool>,
     retention_days: Option<u64>,
     /// How long an adapter may take to answer `initialize`. Absent: a minute.
     start_timeout_seconds: Option<u64>,
@@ -349,21 +365,6 @@ struct AgentConfig {
 }
 
 impl AgentConfig {
-    /// The agent of a daemon whose config names none.
-    fn claude() -> Self {
-        Self {
-            id: "claude".into(),
-            name: None,
-            profile: Some("claude".into()),
-            protocol: None,
-            model: None,
-            idle_seconds: None,
-            command: "claude-agent-acp".into(),
-            args: Vec::new(),
-            env: BTreeMap::new(),
-        }
-    }
-
     /// Refuses a setting that this agent's profile would not use. Left alone, it would look
     /// as if it had been applied.
     fn check(&self) -> Result<(), Failure> {
@@ -456,9 +457,42 @@ fn addons_command(addons: &[Box<dyn Addon>], switches: &BTreeMap<String, bool>) 
     }
 }
 
+/// `archipeld agents`: the agents this daemon would offer and where their programs are, found
+/// as the daemon finds them, without starting anything.
+fn agents_command(agents: &[Offered]) {
+    for Offered { spec, discovered } in agents {
+        let source = if *discovered {
+            "discovered"
+        } else {
+            "configured"
+        };
+        println!("{}  {}  ({source})", spec.id, spec.name);
+        let harness = spec.harness.as_deref().and_then(catalog::harness);
+        match spec.launcher.program() {
+            Some(Program::Found(path)) => println!("  program: {}", path.display()),
+            Some(Program::Missing(command)) => {
+                println!("  program: `{command}` not found");
+                if let Some(harness) = harness {
+                    println!("  install: {}", harness.install);
+                }
+            }
+            None => {}
+        }
+        if let Some(harness) = harness {
+            println!("  sign in: {}", harness.login);
+        }
+    }
+}
+
+/// An agent this daemon offers, and whether it was found rather than asked for.
+struct Offered {
+    spec: AgentSpec,
+    discovered: bool,
+}
+
 /// The agents and settings of this daemon: from `config.json`, with `--fake` in place of its
 /// agents when given.
-fn agents(home: &Path, args: &mut Vec<String>) -> Result<(Vec<AgentSpec>, Settings), Failure> {
+fn agents(home: &Path, args: &mut Vec<String>) -> Result<(Vec<Offered>, Settings), Failure> {
     let show_stderr = switch(args, "--agent-stderr");
     let speed = value(args, "--fake-speed")?;
     let fake = value(args, "--fake")?;
@@ -508,13 +542,22 @@ fn agents(home: &Path, args: &mut Vec<String>) -> Result<(Vec<AgentSpec>, Settin
             harness: Some(transcript.header.agent.clone()),
             launcher: Arc::new(Fake { transcript, speed }),
         };
+        let fake = Offered {
+            spec: fake,
+            discovered: false,
+        };
         return Ok((vec![fake], settings));
     }
-    let listed = config.agents.unwrap_or_else(|| vec![AgentConfig::claude()]);
+    // A daemon run as a service has a short PATH: programs are also looked for where npm
+    // and the harnesses' installers put them.
+    let user_home = std::env::var_os("HOME").map(PathBuf::from);
+    let places = catalog::places(user_home.as_deref(), Some(home));
+    let discover = config.discover.unwrap_or(config.agents.is_none());
+    let listed = config.agents.unwrap_or_default();
     // Agents are known by their id. A second one with the same id would take the first one's
     // place without a word.
     let mut ids = BTreeSet::new();
-    if let Some(twice) = listed.iter().find(|agent| !ids.insert(agent.id.as_str())) {
+    if let Some(twice) = listed.iter().find(|agent| !ids.insert(agent.id.clone())) {
         return Err(format!(
             "{}: two agents have the id `{}`; give each its own",
             path.display(),
@@ -522,7 +565,7 @@ fn agents(home: &Path, args: &mut Vec<String>) -> Result<(Vec<AgentSpec>, Settin
         )
         .into());
     }
-    let specs: Result<Vec<AgentSpec>, Failure> = listed
+    let specs: Result<Vec<Offered>, Failure> = listed
         .into_iter()
         .map(|agent| {
             agent.check()?;
@@ -531,6 +574,7 @@ fn agents(home: &Path, args: &mut Vec<String>) -> Result<(Vec<AgentSpec>, Settin
                 args: agent.args,
                 env: agent.env,
                 show_stderr,
+                places: places.clone(),
             };
             let mut spec = match agent.profile.as_deref() {
                 Some("claude") => claude(process),
@@ -564,10 +608,30 @@ fn agents(home: &Path, args: &mut Vec<String>) -> Result<(Vec<AgentSpec>, Settin
                 spec.name = name;
             }
             spec.id = agent.id;
-            Ok(spec)
+            Ok(Offered {
+                spec,
+                discovered: false,
+            })
         })
         .collect();
-    Ok((specs?, settings))
+    let mut offered = specs?;
+    if discover {
+        for harness in catalog::HARNESSES {
+            if ids.contains(harness.id) {
+                continue;
+            }
+            let process = Process {
+                show_stderr,
+                places: places.clone(),
+                ..Process::default()
+            };
+            offered.push(Offered {
+                spec: harness.spec(process),
+                discovered: true,
+            });
+        }
+    }
+    Ok((offered, settings))
 }
 
 /// Makes the daemon's folder if it is not there, for its owner only.
@@ -638,7 +702,7 @@ pub async fn run(
     let ws_addr = value(&mut args, "--ws")?;
     let ws_exposed = switch(&mut args, "--ws-exposed");
     let command = match args.first().map(String::as_str) {
-        Some(command @ ("token" | "pair" | "addons")) => Some(command.to_owned()),
+        Some(command @ ("token" | "pair" | "addons" | "agents")) => Some(command.to_owned()),
         _ => None,
     };
     if command.is_some() {
@@ -675,9 +739,16 @@ pub async fn run(
     {
         return Err(format!("addons: no addon `{unknown}`; `archipeld addons` lists them").into());
     }
-    if command.is_some() {
-        addons_command(&addons, &settings.switches);
-        return Ok(());
+    match command.as_deref() {
+        Some("addons") => {
+            addons_command(&addons, &settings.switches);
+            return Ok(());
+        }
+        Some("agents") => {
+            agents_command(&agents);
+            return Ok(());
+        }
+        _ => {}
     }
 
     // From here on the daemon runs. What it says of its work is for whoever runs it; what
@@ -721,9 +792,18 @@ pub async fn run(
     if let Some(limit) = settings.start_timeout {
         builder = builder.start_timeout(limit);
     }
-    for agent in agents {
-        eprintln!("archipeld: agent `{}` ({})", agent.id, agent.name);
-        builder = builder.agent(agent);
+    for Offered { spec, discovered } in agents {
+        if discovered {
+            let found = match spec.launcher.program() {
+                Some(Program::Missing(_)) => "not installed",
+                _ => "found",
+            };
+            eprintln!("archipeld: agent `{}` ({}), {found}", spec.id, spec.name);
+            builder = builder.discovered_agent(spec);
+        } else {
+            eprintln!("archipeld: agent `{}` ({})", spec.id, spec.name);
+            builder = builder.agent(spec);
+        }
     }
     for addon in addons {
         let info = addon.info();

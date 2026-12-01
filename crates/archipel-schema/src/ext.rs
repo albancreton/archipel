@@ -190,6 +190,34 @@ pub struct AgentInfo {
     /// started: `_archipel/sessions/list` with its id starts it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<serde_json::Value>,
+    /// Where the agent comes from: named in the daemon's config, or one of the harnesses
+    /// the daemon knows, offered because its config names no agents. Absent from a daemon
+    /// older than this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<AgentSource>,
+    /// The program the daemon starts for this agent, with its whole path, once found. Looked
+    /// for on the daemon's `PATH` and where npm and the harnesses' installers put programs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    /// How to install the harness, for a person to read: a command when there is one. Given
+    /// for a harness the daemon knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<String>,
+    /// How to sign in to the harness, for a person to read. Given for a harness the daemon
+    /// knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentSource {
+    /// Named in the daemon's config, or given by the program that hosts the daemon.
+    Configured,
+    /// A harness the daemon knows, offered because its config names no agents (or asks for
+    /// them with `discover`). One that is `not_installed` is something the user may install,
+    /// not a fault.
+    Discovered,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -204,7 +232,9 @@ pub enum AgentReadiness {
     Starting,
     /// Installed, but the user has to log in with the harness itself.
     NeedsLogin,
-    /// Its program was not found when the daemon tried to start it. `detail` names it.
+    /// Its program is not there: it was not found when the daemon looked, or when the daemon
+    /// tried to start it. `detail` names it, and `install` says how to install it when the
+    /// daemon knows.
     NotInstalled,
     /// It could not be started, or stopped with an error. `detail` says why.
     Error,

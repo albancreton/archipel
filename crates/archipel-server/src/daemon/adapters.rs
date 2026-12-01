@@ -15,7 +15,7 @@ use super::{
 };
 use crate::wire;
 use archipel_addon_api as addon;
-use archipel_agents::{AgentSpec, initialize_params};
+use archipel_agents::{AgentSpec, Program, catalog, initialize_params};
 use archipel_core::store::{Mark, SessionRecord};
 use archipel_schema::ext;
 use archipel_transport::Link;
@@ -42,6 +42,8 @@ const LAST_WORDS: Duration = Duration::from_secs(1);
 
 pub(super) struct Agent {
     pub(super) spec: AgentSpec,
+    /// Asked for, or found (`archipel_agents::catalog`).
+    pub(super) source: ext::AgentSource,
     pub(super) running: Option<Adapter>,
     pub(super) last_error: Option<String>,
     /// The last start failed because the program was not found.
@@ -206,6 +208,15 @@ impl Daemon {
             .agents
             .get_mut(agent_id)
             .ok_or_else(|| "unknown agent".to_owned())?;
+        // A program that is not there is not tried. Listing sessions asks every agent, and
+        // a harness that was offered but is not installed is no fault worth a line each time.
+        if let Some(Program::Missing(command)) = agent.spec.launcher.program() {
+            tracing::debug!(agent = %agent_id, command = %command, "an agent's program is not installed");
+            let why = format!("could not start the agent: {}", not_found(&command));
+            agent.last_error = Some(why.clone());
+            agent.missing = true;
+            return Err(why);
+        }
         let running = agent.spec.launcher.launch().map_err(|error| {
             tracing::error!(
                 agent = %agent_id,
@@ -903,6 +914,19 @@ impl Daemon {
         }
     }
 
+    /// The agent of a request that names none: the first whose program is there, or that
+    /// cannot tell; else the first.
+    pub(super) fn default_agent(&self) -> Option<String> {
+        self.agents
+            .iter()
+            .find(|(_, agent)| {
+                agent.running.is_some()
+                    || !matches!(agent.spec.launcher.program(), Some(Program::Missing(_)))
+            })
+            .or_else(|| self.agents.first())
+            .map(|(id, _)| id.clone())
+    }
+
     pub(super) fn agent_infos(&self) -> Vec<ext::AgentInfo> {
         self.agents
             .values()
@@ -911,7 +935,22 @@ impl Daemon {
                     .running
                     .as_ref()
                     .and_then(|adapter| adapter.initialized.as_ref());
-                let failed = agent.running.is_none() && agent.last_error.is_some();
+                // Looked for again at every list, so that a harness installed or removed
+                // since is seen without a restart.
+                let program = match agent.running {
+                    None => agent.spec.launcher.program(),
+                    Some(_) => None,
+                };
+                let absent = match &program {
+                    Some(Program::Missing(command)) => Some(not_found(command)),
+                    _ => None,
+                };
+                // An earlier start that found nothing says nothing once the program is there.
+                let missing = agent.missing && !matches!(program, Some(Program::Found(_)));
+                let failed = agent.running.is_none()
+                    && agent.last_error.is_some()
+                    && (missing || !agent.missing);
+                let harness = agent.spec.harness.as_deref().and_then(catalog::harness);
                 ext::AgentInfo {
                     agent_id: agent.spec.id.clone(),
                     name: agent.spec.name.clone(),
@@ -919,7 +958,8 @@ impl Daemon {
                         .and_then(|result| text(result, "/info/version"))
                         .map(str::to_owned),
                     readiness: match &agent.running {
-                        None if failed && agent.missing => ext::AgentReadiness::NotInstalled,
+                        None if absent.is_some() => ext::AgentReadiness::NotInstalled,
+                        None if failed && missing => ext::AgentReadiness::NotInstalled,
                         None if failed => ext::AgentReadiness::Error,
                         None => ext::AgentReadiness::NotStarted,
                         Some(adapter) if adapter.initialized.is_none() => {
@@ -930,8 +970,15 @@ impl Daemon {
                         }
                         Some(_) => ext::AgentReadiness::Ready,
                     },
-                    detail: agent.last_error.clone().filter(|_| failed),
+                    detail: absent.or_else(|| agent.last_error.clone().filter(|_| failed)),
                     capabilities: info.and_then(|result| result.get("capabilities")).cloned(),
+                    source: Some(agent.source),
+                    program: match program {
+                        Some(Program::Found(path)) => Some(path.display().to_string()),
+                        _ => None,
+                    },
+                    install: harness.map(|harness| harness.install.to_owned()),
+                    login: harness.map(|harness| harness.login.to_owned()),
                 }
             })
             .collect()
@@ -973,5 +1020,14 @@ impl Daemon {
             self.give_up(agent_id);
         }
         taken
+    }
+}
+
+/// What a user reads about a program that is not there.
+fn not_found(command: &str) -> String {
+    if command.contains('/') {
+        format!("`{command}` is not there, or cannot be run")
+    } else {
+        format!("`{command}` was not found on the PATH or where programs are usually installed")
     }
 }

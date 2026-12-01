@@ -80,7 +80,10 @@ use apps::{Client, scope_name};
 use archipel_addon_api as addon;
 use archipel_agents::AgentSpec;
 use archipel_core::store::Store;
-use archipel_schema::{ext::Scope, rules::RuleSet};
+use archipel_schema::{
+    ext::{self, Scope},
+    rules::RuleSet,
+};
 use catalogue::{HarnessSession, ListJob};
 use indexmap::IndexMap;
 use replay::Replaying;
@@ -214,7 +217,7 @@ fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
 
 impl Daemon {
     pub(crate) fn new(
-        agents: Vec<AgentSpec>,
+        agents: Vec<(AgentSpec, ext::AgentSource)>,
         store: Box<dyn Store>,
         events: mpsc::Sender<Event>,
         retention: Option<u64>,
@@ -241,9 +244,10 @@ impl Daemon {
             events,
             agents: agents
                 .into_iter()
-                .map(|spec| {
+                .map(|(spec, source)| {
                     let agent = Agent {
                         spec,
+                        source,
                         running: None,
                         last_error: None,
                         missing: false,

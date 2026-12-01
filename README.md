@@ -35,14 +35,14 @@ What [libghostty](https://ghostty.org) is to a terminal, archipel tries to be to
 
 | Harness | How | Notes |
 |---|---|---|
-| Claude Code | `npm install -g @agentclientprotocol/claude-agent-acp` | Works with no configuration. Approvals, questions, plan mode, subagents, rename, delete |
-| Codex | `npm install -g @agentclientprotocol/codex-acp`, one line of config | Two addons make it behave like the others on interrupts and questions |
-| Pi | `pi-acp`, one line of config | One process per session, stopped when idle. No approvals or questions in Pi itself |
-| Antigravity | `agy acp`, one line of config | Addons turn its plain tool calls into plans, subagents, questions and terminals |
-| OpenCode | `opencode acp`, one line of config | Approvals, questions as forms, subagents in sessions of their own and messages during a turn (two addons), delete. Asks before a command only where its `permission` config says so |
+| Claude Code | `npm install -g @agentclientprotocol/claude-agent-acp` | Approvals, questions, plan mode, subagents, rename, delete |
+| Codex | `npm install -g @agentclientprotocol/codex-acp` | Two addons make it behave like the others on interrupts and questions |
+| Pi | `npm install -g @earendil-works/pi-coding-agent pi-acp` | One process per session, stopped when idle. No approvals or questions in Pi itself |
+| Antigravity | Google's `agy` CLI | Addons turn its plain tool calls into plans, subagents, questions and terminals |
+| OpenCode | OpenCode's installer | Approvals, questions as forms, subagents in sessions of their own and messages during a turn (two addons), delete. Asks before a command only where its `permission` config says so |
 | Any other ACP adapter | One line of config | ACP v1 adapters are translated to v2 |
 
-Not every harness can do everything; `client.agents()` reports what each one can, so an app shows only the buttons that work.
+The first five need no configuration: the daemon looks for each one's program, uses those it finds and tells apps how to install the others (`archipeld agents` shows what it found where). Not every harness can do everything; `client.agents()` reports what each one can, so an app shows only the buttons that work.
 
 ## Try it
 
@@ -50,7 +50,7 @@ Download `archipeld` and `archipel` for macOS or Linux from the [releases](https
 
 ```sh
 archipeld &                              # the daemon, at ~/.archipel
-archipel agents                          # checks that each agent starts: ready, needs_login, error
+archipel agents                          # checks that each agent starts: ready, needs_login, not_installed, error
 archipel new --mode default              # prints a session id; its first characters are enough
 archipel prompt <id> "What does this repository do?" --watch
 archipel answer <id> allow-once          # when it asks for an approval

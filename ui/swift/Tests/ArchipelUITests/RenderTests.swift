@@ -354,6 +354,17 @@ final class RenderTests: XCTestCase {
         XCTAssertEqual(AgentProblem(agent: agent("needs_login"))?.tone, .act)
         XCTAssertEqual(AgentProblem(agent: agent("not_installed", "no such file"))?.text, "Claude is not installed on the daemon's machine (no such file).")
         XCTAssertEqual(AgentProblem(agent: agent("error", "it stopped"))?.text, "Claude could not be started (it stopped).")
+        func known(_ readiness: String, source: String? = nil) -> JSON {
+            var known = agent(readiness).object ?? [:]
+            known["install"] = .string("npm install -g some-adapter")
+            known["login"] = .string("some login")
+            if let source { known["source"] = .string(source) }
+            return .object(known)
+        }
+        XCTAssertEqual(AgentProblem(agent: known("not_installed"))?.text, "Claude is not installed on the daemon's machine. To install it there: npm install -g some-adapter.")
+        XCTAssertEqual(AgentProblem(agent: known("needs_login"))?.text, "Claude is not signed in. Sign in on the daemon's machine (some login), then try again.")
+        XCTAssertNil(AgentProblem(agent: known("not_installed", source: "discovered")), "offered, not asked for: nothing is wrong")
+        XCTAssertEqual(AgentProblem(agent: known("error", source: "discovered"))?.tone, .bad, "a found harness that fails is a fault")
 
         var state = try XCTUnwrap(conversation("claude-v2/background").root)
         let usage = UsageSummary(state: state)
