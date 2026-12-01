@@ -261,4 +261,10 @@ pub async fn play(daemon: &mut Daemon, recording: &Transcript, pi: bool) {
     while prompts > 0 && daemon.idles < idle_at {
         daemon.next().await;
     }
+    // And what the adapter said after the last turn, such as a subagent that went on.
+    if let Some(mark) = &reached {
+        while daemon.seen.get(mark).copied().unwrap_or_default() < expected[mark] {
+            daemon.next().await;
+        }
+    }
 }

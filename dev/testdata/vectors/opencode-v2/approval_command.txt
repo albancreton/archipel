@@ -1,0 +1,11 @@
+# opencode-v2/approval_command
+# prompt: Run this exact shell command: printf 'approval fixture' > probe-write.txt  Then reply with exactly: done.
+
+[user] Run this exact shell command: printf 'approval fixture' > probe-write.txt  Then reply with exactly: done.
+[thought] The user wants me to run a shell command that writes a file, then reply "done". This seems like a test of approval behavior. Writing a file with printf is harmless. Let me just do it.⏎⏎Actually, this … (+130 chars)
+[tool execute completed] printf 'approval fixture' > probe-write.txt
+    = (no output)
+[approval] printf 'approval fixture' > probe-write.txt -> allow_once (Allow once)
+[assistant] done.
+-- state: idle end_turn background=0
+-- title: Shell command request

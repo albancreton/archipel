@@ -106,6 +106,13 @@ pub(super) enum Call {
         id: Value,
         session: String,
     },
+    /// An app's `session/set_config_option`: the answer goes back unchanged, and the settings
+    /// it holds are logged, since an adapter may say them nowhere else.
+    Settings {
+        client: u64,
+        id: Value,
+        root: String,
+    },
     /// Any other app request: the answer goes back to the app unchanged.
     Forward {
         client: u64,
@@ -306,6 +313,7 @@ impl Daemon {
             Call::New { client, id, .. }
             | Call::Fork { client, id, .. }
             | Call::Delete { client, id, .. }
+            | Call::Settings { client, id, .. }
             | Call::Forward { client, id } => {
                 self.refuse(client, &id, wire::INTERNAL_ERROR, why);
             }
@@ -591,6 +599,14 @@ impl Daemon {
                     return self.refuse(client, &id, ext::ERROR_STORAGE, &why);
                 }
                 self.send(client, wire::relay(&id, response));
+            }
+            Call::Settings { client, id, root } => {
+                self.send(client, wire::relay(&id, response));
+                // ACP's answer has every setting as it now is; an adapter need not also say
+                // them in an update. Without this a replay would show them as they were.
+                if let Some(result) = response.get("result") {
+                    self.log_setup(&root, result);
+                }
             }
             Call::Forward { client, id } => self.send(client, wire::relay(&id, response)),
             Call::Addon { addon, id } => {

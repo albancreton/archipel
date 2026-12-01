@@ -55,27 +55,10 @@ fn transcript(name: &str) -> Transcript {
 /// (The transcripts in `handwritten-v2` are not recordings and are not played here: they
 /// begin without an `initialize`, which the fake adapter needs. `archipel-core` runs them.)
 const RECORDINGS: &[(&str, &[&str])] = &[
-    (
-        "antigravity-v2",
-        &[
-            "approval_command",
-            "approval_denied",
-            "command_output",
-            "failing_command",
-            "files",
-            "interrupt",
-            "multi_turn",
-            "plan",
-            "question",
-            "reload",
-            "simple",
-            "subagent",
-            "thinking",
-            "web_search",
-        ],
-    ),
+    ("antigravity-v2", V1_ADAPTER),
     ("claude-v2", HARNESS_V2),
     ("codex-v2", HARNESS_V2),
+    ("opencode-v2", V1_ADAPTER),
     (
         "pi-v2",
         &[
@@ -116,9 +99,32 @@ const HARNESS_V2: &[&str] = &[
     "web_search",
 ];
 
+/// Antigravity's and OpenCode's recordings, made with `dev/record/v1rec.mjs`, are of the same
+/// fourteen scenarios.
+const V1_ADAPTER: &[&str] = &[
+    "approval_command",
+    "approval_denied",
+    "command_output",
+    "failing_command",
+    "files",
+    "interrupt",
+    "multi_turn",
+    "plan",
+    "question",
+    "reload",
+    "simple",
+    "subagent",
+    "thinking",
+    "web_search",
+];
+
 /// The recordings these tests cannot play: they start by reloading a session the harness
 /// already had, and the tests here create the session. `archipel-core`'s tests run them.
-const RELOADS: &[&str] = &["antigravity-v2/reload", "pi-v2/reload"];
+const RELOADS: &[&str] = &[
+    "antigravity-v2/reload",
+    "opencode-v2/reload",
+    "pi-v2/reload",
+];
 
 /// The recordings in `dev/testdata/transcripts`, which must be exactly [`RECORDINGS`].
 fn recorded() -> Vec<String> {

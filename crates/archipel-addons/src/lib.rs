@@ -1,7 +1,7 @@
 //! The addons the library ships.
 //!
 //! One file per addon, in a folder named after what it is about: `acp` for any adapter,
-//! `pi`, `antigravity`, `codex` and so on for one harness. To remove an addon, delete its
+//! `pi`, `antigravity`, `codex`, `opencode` and so on for one harness. To remove an addon, delete its
 //! file and its line in [`all`].
 //!
 //! Each addon's [`Info`](archipel_addon_api::Info) says what it stands in for and what has to
@@ -11,6 +11,7 @@ pub mod acp;
 pub mod antigravity;
 mod by_session;
 pub mod codex;
+pub mod opencode;
 pub mod pi;
 #[cfg(test)]
 mod testing;
@@ -32,6 +33,8 @@ pub fn all() -> Vec<Box<dyn Addon>> {
         Box::new(antigravity::question_form::QuestionForm::default()),
         Box::new(codex::stop_ends_commands::StopEndsCommands::default()),
         Box::new(codex::question_needs_you::QuestionNeedsYou::default()),
+        Box::new(opencode::subagent_sessions::SubagentSessions::default()),
+        Box::new(opencode::steer_while_busy::SteerWhileBusy::default()),
     ]
 }
 
@@ -70,12 +73,16 @@ mod tests {
         }
     }
 
+    /// The addons of one harness that change the daemon's greeting, and so apply to an agent
+    /// that has not said what it is yet.
+    const GREETERS: &[&str] = &["opencode.subagent-sessions"];
+
     #[test]
     fn an_addon_of_one_harness_applies_to_that_harness_only() {
         let agent = |harness: Option<&'static str>| testing::agent("a", harness, None);
         for addon in all() {
             let scope = addon.info().id.split_once('.').unwrap().0;
-            for harness in ["claude", "pi", "antigravity", "codex"] {
+            for harness in ["claude", "pi", "antigravity", "codex", "opencode"] {
                 let applies = addon.applies(&agent(Some(harness)));
                 if scope != "acp" {
                     assert_eq!(
@@ -87,7 +94,17 @@ mod tests {
                 }
             }
             if scope != "acp" {
-                assert!(!addon.applies(&agent(None)), "{}", addon.info().id);
+                // An agent whose adapter has not said its name: only while `initialize` passes,
+                // which an addon that has to change the greeting sees this way.
+                let unnamed = testing::agent("a", None, None);
+                assert_eq!(
+                    addon.applies(&unnamed),
+                    GREETERS.contains(&addon.info().id),
+                    "{}",
+                    addon.info().id
+                );
+                let another = testing::agent("a", None, Some("another-adapter"));
+                assert!(!addon.applies(&another), "{}", addon.info().id);
             }
         }
     }

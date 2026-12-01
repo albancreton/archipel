@@ -1,0 +1,9 @@
+# opencode-v2/interrupt
+# prompt: Run this exact local command and wait for it: node -e "setTimeout(() => console.log('late'), 30000)"  Do not answer until it completes.
+
+[user] Run this exact local command and wait for it: node -e "setTimeout(() => console.log('late'), 30000)"  Do not answer until it completes.
+[thought] The user wants me to run a command that takes 30 seconds. The shell tool has a default timeout of 120000ms, so it will complete. Let me run it.
+[tool execute failed] node -e "setTimeout(() => console.log('late'), 30000)"
+    = [no output; output file: /Users/dev/.local/share/opencode/shell/924c55960c258546c359b01aec216eb3d0b3fd14/sh_22ee94ca8001pv6K50DMYAvMfL.out]⏎⏎Command interrupted by the user (shell ID: sh_22ee94ca8001p… (+15 chars)
+-- state: idle cancelled background=0
+-- title: Wait for 30-second Node command

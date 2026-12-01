@@ -770,7 +770,7 @@
         },
         {
           "target": "request",
-          "id": "eb449f60-7072-4a12-879f-69b455376e20#37"
+          "id": "eb449f60-7072-4a12-879f-69b455376e20#38"
         },
         {
           "target": "agentMessage",
@@ -778,7 +778,7 @@
         }
       ],
       "requests": {
-        "eb449f60-7072-4a12-879f-69b455376e20#37": {
+        "eb449f60-7072-4a12-879f-69b455376e20#38": {
           "method": "session/request_permission",
           "params": {
             "sessionId": "eb449f60-7072-4a12-879f-69b455376e20",

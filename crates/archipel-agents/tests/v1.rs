@@ -1,11 +1,12 @@
 //! An adapter whose ACP version is not known: asked, then passed through (v2) or translated (v1).
 //!
-//! The v1 adapters here are `pi-acp`, replayed from its recordings without the Pi profile, and
-//! Antigravity's `agy acp`, so what is checked is the translation every v1 adapter gets.
+//! The v1 adapters here are `pi-acp`, replayed from its recordings without the Pi profile,
+//! Antigravity's `agy acp` and OpenCode's `opencode acp`, so what is checked is the translation
+//! every v1 adapter gets.
 //!
-//! The v2 conversations made from Antigravity's are stored in
-//! `dev/testdata/transcripts/antigravity-v2`, where the core's tests treat them like any other
-//! recording. Set `UPDATE_VECTORS=1` to rewrite them.
+//! The v2 conversations made from Antigravity's and OpenCode's are stored in
+//! `dev/testdata/transcripts/antigravity-v2` and `opencode-v2`, where the core's tests treat them
+//! like any other recording. Set `UPDATE_VECTORS=1` to rewrite them.
 
 mod common;
 
@@ -59,13 +60,19 @@ impl Launcher for ByHand {
 async fn a_v1_adapter_is_translated_without_being_told_so() {
     let rewrite = std::env::var_os("UPDATE_VECTORS").is_some();
     let mut stale = Vec::new();
+    // Pi's translations are not stored: the Pi profile makes its v2 sessions.
     let all = recordings("pi-v1", 12)
         .into_iter()
-        .map(|recording| (false, recording))
+        .map(|recording| (None, recording))
         .chain(
             recordings("antigravity-v1", 14)
                 .into_iter()
-                .map(|recording| (true, recording)),
+                .map(|recording| (Some("antigravity-v2"), recording)),
+        )
+        .chain(
+            recordings("opencode-v1", 14)
+                .into_iter()
+                .map(|recording| (Some("opencode-v2"), recording)),
         );
     for (stored, (name, recording)) in all {
         let fake = Fake {
@@ -76,9 +83,12 @@ async fn a_v1_adapter_is_translated_without_being_told_so() {
         // `play` greets in v2 and checks that the answer is in v2.
         play(&mut daemon, &recording, false).await;
 
+        // Only ACP's own updates: an adapter's notifications of its own (OpenCode's
+        // `opencode/session/child_update`) pass as they are.
         let updates: Vec<&Value> = daemon
             .received
             .iter()
+            .filter(|message| message["method"] == "session/update")
             .map(|message| &message["params"]["update"])
             .filter(|update| update["sessionUpdate"].is_string())
             .collect();
@@ -141,21 +151,21 @@ async fn a_v1_adapter_is_translated_without_being_told_so() {
                 }
             }
         }
-        if !stored {
+        let Some(folder) = stored else {
             continue;
-        }
-        let path = testdata().join(format!("transcripts/antigravity-v2/{name}.ndjson"));
+        };
+        let path = testdata().join(format!("transcripts/{folder}/{name}.ndjson"));
         let produced = daemon.transcript(&recording, "archipel's v1 translation");
         if rewrite {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, &produced).unwrap();
         } else if fs::read_to_string(&path).ok().as_deref() != Some(produced.as_str()) {
-            stale.push(name);
+            stale.push(format!("{folder}/{name}"));
         }
     }
     assert!(
         stale.is_empty(),
-        "the translation of {stale:?} differs from dev/testdata/transcripts/antigravity-v2; run with UPDATE_VECTORS=1 and review the diff"
+        "the translation of {stale:?} differs from what dev/testdata/transcripts holds; run with UPDATE_VECTORS=1 and review the diff"
     );
 }
 
@@ -184,10 +194,13 @@ async fn an_adapter_that_refuses_the_v2_greeting_is_greeted_again_in_v1() {
     let hello = json!({"jsonrpc": "2.0", "id": "hi", "method": "initialize", "params": {"protocolVersion": 2, "info": {"name": "test"}}});
     daemon.tx.send(hello.clone()).await.unwrap();
 
+    let mut either_way = hello.clone();
+    either_way["params"]["clientCapabilities"] =
+        json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false});
     assert_eq!(
         next(&mut theirs).await,
-        Some(hello),
-        "first as the daemon said it"
+        Some(either_way),
+        "first as the daemon said it, readable in v1 too"
     );
     let refusal = json!({"jsonrpc": "2.0", "id": "hi", "error": {"code": -32602, "message": "clientCapabilities: required"}});
     theirs.tx.send(refusal).await.unwrap();
@@ -278,6 +291,112 @@ async fn an_adapter_said_to_speak_v1_is_greeted_in_v1() {
     let answer = next(&mut daemon).await.unwrap();
     assert_eq!(answer["id"], json!(1));
     assert_eq!(answer["error"]["message"], json!("Authentication required"));
+}
+
+#[tokio::test]
+async fn a_v1_adapter_is_offered_forms_and_asks_with_them() {
+    let offered = json!({"elicitation": {"form": {}}, "_meta": {"x/flag": true}});
+    for protocol in [None, Some(1)] {
+        let (adapter, mut theirs) = by_hand();
+        let mut acp = acp(adapter);
+        acp.protocol = protocol;
+        let mut daemon = acp.launch().unwrap().link;
+        let hello = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+                           "params": {"protocolVersion": 2, "capabilities": offered}});
+        daemon.tx.send(hello).await.unwrap();
+        let greeting = next(&mut theirs).await.unwrap();
+        // Where a v1 adapter reads them, whichever version it is greeted in.
+        let v1 = &greeting["params"]["clientCapabilities"];
+        assert_eq!(v1["elicitation"], offered["elicitation"], "{protocol:?}");
+        assert_eq!(v1["_meta"], offered["_meta"], "{protocol:?}");
+        assert_eq!(v1["terminal"], json!(false), "{protocol:?}");
+        if protocol.is_none() {
+            assert_eq!(
+                greeting["params"]["capabilities"], offered,
+                "and as v2 has them"
+            );
+        }
+        let welcome = json!({"protocolVersion": 1, "agentCapabilities": {}});
+        theirs
+            .tx
+            .send(json!({"jsonrpc": "2.0", "id": greeting["id"], "result": welcome}))
+            .await
+            .unwrap();
+        next(&mut daemon).await.unwrap();
+
+        // The adapter asks with a form: it reaches the daemon, and the answer comes back.
+        let form = json!({"mode": "form", "sessionId": "s", "message": "Questions",
+                          "requestedSchema": {"type": "object", "properties": {}}});
+        theirs
+            .tx
+            .send(
+                json!({"jsonrpc": "2.0", "id": 0, "method": "elicitation/create", "params": form}),
+            )
+            .await
+            .unwrap();
+        let asked = next(&mut daemon).await.unwrap();
+        assert_eq!(asked["method"], json!("elicitation/create"));
+        assert_eq!(asked["params"], form);
+        let accepted = json!({"action": "accept", "content": {"q0": "Red"}});
+        daemon
+            .tx
+            .send(json!({"jsonrpc": "2.0", "id": asked["id"], "result": accepted}))
+            .await
+            .unwrap();
+        let answered = next(&mut theirs).await.unwrap();
+        assert_eq!(answered["id"], json!(0));
+        assert_eq!(answered["result"], accepted);
+    }
+}
+
+#[tokio::test]
+async fn a_turn_waits_for_the_user_while_the_adapter_asks() {
+    let (mut daemon, mut theirs, _) =
+        greeted(json!({"protocolVersion": 1, "agentCapabilities": {}})).await;
+    let prompt = json!({"sessionId": "s", "prompt": [{"type": "text", "text": "go"}]});
+    let asked = ask(&mut daemon, &mut theirs, 1, "session/prompt", prompt).await;
+    let state = |message: &Value| {
+        message["params"]["update"]["state"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    let mut states = Vec::new();
+    // The answer to the prompt, the user's message, running.
+    for _ in 0..3 {
+        states.extend(state(&next(&mut daemon).await.unwrap()));
+    }
+    for (number, method) in [(7, "session/request_permission"), (8, "elicitation/create")] {
+        let params = json!({"sessionId": "s", "options": [], "toolCall": {"toolCallId": "t"}});
+        theirs
+            .tx
+            .send(json!({"jsonrpc": "2.0", "id": number, "method": method, "params": params}))
+            .await
+            .unwrap();
+    }
+    // Waiting is said once, before the first request reaches the daemon.
+    let mut requests = Vec::new();
+    while requests.len() < 2 {
+        let message = next(&mut daemon).await.unwrap();
+        if message["method"] == "session/update" {
+            states.extend(state(&message));
+        } else {
+            assert_eq!(states.last().map(String::as_str), Some("requires_action"));
+            requests.push(message);
+        }
+    }
+    // Running again once both are answered, not before.
+    for request in &requests {
+        daemon
+            .tx
+            .send(json!({"jsonrpc": "2.0", "id": request["id"], "result": {}}))
+            .await
+            .unwrap();
+        next(&mut theirs).await.unwrap();
+    }
+    states.extend(state(&next(&mut daemon).await.unwrap()));
+    answer(&mut theirs, &asked, json!({"stopReason": "end_turn"})).await;
+    states.extend(state(&next(&mut daemon).await.unwrap()));
+    assert_eq!(states, ["running", "requires_action", "running", "idle"]);
 }
 
 #[tokio::test]

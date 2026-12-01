@@ -2,7 +2,7 @@
 
 Build your own app around terminal coding agents.
 
-Claude Code, Codex, Pi and the other coding harnesses each come with their own interface: a terminal UI, an IDE panel, a web page. archipel lets you make yours. It runs the harnesses for you and gives your app their agent loop as structured content: messages, reasoning, tool calls with their diffs and command output, approvals, questions, plans, todos and subagents. Your app draws them and answers them, on the same machine or from another one.
+Claude Code, Codex, OpenCode, Pi and the other coding harnesses each come with their own interface: a terminal UI, an IDE panel, a web page. archipel lets you make yours. It runs the harnesses for you and gives your app their agent loop as structured content: messages, reasoning, tool calls with their diffs and command output, approvals, questions, plans, todos and subagents. Your app draws them and answers them, on the same machine or from another one.
 
 What [libghostty](https://ghostty.org) is to a terminal, archipel tries to be to coding-agent chat: the hard part done once, with thin apps on top, whether in Swift, React, Electron, React Native or Rust.
 
@@ -13,7 +13,8 @@ What [libghostty](https://ghostty.org) is to a terminal, archipel tries to be to
  │ (SwiftUI kit)  │  │  local      │ logs every update │──ACP───▶│ Codex        │
  ├────────────────┤  ├─ socket ───▶│ keeps sessions    │──ACP───▶│ Pi           │
  │ Electron / web │  │  or SSH     │   alive           │──ACP───▶│ Antigravity  │
- │ (React kit)    │  │             │ fixes what each   │──ACP───▶│ any ACP      │
+ │ (React kit)    │  │             │ fixes what each   │──ACP───▶│ OpenCode     │
+ │                │  │             │                   │──ACP───▶│ any ACP      │
  ├────────────────┤  │             │   harness gets    │         │   adapter    │
  │ GPUI, CLI, …   │──┘             │   wrong (addons)  │         └──────────────┘
  └────────────────┘                └───────────────────┘
@@ -38,6 +39,7 @@ What [libghostty](https://ghostty.org) is to a terminal, archipel tries to be to
 | Codex | `npm install -g @agentclientprotocol/codex-acp`, one line of config | Two addons make it behave like the others on interrupts and questions |
 | Pi | `pi-acp`, one line of config | One process per session, stopped when idle. No approvals or questions in Pi itself |
 | Antigravity | `agy acp`, one line of config | Addons turn its plain tool calls into plans, subagents, questions and terminals |
+| OpenCode | `opencode acp`, one line of config | Approvals, questions as forms, subagents in sessions of their own and messages during a turn (two addons), delete. Asks before a command only where its `permission` config says so |
 | Any other ACP adapter | One line of config | ACP v1 adapters are translated to v2 |
 
 Not every harness can do everything; `client.agents()` reports what each one can, so an app shows only the buttons that work.

@@ -1,7 +1,8 @@
-//! The daemon program with recorded sessions of Antigravity, Codex and Pi and the addons it
-//! ships for them: what an app is sent when Antigravity keeps steps, starts a subagent, runs
-//! a command and asks a question, that a turn of Codex waits while its question is open,
-//! and that what Pi says about itself does not reach an app.
+//! The daemon program with recorded sessions of Antigravity, Codex, OpenCode and Pi and the
+//! addons it ships for them: what an app is sent when Antigravity keeps steps, starts a
+//! subagent, runs a command and asks a question, that a turn of Codex waits while its
+//! question is open, that an OpenCode subagent is a session of its own, and that what Pi says
+//! about itself does not reach an app.
 
 use archipel_transport::{Link, local};
 use serde_json::{Value, json};
@@ -99,6 +100,12 @@ impl Seen {
 /// message that follows it is the answer: the addon sends it for an accepted form, and
 /// nobody does for a declined one, so the app leaves it out.
 async fn play(scenario: &str, form: Value) -> Seen {
+    play_until(scenario, form, |_| true).await
+}
+
+/// [`play`], then reads on until a message is `wanted`: what the agent says after its last
+/// turn, such as an OpenCode subagent that ends later.
+async fn play_until(scenario: &str, form: Value, wanted: impl Fn(&Value) -> bool) -> Seen {
     // A short name: the socket's path inside it has a length limit.
     static HOMES: AtomicUsize = AtomicUsize::new(0);
     let number = HOMES.fetch_add(1, Ordering::SeqCst);
@@ -163,6 +170,9 @@ async fn play(scenario: &str, form: Value) -> Seen {
                 break;
             }
         }
+    }
+    while !seen.messages.iter().any(&wanted) {
+        seen.messages.push(next(&mut app).await);
     }
     let _ = fs::remove_dir_all(&home);
     seen
@@ -338,6 +348,96 @@ async fn a_turn_of_codex_waits_for_the_user_while_its_question_is_open() {
         seen.messages[waits]["params"]["update"]["_meta"]["archipel"],
         json!({"origin": "addon", "addon": "codex.question-needs-you"})
     );
+}
+
+#[tokio::test]
+async fn an_opencode_subagent_is_a_session_of_its_own_until_it_is_done() {
+    let ended = |message: &Value| {
+        let update = &message["params"]["update"];
+        update["sessionUpdate"] == "subagent_update" && update["state"]["state"] == "idle"
+    };
+    let seen = play_until("opencode-v2/subagent", accept(), ended).await;
+    let subagents = seen.of_kind("subagent_update");
+    assert_eq!(subagents[0].0, seen.session);
+    assert_eq!(subagents[0].1["title"], "Read package.json name field");
+    assert_eq!(subagents[0].1["description"], "general");
+    assert_eq!(subagents[0].1["state"]["state"], "running");
+    assert_eq!(
+        subagents[0].1["_meta"]["archipel"],
+        json!({"origin": "addon", "addon": "opencode.subagent-sessions"})
+    );
+    let child = subagents[0].1["sessionId"].as_str().unwrap();
+    // It is done after the turn that started it, as OpenCode's subagents work on.
+    let last = subagents.last().unwrap().1;
+    assert_eq!(last["state"]["stopReason"], "end_turn");
+    let turn_over = seen
+        .messages
+        .iter()
+        .position(|message| message["params"]["update"]["state"] == "idle")
+        .unwrap();
+    let done = seen.messages.iter().position(ended).unwrap();
+    assert!(turn_over < done);
+    // What it did and said is in its own session, and the tool call is gone.
+    let own: Vec<&Value> = seen
+        .updates()
+        .into_iter()
+        .filter(|(session, _)| *session == child)
+        .map(|(_, update)| update)
+        .collect();
+    assert!(
+        own.iter()
+            .any(|update| update["sessionUpdate"] == "session_message")
+    );
+    assert!(
+        own.iter()
+            .any(|update| update["sessionUpdate"] == "tool_call_update")
+    );
+    assert!(
+        own.iter()
+            .any(|update| update["content"]["text"] == "acp-probe")
+    );
+    assert_eq!(seen.tool_calls_named("subagent"), 0);
+    assert!(
+        !seen
+            .messages
+            .iter()
+            .any(|message| message["method"] == "opencode/session/child_update"),
+        "OpenCode's own notifications do not reach an app"
+    );
+}
+
+#[tokio::test]
+async fn an_opencode_question_is_a_form_the_turn_waits_on() {
+    let seen = play(
+        "opencode-v2/question",
+        json!({"action": "accept", "content": {"q0": "Red"}}),
+    )
+    .await;
+    let asked = |message: &Value| message["method"] == "elicitation/create";
+    let form = seen
+        .messages
+        .iter()
+        .find(|message| asked(message))
+        .expect("the question");
+    // The adapter's own form, with its choices.
+    assert_eq!(
+        form["params"]["requestedSchema"]["properties"]["q0"]["oneOf"][0]["const"],
+        "Red"
+    );
+    assert!(
+        form["params"]["_meta"]["archipel"].get("origin").is_none(),
+        "not an addon's: {form}"
+    );
+    assert_eq!(
+        seen.states(),
+        ["running", "requires_action", "running", "idle"]
+    );
+    let answer: Vec<&Value> = seen
+        .of_kind("agent_message_chunk")
+        .into_iter()
+        .map(|(_, update)| &update["content"]["text"])
+        .collect();
+    assert_eq!(answer, [&json!("Red")]);
 }
 
 #[tokio::test]

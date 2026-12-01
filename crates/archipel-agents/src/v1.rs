@@ -21,6 +21,8 @@
 //! | settings are set one at a time, in a session | also taken with `session/new` and `session/resume`, and set once the session is up |
 //! | no way to ask for the settings without a session | `session/options` answers with those the last new session started with, once there was one |
 //! | `session/fork` answers in the v1 shape | answers like `session/new` |
+//! | a turn that waits for an approval or a question says nothing of it | `state_update` `requires_action` while one is open, then `running` |
+//! | reads the client's capabilities in `clientCapabilities`, also from a v2 greeting it answers in v1 | the daemon's `elicitation` and `_meta` are offered there too, so a question can be a form (`elicitation/create`, passed on as it is) |
 //!
 //! The parts of the translation are public, so that a profile for one harness (see
 //! [`crate::pi`]) can add what is particular to it and reuse the rest.
@@ -134,11 +136,44 @@ pub(crate) fn update(session: &str, update: Value) -> Value {
 /// an adapter, so it offers neither.
 #[must_use]
 pub fn hello() -> Value {
+    hello_offering(&Value::Null)
+}
+
+/// [`hello`], offering what the daemon's v2 `initialize` params offer where v1 has a place for
+/// it: forms and links to ask the user with (`elicitation`, unstable in v1), and `_meta`.
+#[must_use]
+pub fn hello_offering(v2: &Value) -> Value {
     json!({
         "protocolVersion": 1,
         "clientInfo": {"name": "archipel", "version": env!("CARGO_PKG_VERSION")},
-        "clientCapabilities": {"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false},
+        "clientCapabilities": client_capabilities(v2),
     })
+}
+
+/// The daemon's v2 capabilities as v1's `clientCapabilities`.
+fn client_capabilities(v2: &Value) -> Value {
+    let mut offered =
+        json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false});
+    for key in ["elicitation", "_meta"] {
+        if let Some(value) = v2.pointer(&format!("/capabilities/{key}")) {
+            offered[key] = value.clone();
+        }
+    }
+    offered
+}
+
+/// The daemon's v2 `initialize` as it is sent to an adapter whose version is not known: as the
+/// daemon said it, and with the same capabilities where a v1 adapter reads them. An adapter
+/// may answer a v2 greeting in v1, and it then reads the greeting as v1: without this, it
+/// would not know that the daemon can ask the user with forms. v2 adapters ignore the key.
+fn either_way(mut greeting: Value) -> Value {
+    if let Some(params) = greeting
+        .get_mut("params")
+        .filter(|params| params.is_object())
+    {
+        params["clientCapabilities"] = client_capabilities(params);
+    }
+    greeting
 }
 
 /// A v1 `initialize` result in the v2 shape. `name` is used when the adapter does not say
@@ -389,6 +424,9 @@ pub struct Session {
     pub cwd: String,
     /// Prompts sent whose turn has not ended.
     pub outstanding: usize,
+    /// Requests of the user that the adapter made and nobody answered yet: an approval, a
+    /// question.
+    waiting: usize,
     /// The run of chunks being streamed: its kind and the `messageId` given to it.
     stream: Option<(String, String)>,
     /// The session's config options as last heard, in the v2 shape.
@@ -442,6 +480,8 @@ impl Session {
         }
         if self.outstanding == 0 {
             self.stream = None;
+            // What the turn asked and nobody answered went with it.
+            self.waiting = 0;
             let mut state =
                 json!({"sessionUpdate": "state_update", "state": "idle", "background": []});
             if let Some(reason) = answer.and_then(|answer| answer.get("stopReason")) {
@@ -452,8 +492,31 @@ impl Session {
         updates
     }
 
+    /// The adapter asks the user something. A running turn now waits for the answer, which
+    /// v2 says and v1 leaves unsaid.
+    pub fn asked(&mut self) -> Vec<Value> {
+        self.waiting += 1;
+        self.turn_state(self.waiting == 1, "requires_action")
+    }
+
+    /// The user answered one of the adapter's requests. Once none is open, a turn that is
+    /// still running is said to run again.
+    pub fn answered(&mut self) -> Vec<Value> {
+        let was = self.waiting;
+        self.waiting = self.waiting.saturating_sub(1);
+        self.turn_state(was == 1, "running")
+    }
+
+    fn turn_state(&self, changed: bool, state: &str) -> Vec<Value> {
+        if !changed || self.outstanding == 0 {
+            return Vec::new();
+        }
+        vec![json!({"sessionUpdate": "state_update", "state": state, "background": []})]
+    }
+
     /// The adapter went away. Says so if a turn was running.
     pub fn interrupted(&mut self, why: &str) -> Vec<Value> {
+        self.waiting = 0;
         self.stream = None;
         if std::mem::take(&mut self.outstanding) == 0 {
             return Vec::new();
@@ -638,10 +701,11 @@ async fn run(mut daemon: Link, mut adapter: Link, known_v1: bool, ids: Ids) {
         return;
     };
     let mut greeted_in_v1 = known_v1;
+    let offered = first.get("params").cloned().unwrap_or(Value::Null);
     let greeting = if known_v1 {
-        json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": hello()})
+        json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": hello_offering(&offered)})
     } else {
-        first
+        either_way(first)
     };
     if adapter.tx.send(greeting).await.is_err() {
         return;
@@ -660,7 +724,7 @@ async fn run(mut daemon: Link, mut adapter: Link, known_v1: bool, ids: Ids) {
                     // refuse the version or the shape of the request, so ask once more.
                     greeted_in_v1 = true;
                     refused_in_v2 = text(&message, "/error/message").map(str::to_owned);
-                    let again = json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": hello()});
+                    let again = json!({"jsonrpc": "2.0", "id": id, "method": "initialize", "params": hello_offering(&offered)});
                     if adapter.tx.send(again).await.is_err() {
                         return;
                     }
@@ -867,8 +931,9 @@ struct Translator {
     /// looked at again when that is done, well or not.
     held: HashMap<String, Vec<Value>>,
     calls: HashMap<u64, Call>,
-    /// Requests passed from the adapter to the daemon: our id, and the adapter's.
-    asks: HashMap<String, Value>,
+    /// Requests passed from the adapter to the daemon: our id, and the adapter's with the
+    /// session it asks about when it asks the user.
+    asks: HashMap<String, (Value, Option<String>)>,
     next: u64,
     /// The adapter said that the user must sign in, and nothing has worked since.
     logged_out: bool,
@@ -1127,8 +1192,12 @@ impl Translator {
             (Some(_), None) => self.tell(message),
             // The daemon answers a request that the adapter made.
             (None, Some(id)) => {
-                if let Some(theirs) = id.as_str().and_then(|id| self.asks.remove(id)) {
+                if let Some((theirs, session)) = id.as_str().and_then(|id| self.asks.remove(id)) {
                     self.tell(relay(&theirs, &message));
+                    if let Some(session) = session {
+                        let updates = self.sessions.entry(session.clone()).or_default().answered();
+                        self.emit(&session, updates);
+                    }
                 }
             }
             (None, None) => {}
@@ -1171,7 +1240,16 @@ impl Translator {
             (Some(method), Some(id)) => {
                 self.next += 1;
                 let ask = format!("v1-ask-{}", self.next);
-                self.asks.insert(ask.clone(), id.clone());
+                // A request of the user: the session's turn waits for it.
+                let of_user = matches!(method, "session/request_permission" | "elicitation/create");
+                let session = text(&params, "/sessionId")
+                    .filter(|_| of_user)
+                    .map(str::to_owned);
+                self.asks.insert(ask.clone(), (id.clone(), session.clone()));
+                if let Some(session) = &session {
+                    let updates = self.sessions.entry(session.clone()).or_default().asked();
+                    self.emit(session, updates);
+                }
                 let params = match method {
                     "session/request_permission" => {
                         let session = text(&params, "/sessionId").unwrap_or_default().to_owned();

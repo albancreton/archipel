@@ -1,0 +1,8 @@
+# opencode-v2/thinking
+# prompt: Think carefully step by step about whether 391 is prime, then answer in one short sentence.
+
+[user] Think carefully step by step about whether 391 is prime, then answer in one short sentence.
+[thought] We need answer whether 391 prime. Factor: sqrt 391 ≈19.77. Test primes 2 no,3 sum13 no,5 no,7: 7*55=385 remainder6. 11:11*35=385 rem6. 13:13*30=390 rem1. 17:17*23=391 yes =17*23. Not prime. Need one s… (+14 chars)
+[assistant] 391 is not prime: it equals 17 × 23.
+-- state: idle end_turn background=0
+-- title: Whether 391 is prime

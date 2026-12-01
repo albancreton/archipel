@@ -107,7 +107,7 @@ export const scenarios: Scenario[] = [
   {
     name: "settings.listed",
     about: "Which settings does a new session report, before any message?",
-    agents: ["claude", "pi", "antigravity", "codex"],
+    agents: ["claude", "pi", "antigravity", "codex", "opencode"],
     cost: "free",
     async run(t) {
       const session = await t.session(await t.app());
@@ -123,7 +123,7 @@ export const scenarios: Scenario[] = [
   {
     name: "settings.switch",
     about: "Does a changed setting show in the session, and do the effort choices depend on the model?",
-    agents: ["claude", "pi", "antigravity", "codex"],
+    agents: ["claude", "pi", "antigravity", "codex", "opencode"],
     cost: "free",
     async run(t) {
       const session = await t.session(await t.app());
@@ -157,7 +157,7 @@ export const scenarios: Scenario[] = [
   {
     name: "settings.rejects_unknown",
     about: "What happens when an app sets a value the agent does not offer?",
-    agents: ["claude", "pi", "antigravity", "codex"],
+    agents: ["claude", "pi", "antigravity", "codex", "opencode"],
     cost: "free",
     async run(t) {
       const session = await t.session(await t.app());
@@ -186,14 +186,14 @@ export const scenarios: Scenario[] = [
   {
     name: "reopen.keeps_settings",
     about: "After the daemon restarts, does a session continue with the model, effort and mode the user chose?",
-    agents: ["claude", "pi", "antigravity", "codex"],
+    agents: ["claude", "pi", "antigravity", "codex", "opencode"],
     cost: "turn",
     run: (t, shared) => reopen(t, shared, {}),
   },
   {
     name: "reopen.keeps_settings.unaided",
     about: "The same without the addon `acp.restore-settings`: what the harness does by itself. When this starts to keep the settings, the addon can go.",
-    agents: ["claude", "pi", "antigravity", "codex"],
+    agents: ["claude", "pi", "antigravity", "codex", "opencode"],
     cost: "turn",
     async run(t, shared) {
       try {
@@ -206,7 +206,7 @@ export const scenarios: Scenario[] = [
   {
     name: "session.empty",
     about: "Does a session that never got a message leave an entry in the harness's own list?",
-    agents: ["claude", "codex"],
+    agents: ["claude", "codex", "opencode"],
     cost: "free",
     async run(t) {
       const session = await t.session(await t.app());
@@ -218,7 +218,7 @@ export const scenarios: Scenario[] = [
   {
     name: "session.options",
     about: "Can the settings be read without a session, and for an existing session without opening it?",
-    agents: ["claude", "codex"],
+    agents: ["claude", "codex", "opencode"],
     cost: "free",
     async run(t, shared) {
       const adapter = await t.adapter();
@@ -257,7 +257,7 @@ export const scenarios: Scenario[] = [
   {
     name: "session.initial_settings",
     about: "Does a new session start with the settings chosen before it existed (`configOptions` of `session/new`)?",
-    agents: ["claude", "pi", "antigravity", "codex"],
+    agents: ["claude", "pi", "antigravity", "codex", "opencode"],
     cost: "free",
     async run(t) {
       const app = await t.app();
@@ -277,7 +277,7 @@ export const scenarios: Scenario[] = [
   {
     name: "session.rename_delete",
     about: "Can a session be renamed and deleted, at the adapter and through the daemon?",
-    agents: ["claude", "codex"],
+    agents: ["claude", "codex", "opencode"],
     cost: "free",
     async run(t) {
       const adapter = await t.adapter();
@@ -300,7 +300,7 @@ export const scenarios: Scenario[] = [
   {
     name: "session.rename_used",
     about: "Renaming a session that has a turn: who learns the new title, and does it last?",
-    agents: ["claude", "pi", "antigravity", "codex"],
+    agents: ["claude", "pi", "antigravity", "codex", "opencode"],
     cost: "turn",
     async run(t) {
       const adapter = await t.adapter();
@@ -344,7 +344,7 @@ export const scenarios: Scenario[] = [
   {
     name: "prompt.attachments",
     about: "What does the agent do with a picture, a linked file and a file sent with its content?",
-    agents: ["claude", "pi", "antigravity", "codex"],
+    agents: ["claude", "pi", "antigravity", "codex", "opencode"],
     cost: "turn",
     async run(t) {
       const app = await t.app();
@@ -376,7 +376,7 @@ export const scenarios: Scenario[] = [
   {
     name: "todos.listed",
     about: "When the agent keeps a todo list, what reaches an app: a list with entries, or only tool calls?",
-    agents: ["claude", "pi", "antigravity", "codex"],
+    agents: ["claude", "pi", "antigravity", "codex", "opencode"],
     cost: "turn",
     async run(t) {
       const look = async (suffix: string) => {
@@ -399,7 +399,7 @@ export const scenarios: Scenario[] = [
   {
     name: "subagent.shown",
     about: "When the agent starts a subagent, what reaches an app: a subagent with its task, or only a tool call?",
-    agents: ["claude", "antigravity", "codex"],
+    agents: ["claude", "antigravity", "codex", "opencode"],
     cost: "turn",
     async run(t) {
       const look = async (suffix: string) => {
@@ -418,12 +418,13 @@ export const scenarios: Scenario[] = [
       };
       await look("");
       if (t.id === "antigravity") await unaided(t, ["antigravity.subagent-item"], () => look("Unaided"));
+      if (t.id === "opencode") await unaided(t, ["opencode.subagent-sessions"], () => look("Unaided"));
     },
   },
   {
     name: "question.asked",
     about: "When the agent asks the user a question with options, does it reach an app as a form, and does the answer reach the agent?",
-    agents: ["claude", "antigravity", "codex"],
+    agents: ["claude", "antigravity", "codex", "opencode"],
     cost: "turn",
     async run(t) {
       const look = async (suffix: string) => {
@@ -464,7 +465,7 @@ export const scenarios: Scenario[] = [
   {
     name: "approval.answered",
     about: "An approval is refused, then allowed: what happens to the command, and what does the session show?",
-    agents: ["claude", "antigravity", "codex"],
+    agents: ["claude", "antigravity", "codex", "opencode"],
     cost: "turn",
     async run(t) {
       const session = await t.session(await t.app());
@@ -499,7 +500,7 @@ export const scenarios: Scenario[] = [
   {
     name: "approval.two_apps",
     about: "Two apps answer the same approval at the same moment, one yes and one no: does one answer win for both?",
-    agents: ["claude", "antigravity", "codex"],
+    agents: ["claude", "antigravity", "codex", "opencode"],
     cost: "turn",
     async run(t) {
       const [first, second] = [await t.app(), await t.app()];
@@ -534,7 +535,7 @@ export const scenarios: Scenario[] = [
   {
     name: "sessions.concurrent",
     about: "Three sessions run a turn at the same time: does each get its own answer?",
-    agents: ["claude", "pi", "antigravity", "codex"],
+    agents: ["claude", "pi", "antigravity", "codex", "opencode"],
     cost: "turn",
     async run(t) {
       const app = await t.app();
@@ -553,7 +554,7 @@ export const scenarios: Scenario[] = [
   {
     name: "session.mcp_server",
     about: "An MCP server given when the session is created: can the agent call its tool?",
-    agents: ["claude", "pi", "antigravity", "codex"],
+    agents: ["claude", "pi", "antigravity", "codex", "opencode"],
     cost: "turn",
     async run(t) {
       const app = await t.app();
@@ -576,7 +577,7 @@ export const scenarios: Scenario[] = [
   {
     name: "session.fork",
     about: "A copy of a session: does it know the history, and is the original left alone?",
-    agents: ["claude", "pi", "antigravity", "codex"],
+    agents: ["claude", "pi", "antigravity", "codex", "opencode"],
     cost: "turn",
     async run(t) {
       const app = await t.app();
@@ -602,7 +603,7 @@ export const scenarios: Scenario[] = [
   {
     name: "background.listed",
     about: "A command left running after the turn: does the session list it, and stop listing it when it ends?",
-    agents: ["claude", "pi", "antigravity", "codex"],
+    agents: ["claude", "pi", "antigravity", "codex", "opencode"],
     cost: "turn",
     async run(t) {
       const session = await t.session(await t.app());
@@ -629,7 +630,7 @@ export const scenarios: Scenario[] = [
   {
     name: "attach.late",
     about: "An app that attaches during a turn, and one that attaches after it: do they end with what the first app has?",
-    agents: ["claude", "pi", "antigravity", "codex"],
+    agents: ["claude", "pi", "antigravity", "codex", "opencode"],
     cost: "turn",
     async run(t) {
       const [first, second, third] = [await t.app(), await t.app(), await t.app()];
@@ -653,7 +654,7 @@ export const scenarios: Scenario[] = [
   {
     name: "compact.command",
     about: "The user asks to compact the conversation: does an item say so, and does the session still know what was said?",
-    agents: ["claude", "pi", "antigravity", "codex"],
+    agents: ["claude", "pi", "antigravity", "codex", "opencode"],
     cost: "turn",
     async run(t) {
       const session = await t.session(await t.app());
@@ -669,7 +670,7 @@ export const scenarios: Scenario[] = [
   {
     name: "turn.interrupt",
     about: "Does stopping a running turn end it, and how does the session say so?",
-    agents: ["claude", "pi", "antigravity", "codex"],
+    agents: ["claude", "pi", "antigravity", "codex", "opencode"],
     cost: "turn",
     async run(t) {
       const session = await t.session(await t.app());
@@ -691,7 +692,7 @@ export const scenarios: Scenario[] = [
   {
     name: "turn.interrupt_command",
     about: "Stopping a turn while its command runs: does the command stop too, or go on by itself?",
-    agents: ["claude", "antigravity", "codex"],
+    agents: ["claude", "antigravity", "codex", "opencode"],
     cost: "turn",
     async run(t) {
       const look = async (suffix: string) => {
@@ -723,7 +724,7 @@ export const scenarios: Scenario[] = [
   {
     name: "turn.message_while_busy",
     about: "What happens to a message sent while a turn runs? Does anything the harness says about its queue reach the app as the agent's words?",
-    agents: ["claude", "pi", "antigravity", "codex"],
+    agents: ["claude", "pi", "antigravity", "codex", "opencode"],
     cost: "turn",
     async run(t) {
       const look = async (suffix: string) => {
@@ -747,12 +748,13 @@ export const scenarios: Scenario[] = [
       };
       await look("");
       if (t.id === "pi") await unaided(t, ["pi.own-notices", "pi.queue-data"], () => look("Unaided"));
+      if (t.id === "opencode") await unaided(t, ["opencode.steer-while-busy"], () => look("Unaided"));
     },
   },
   {
     name: "shell.output_streams",
     about: "Does a running command's output arrive before the command ends? Is an approval asked first?",
-    agents: ["claude", "pi", "antigravity", "codex"],
+    agents: ["claude", "pi", "antigravity", "codex", "opencode"],
     cost: "turn",
     async run(t) {
       const look = async (suffix: string) => {
@@ -789,7 +791,7 @@ export const scenarios: Scenario[] = [
   {
     name: "reasoning.arrives",
     about: "Does the model's reasoning arrive as items?",
-    agents: ["claude", "pi", "antigravity", "codex"],
+    agents: ["claude", "pi", "antigravity", "codex", "opencode"],
     cost: "turn",
     async run(t) {
       const session = await t.session(await t.app());
@@ -801,7 +803,7 @@ export const scenarios: Scenario[] = [
   {
     name: "memory.project_file",
     about: "Does the harness load the project's instruction file (CLAUDE.md, AGENTS.md)?",
-    agents: ["claude", "pi", "antigravity", "codex"],
+    agents: ["claude", "pi", "antigravity", "codex", "opencode"],
     cost: "turn",
     async run(t) {
       const session = await t.session(await t.app());

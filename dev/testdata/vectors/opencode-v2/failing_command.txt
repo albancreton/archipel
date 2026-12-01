@@ -1,0 +1,11 @@
+# opencode-v2/failing_command
+# prompt: Run this exact shell command: ls /definitely-not-a-real-path-xyz  Then reply with one short sentence saying what happened.
+
+[user] Run this exact shell command: ls /definitely-not-a-real-path-xyz  Then reply with one short sentence saying what happened.
+[thought] The user wants me to run `ls /definitely-not-a-real-path-xyz` and reply with one short sentence saying what happened.⏎⏎I should use the shell tool directly (not code mode, since shell is a normal tool… (+36 chars)
+[tool execute completed] ls /definitely-not-a-real-path-xyz
+    = ls: /definitely-not-a-real-path-xyz: No such file or directory⏎
+    = Exit code: 1
+[assistant] The command failed because that path doesn't exist (`No such file or directory`, exit code 1).
+-- state: idle end_turn background=0
+-- title: Failed directory listing

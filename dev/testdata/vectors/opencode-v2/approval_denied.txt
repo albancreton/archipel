@@ -1,0 +1,10 @@
+# opencode-v2/approval_denied
+# prompt: Run this exact shell command: printf 'denied fixture' > probe-denied.txt  Then reply with exactly one word saying whether it ran: yes or no.
+
+[user] Run this exact shell command: printf 'denied fixture' > probe-denied.txt  Then reply with exactly one word saying whether it ran: yes or no.
+[thought] The user wants me to run a shell command. Let me just do it. There may be a permission denial fixture testing. Let me try.
+[tool execute failed] printf 'denied fixture' > probe-denied.txt
+    = The user declined this tool call
+[approval] printf 'denied fixture' > probe-denied.txt -> reject_once (Reject)
+-- state: idle cancelled background=0
+-- title: Denied fixture command

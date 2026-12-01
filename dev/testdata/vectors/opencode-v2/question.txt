@@ -1,0 +1,10 @@
+# opencode-v2/question
+# prompt: Ask me one multiple-choice question with your question tool: which colour I prefer, with options Red and Blue. Then reply with exactly the option I chose.
+
+[user] Ask me one multiple-choice question with your question tool: which colour I prefer, with options Red and Blue. Then reply with exactly the option I chose.
+[tool other completed] question
+    = User has answered your questions: "Which colour do you prefer?"="Red". You can now continue with the user's answers in mind.
+[question] Questions -> accept {"q0":"Red"}
+[assistant] Red
+-- state: idle end_turn background=0
+-- title: Red or blue preference

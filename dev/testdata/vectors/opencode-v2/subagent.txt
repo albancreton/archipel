@@ -1,0 +1,13 @@
+# opencode-v2/subagent
+# prompt: Spawn one subagent whose only task is to read package.json and reply with its name field. Wait for its result, then reply with exactly what it said.
+
+[user] Spawn one subagent whose only task is to read package.json and reply with its name field. Wait for its result, then reply with exactly what it said.
+[thought] The user wants me to spawn a subagent to read package.json and reply with its name field. But wait — the working directory is a scratchpad. Let me first check if package.json exists. Actually, the tas… (+634 chars)
+[tool execute completed] ls -la package.json 2>&1
+    = -rw-r--r--@ 1 dev  wheel  39 Nov 30 16:01 package.json⏎
+[tool think completed] subagent
+    = The subagent is working in the background (sessionID: ses_dd1179f19ffedFmnxGMSHfBj1G). You will receive a <background-result kind="subagent"> message when it goes idle, and again after each later roun… (+302 chars)
+[assistant] I've spawned the subagent (it's reading `package.json`, which exists here). I'll relay its reply verbatim as soon as it comes back.
+[assistant] acp-probe
+-- state: idle end_turn background=0
+-- title: package.json name field

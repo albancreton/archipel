@@ -288,7 +288,8 @@ impl Daemon {
     }
 
     /// Writes a session's setup values into its log, so the log alone can rebuild them.
-    /// They arrive in the response to `session/new` or `session/resume`, not as updates.
+    /// They arrive in the response to `session/new`, `session/resume` or
+    /// `session/set_config_option`, not as updates.
     pub(super) fn log_setup(&mut self, root: &str, result: &Value) {
         for (field, kind) in [
             ("configOptions", "config_option_update"),

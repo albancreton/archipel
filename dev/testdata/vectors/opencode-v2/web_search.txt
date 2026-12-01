@@ -1,0 +1,15 @@
+# opencode-v2/web_search
+# prompt: Search the web for the current stable Node.js LTS version, then answer in one short sentence.
+
+[user] Search the web for the current stable Node.js LTS version, then answer in one short sentence.
+[tool other completed] websearch
+    = ## [Node.js 25.1.0, 22.21.1 (LTS), and 24.11.0 (LTS) released](https://www.linuxcompatible.org/story/nodejs-2510-22211-lts-and-24110-lts-released/)⏎⏎Node.js has released several new versions, includin… (+2469 chars)
+[question] Web Search -> accept {"choice":"allow"}
+[thought] Search results are conflicting/kurz. Let me check nodejs.org release page directly.
+[tool fetch completed] webfetch
+    = [⏎{"version":"v27.0.0-alpha.0.2.0","date":"2026-11-25","files":["aix-ppc64","headers","linux-arm64","linux-ppc64le","linux-s390x","linux-x64","linux-x64-musl","osx-arm64-tar","osx-x64-pkg","src","win-… (+51000 chars)
+    = [showing lines 1-122 of 888 (last line cut); full output saved to /Users/dev/.local/share/opencode/tool-output/tool_22ee92f56001poOZ53lIKldYoC]
+[thought] The latest LTS by version is v26.14.0 (Lithium), released 2026-11-30. Node 26 is current LTS. v24 is also LTS (Krypton). The "current stable LTS" is Node.js 26 (latest v26.14.0).
+[assistant] The current stable Node.js LTS is **Node.js 26 "Lithium"** (latest release v26.14.0), with Node.js 24 "Krypton" remaining in LTS maintenance.
+-- state: idle end_turn background=0
+-- title: Current Node.js LTS version search

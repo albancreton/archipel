@@ -1,0 +1,9 @@
+# opencode-v2/command_output
+# prompt: Run this exact shell command in the foreground: for i in 1 2 3 4; do echo stream line $i; sleep 1; done  Then reply with exactly: done.
+
+[user] Run this exact shell command in the foreground: for i in 1 2 3 4; do echo stream line $i; sleep 1; done  Then reply with exactly: done.
+[tool execute completed] for i in 1 2 3 4; do echo stream line $i; sleep 1; done
+    = stream line 1⏎stream line 2⏎stream line 3⏎stream line 4⏎
+[assistant] done.
+-- state: idle end_turn background=0
+-- title: Foreground shell command test

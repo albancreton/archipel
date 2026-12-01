@@ -704,7 +704,7 @@
         },
         {
           "target": "request",
-          "id": "95d27a6a-6b65-4c8c-bfa4-9501e894f02f#17"
+          "id": "95d27a6a-6b65-4c8c-bfa4-9501e894f02f#18"
         },
         {
           "target": "agentThought",
@@ -716,7 +716,7 @@
         }
       ],
       "requests": {
-        "95d27a6a-6b65-4c8c-bfa4-9501e894f02f#17": {
+        "95d27a6a-6b65-4c8c-bfa4-9501e894f02f#18": {
           "method": "session/request_permission",
           "params": {
             "sessionId": "95d27a6a-6b65-4c8c-bfa4-9501e894f02f",

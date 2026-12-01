@@ -93,6 +93,16 @@
       "files": [],
       "args": ["acp"],
       "recording": "dev/testdata/adapters/antigravity-v1/simple.ndjson"
+    },
+    {
+      "id": "opencode",
+      "registry": "installed",
+      "package": "opencode",
+      "current": "2.4.3",
+      "why": "OpenCode. `opencode acp` speaks ACP v1 and gets the translation every v1 adapter gets (crates/archipel-agents/src/v1.rs), and the addon opencode.subagent-sessions reads its notifications of its own (`opencode/session/child_update`). The recordings in dev/testdata/adapters/opencode-v1 and the conformance baseline were made with this version. Its installer puts it in ~/.opencode/bin and `opencode upgrade` updates it; the npm package opencode-ai is an older line (1.x).",
+      "files": [],
+      "args": ["acp"],
+      "recording": "dev/testdata/adapters/opencode-v1/simple.ndjson"
     }
   ]
 }

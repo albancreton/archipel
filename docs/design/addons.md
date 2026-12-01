@@ -130,8 +130,8 @@ The first addon added is nearest the app, the last nearest the adapter. A messag
 - The daemon puts no time limit on a hold. A held message that is never released stays held, unless its adapter stops: then held requests and responses fail, a held answer is recorded as cancelled, and the rest is dropped. An addon that wants a limit sets a timer.
 - An addon keeps no state that must survive a restart. What it needs to know about a session it reads from the log. What it keeps about a session in memory it drops in `session_removed`, and what it keeps about an adapter's turns in `stopped`.
 - What an addon sends goes to the adapter of the message it is looking at. For a method call or a notification under `_x/` that is the adapter of the session the params name, or the first agent.
-- Ids are `<scope>.<name>`: `acp.` for any adapter, `claude.`, `pi.`, `antigravity.`, `codex.` for one harness, anything else for a consumer's own.
-- While `initialize` itself passes the hooks, the adapter's name, version and capabilities are not known yet, so an addon that limits itself by those does not see it.
+- Ids are `<scope>.<name>`: `acp.` for any adapter, `claude.`, `pi.`, `antigravity.`, `codex.`, `opencode.` for one harness, anything else for a consumer's own.
+- While `initialize` itself passes the hooks, the adapter's name, version and capabilities are not known yet, so an addon that limits itself by those does not see it. One that must change the greeting applies to an agent whose adapter has not named itself (`opencode.subagent-sessions` does), and keeps what it adds to what any other adapter ignores, such as a key under `_meta`.
 
 ### Where the interface ends
 
@@ -158,7 +158,7 @@ The second exists because the first is not enough: with every line run, two of t
 
 | Source | How it gets into a daemon |
 |---|---|
-| The library: `crates/archipel-addons`, one file per addon under `acp/`, `pi/`, `antigravity/`, `codex/` | `archipel_addons::all()`, which `archipeld` uses |
+| The library: `crates/archipel-addons`, one file per addon under `acp/`, `pi/`, `antigravity/`, `codex/`, `opencode/` | `archipel_addons::all()`, which `archipeld` uses |
 | A consumer's own crate | Their own daemon binary: `archipeld::main(addons)` is the whole `archipeld` program with a list of addons, so the binary is five lines. `examples/own-daemon` |
 | A consumer who embeds the daemon | `Server::builder().addon(…)` |
 
@@ -193,5 +193,7 @@ A platform-specific fault is handled inside the addon: `applies` gets the operat
 | `antigravity.question-form` | fix | Antigravity | Asks the agent's question as a form when the turn would end, keeps the turn in `requires_action`, and sends the answer as the next message | The adapter asks with `elicitation/create` |
 | `codex.stop-ends-commands` | fix | Codex | Cancels the terminals a stopped turn left in the background. One that was there before the stop is kept | Codex ends a turn's command when the turn is stopped, or the kits offer a way to stop background work |
 | `codex.question-needs-you` | fix | Codex | Says `requires_action` while a question Codex asks without stopping is open, and `running` again once it is answered | The adapter says `requires_action` when Codex only waits, or says in the form whether Codex still works |
+| `opencode.subagent-sessions` | fix | OpenCode | Asks for OpenCode's own notifications about its subagents in the greeting, and turns them into a subagent session with its task, its state and its work, in v2's shape. Drops the `subagent` tool call once it has said which session it started | The adapter announces subagents as ACP sessions |
+| `opencode.steer-while-busy` | fix | OpenCode | Sends a message typed while a turn runs with `_session/steering`, which OpenCode takes, and answers the prompt itself; it goes on as a prompt when no turn runs any more | OpenCode queues or injects a prompt sent while a turn runs |
 
-The first two were checked against the real harnesses, on and off: `docs/research/24-addons.md`. The Pi and Antigravity ones: `docs/research/42-a-harness-is-a-launcher-and-addons.md`.
+The first two were checked against the real harnesses, on and off: `docs/research/24-addons.md`. The Pi and Antigravity ones: `docs/research/42-a-harness-is-a-launcher-and-addons.md`. Codex's: `research/43`. OpenCode's: `research/45`.

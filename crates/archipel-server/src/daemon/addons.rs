@@ -265,6 +265,7 @@ impl Daemon {
             Call::New { client, .. }
             | Call::Fork { client, .. }
             | Call::Delete { client, .. }
+            | Call::Settings { client, .. }
             | Call::Forward { client, .. } => self.app(*client),
             Call::Addon { addon, .. } => Source::Addon(*addon),
         }

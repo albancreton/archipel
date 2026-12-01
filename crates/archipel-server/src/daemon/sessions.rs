@@ -332,7 +332,12 @@ impl Daemon {
         if session.live {
             let method = text(&message, "/method").unwrap_or_default().to_owned();
             let params = message.get("params").cloned().unwrap_or(Value::Null);
-            return self.call(&agent, Call::Forward { client, id }, &method, params);
+            let call = if method == "session/set_config_option" {
+                Call::Settings { client, id, root }
+            } else {
+                Call::Forward { client, id }
+            };
+            return self.call(&agent, call, &method, params);
         }
         // Not live: start the adapter if needed, resume the session there, then try again.
         match self.ensure_ready(&agent, client, &message) {

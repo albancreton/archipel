@@ -11,7 +11,7 @@ AGENT=codex node v2rec.mjs <scenario|all>   # the same with Codex, signed in alr
 cd ../.. && dev/scripts/scrub-recordings.py dev/testdata/transcripts && just vectors
 ```
 
-`v1rec.mjs` does the same for an adapter that speaks ACP v1, into `dev/testdata/adapters/<agent>-v1/`. As it stands it records Antigravity (`agy acp`, installed and signed in, on Gemini 3.8 Flash); `AGENT`, `COMMAND` and `MODEL` in the environment point it at another adapter. `just vectors` then writes what the translation makes of the recordings into `dev/testdata/transcripts/<agent>-v2/`.
+`v1rec.mjs` does the same for an adapter that speaks ACP v1, into `dev/testdata/adapters/<agent>-v1/`. As it stands it records Antigravity (`agy acp`, installed and signed in, on Gemini 3.8 Flash), or with `AGENT=opencode` OpenCode (`~/.opencode/bin/opencode acp`, signed in to OpenCode Go, on DeepSeek V4.1 Flash); `AGENT`, `COMMAND` and `MODEL` in the environment point it at another adapter. `just vectors` then writes what the translation makes of the recordings into `dev/testdata/transcripts/<agent>-v2/`.
 
 ```
 node v1rec.mjs <scenario|all>      # a live turn or two per scenario
@@ -21,7 +21,7 @@ cd ../.. && dev/scripts/scrub-recordings.py dev/testdata/adapters && just vector
 
 `v2rec.mjs` records on Haiku. Set `CLAUDE_CODE_EXECUTABLE` to the installed `claude` if the adapter should use that one instead of its own copy.
 
-Always scrub before committing: a recording holds the paths, the account's plan and the commands of the machine it was made on. Then review the diff in `dev/testdata/vectors`.
+Always scrub before committing: a recording holds the paths, the account's plan and the commands of the machine it was made on. OpenCode lists the user's own skills among its commands: name them in `SCRUB_COMMANDS` (`SCRUB_COMMANDS=one,two dev/scripts/scrub-recordings.py …`). A folder given as `WORK` is not known to the scrubber: replace it with `--word <folder>=/work/probe`. Then review the diff in `dev/testdata/vectors`.
 
 The conformance tests (`dev/conformance/config.example.json`) use the adapters installed here, so both run the same versions. `dev/watch/sources.json` names those versions as `current`.
 

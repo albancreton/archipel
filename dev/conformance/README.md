@@ -13,6 +13,7 @@ node run.ts claude --free          # only the scenarios that spend no model turn
 node run.ts pi                     # free on a local model
 node run.ts antigravity            # `agy` installed and signed in; about forty short turns on Gemini 3.8 Flash
 node run.ts codex                  # signed in with `codex login`; about forty short turns on GPT-6.1 Terra
+node run.ts opencode               # signed in to OpenCode Go; about forty short turns on DeepSeek V4.1 Flash, through a config that asks before commands
 node run.ts claude reopen.keeps_settings turn.interrupt       # some scenarios
 node run.ts claude --update        # write what was seen as the new baseline
 ```
@@ -32,7 +33,7 @@ How it is built:
 - Nothing depends on the wording of an answer, beyond a marker word the prompt asks for.
 - `baseline/<agent>.json` is the record of how the harness behaved when last looked at. It is committed; a change to it is a change in what we rely on.
 - The run starts a daemon of its own in `target/dev/conformance/<agent>` and works in `dev/conformance/work/<agent>`. It does not touch any other daemon.
-- For Claude and Codex it deletes every session it made from the harness's own history at the end. Pi's adapter cannot delete, and neither can Antigravity's: the sessions stay in the harness's own history for `dev/conformance/work/<agent>`.
+- For Claude, Codex and OpenCode it deletes every session it made from the harness's own history at the end. Pi's adapter cannot delete, and neither can Antigravity's: the sessions stay in the harness's own history for `dev/conformance/work/<agent>`.
 
 Addons (`docs/design/addons.md`) run as shipped. A scenario that checks a fix also notes what the harness does with that addon switched off (`t.restartDaemon({ "<id>": false })`): `reopen.keeps_settings.unaided`, and the fact `unknownEffortUnaided`. When one of those shows `CHANGED` towards the right behaviour, upstream has repaired the fault and the addon can be deleted.
 

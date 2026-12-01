@@ -50,6 +50,7 @@ dependencies = [
  "archipel-transport",
  "base64",
  "serde_json",
+ "similar",
  "tokio",
 ]
 
