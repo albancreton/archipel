@@ -90,8 +90,7 @@ pub enum TimelineRow {
 
 /// The rows of a session's timeline, from its current state, in order.
 ///
-/// - A call that is over joins the group being built. A group needs two calls; one alone is a
-///   plain row.
+/// - A call that is over joins the group being built. One call alone is a group too.
 /// - An approval that has its answer goes into the group when it directly follows one of its
 ///   calls (or another approval taken in). A thought goes in only when another call follows it,
 ///   and so does an answered approval that comes after such a thought.
@@ -102,7 +101,7 @@ pub enum TimelineRow {
 pub fn timeline_rows(state: &SessionState, inline: &HashSet<String>) -> Vec<TimelineRow> {
     fn close(rows: &mut Vec<TimelineRow>, group: &mut Vec<ItemRef>, after: &mut Vec<ItemRef>) {
         let calls = group.iter().filter(|entry| entry.target == "toolCall");
-        if calls.count() > 1 {
+        if calls.count() > 0 {
             rows.push(TimelineRow::Group(std::mem::take(group)));
         } else {
             rows.extend(group.drain(..).map(TimelineRow::Item));

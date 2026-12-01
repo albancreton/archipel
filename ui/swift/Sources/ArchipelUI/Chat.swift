@@ -125,7 +125,7 @@ public struct SessionTimeline: View {
         var calls = 0
         var after: [ItemRef] = [] // what followed the group's last call, until another call takes it in
         func close() {
-            if calls > 1 { rows.append(.group(group)) } else { rows += group.map(Row.item) }
+            if calls > 0 { rows.append(.group(group)) } else { rows += group.map(Row.item) }
             rows += after.map(Row.item)
             (group, calls, after) = ([], 0, [])
         }

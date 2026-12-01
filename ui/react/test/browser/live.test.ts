@@ -50,8 +50,10 @@ test("a turn with an approval: the user allows the command and the agent finishe
     assert.equal(await page.getByRole("button", { name: "Stop" }).count(), 1);
 
     await approval.getByRole("button", { name: "Yes", exact: true }).click();
-    await page.locator(".arc-approved .arc-answer", { hasText: "Yes" }).waitFor();
     await page.locator(".arc-status .arc-badge", { hasText: "idle" }).waitFor();
+    // The call is over: it and its answered approval fold into a group of one.
+    await page.locator(".arc-tool-group summary", { hasText: "1 tool call" }).click();
+    await page.locator(".arc-approved .arc-answer", { hasText: "Yes" }).waitFor();
     assert.equal(await page.locator(".arc-pending").count(), 0);
     assert.match((await page.locator(".arc-assistant").last().textContent())!, /done/i);
     assert.equal(await page.getByRole("button", { name: "Stop" }).count(), 0);
@@ -105,6 +107,8 @@ test("the daemon goes away and comes back: the page says so, then carries on", a
     await page.getByText("Connection lost. Reconnecting…").waitFor({ state: "detached", timeout: 30_000 });
     // What was on the page is still there, read from the daemon's log.
     await page.locator(".arc-user").waitFor();
+    // The turn ended as interrupted, so the call is over and folded with its approval.
+    await page.locator(".arc-tool-group summary", { hasText: "1 tool call" }).click();
     await page.locator(".arc-request-title", { hasText: "printf 'approval fixture'" }).waitFor();
   });
 });

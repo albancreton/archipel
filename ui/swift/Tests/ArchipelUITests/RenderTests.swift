@@ -97,8 +97,8 @@ final class RenderTests: XCTestCase {
         XCTAssertEqual(try rows(cut), try rows(done))
         XCTAssertFalse(SessionTimeline(conversation: cut, state: try XCTUnwrap(cut.root)).running(edit, try XCTUnwrap(cut.root?.collections["toolCall"]?[edit])))
 
-        // One call alone is not a group.
-        XCTAssertFalse(try rows(conversation("claude-v2/command_output")).contains { $0.hasPrefix("[") })
+        // One call alone is a group of one.
+        XCTAssertEqual(try rows(conversation("claude-v2/command_output")).filter { $0.hasPrefix("[") }, ["[toolCall]"])
     }
 
     func testAnAnsweredApprovalGoesWithTheCallItFollows() throws {

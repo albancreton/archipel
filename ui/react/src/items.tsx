@@ -233,7 +233,7 @@ export function ToolGroup({ calls, children }: { calls: Json[]; children?: React
   return (
     <details className="arc-item arc-tool-group">
       <summary>
-        {calls.length} tool calls{failed > 0 && <span className="arc-failed"> · {failed} failed</span>}
+        {calls.length} tool call{calls.length === 1 ? "" : "s"}{failed > 0 && <span className="arc-failed"> · {failed} failed</span>}
       </summary>
       <div className="arc-tool-group-body">{children}</div>
     </details>

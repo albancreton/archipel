@@ -132,8 +132,8 @@ test("answered approvals go into the group of the call they follow", () => {
   assert.deepEqual(groups.map((part) => [part.match(/<summary>(\d+)/)?.[1], part.match(/arc-tool-head/g)?.length, part.match(/arc-approved/g)?.length]), [["4", 4, 1], ["2", 2, 2]]);
 });
 
-test("one tool call alone is not a group", () => {
-  assert.doesNotMatch(renderToStaticMarkup(<ChatView conversation={load("claude-v2/command_output")} />), /arc-tool-group/);
+test("one tool call alone is a group of one", () => {
+  assert.match(renderToStaticMarkup(<ChatView conversation={load("claude-v2/command_output")} />), /<summary>1 tool call<\/summary>/);
 });
 
 test("a command written on several lines opens to all of it, even with no output", () => {

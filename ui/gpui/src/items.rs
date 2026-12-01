@@ -392,7 +392,11 @@ pub fn tool_call<'a>(
 pub fn tool_group_title(calls: &[&Value]) -> (String, Option<String>) {
     let failed = calls.iter().filter(|call| tool_failed(call)).count();
     (
-        format!("{} tool calls", calls.len()),
+        format!(
+            "{} tool call{}",
+            calls.len(),
+            if calls.len() == 1 { "" } else { "s" }
+        ),
         (failed > 0).then(|| format!(" · {failed} failed")),
     )
 }

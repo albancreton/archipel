@@ -24,8 +24,9 @@ fn root() -> PathBuf {
 
 /// A recorded session, rebuilt by applying its messages.
 fn recorded(name: &str) -> Conversation {
-    let text = std::fs::read_to_string(root().join(format!("dev/testdata/transcripts/{name}.ndjson")))
-        .expect(name);
+    let text =
+        std::fs::read_to_string(root().join(format!("dev/testdata/transcripts/{name}.ndjson")))
+            .expect(name);
     Transcript::parse(&text)
         .expect(name)
         .conversation(&RuleSet::pinned())
@@ -285,8 +286,14 @@ fn finished_tool_calls_fold_into_one_group_and_a_call_shows_its_output_only_whil
 }
 
 #[gpui::test]
-fn one_tool_call_alone_is_not_a_group(_: &mut TestAppContext) {
-    assert!(groups(&recorded("claude-v2/command_output")).is_empty());
+fn one_tool_call_alone_is_a_group_of_one(_: &mut TestAppContext) {
+    assert_eq!(
+        groups(&recorded("claude-v2/command_output")),
+        [(
+            vec!["toolCall".to_owned()],
+            ("1 tool call".to_owned(), None)
+        )]
+    );
 }
 
 #[gpui::test]

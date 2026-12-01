@@ -125,7 +125,7 @@ export function Timeline({ conversation, state, actions, components, pageSize = 
   const row = ({ key, drawn }: Row) => <div key={key} className="arc-row">{drawn}</div>;
   const close = () => {
     const calls = group.flatMap((entry) => (entry.call === undefined ? [] : [entry.call]));
-    if (calls.length > 1) {
+    if (calls.length > 0) {
       rows.push(
         <div key={`group:${group[0]!.key}`} className="arc-row">
           <ToolGroup calls={calls}>{group.map(({ key, drawn }) => <div key={key}>{drawn}</div>)}</ToolGroup>

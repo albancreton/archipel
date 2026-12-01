@@ -380,7 +380,7 @@ public struct ToolGroupView<Rows: View>: View {
     }
     public var body: some View {
         let failed = calls.filter(toolFailed).count
-        let count = "\(calls.count) tool calls"
+        let count = "\(calls.count) tool call\(calls.count == 1 ? "" : "s")"
         let wrong = failed > 0 ? " · \(failed) failed" : ""
         VStack(alignment: .leading, spacing: 6) {
             FoldLine(open: open, label: count + wrong, toggle: { open.toggle() }) {

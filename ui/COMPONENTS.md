@@ -99,7 +99,7 @@ How each `target` of the timeline is drawn.
 | `userMessage` | [UserMessage](#usermessage) |
 | `agentMessage` | [AssistantMessage](#assistantmessage) |
 | `agentThought` | [Thought](#thought) |
-| `toolCall` | [ToolCall](#toolcall), inside a [ToolGroup](#toolgroup) when it is one of several finished calls in a row |
+| `toolCall` | [ToolCall](#toolcall), inside a [ToolGroup](#toolgroup) once it is over (with the finished calls next to it); on its own while it runs |
 | `terminal` | [Terminal](#terminal), unless a tool call already shows it |
 | `plan` | [Plan](#plan) |
 | `subagent` | [Subagent](#subagent) |
@@ -158,7 +158,7 @@ How each `target` of the timeline is drawn.
 
 **Out:** "Show earlier" draws `pageSize` more. Counted from the end, so items that arrive do not push older ones out.
 
-**Rules:** one row per timeline entry, each found in `collections` (or `requests`), except that finished tool calls in a row share one, a [ToolGroup](#toolgroup). Rows off screen should cost nothing to draw. A terminal that a tool call points at is drawn in the tool call, not again on its own.
+**Rules:** one row per timeline entry, each found in `collections` (or `requests`), except that finished tool calls share one per run of them, a [ToolGroup](#toolgroup), even a run of one. Rows off screen should cost nothing to draw. A terminal that a tool call points at is drawn in the tool call, not again on its own.
 
 **Running:** the Timeline tells each ToolCall whether it runs. A call runs when its status is `pending` or `in_progress` and either the turn is not `idle` or the call is in `values.state.background`. A call left `in_progress` by a turn that was cut short is over.
 
@@ -224,14 +224,14 @@ Each item component takes the item (JSON as the SDK holds it) and, where the use
 
 ### ToolGroup
 
-**For:** several tool calls that are over and followed one another, as one line instead of one each.
+**For:** tool calls that are over and followed one another, as one line instead of one each. A single finished call is a group of one, so a turn reads the same however many calls it made.
 
 | In | |
 |---|---|
 | `calls` | The tool call items, in order |
 | children | The rows of the group: each call, and what came between two of them |
 
-**Draws:** a Fold, closed: "N tool calls", and " · M failed" in the bad tone when some failed or were cancelled. It opens to its rows on a guide line, each call still closed and opened on its own.
+**Draws:** a Fold, closed: "N tool calls" ("1 tool call" for one), and " · M failed" in the bad tone when some failed or were cancelled. It opens to its rows on a guide line, each call still closed and opened on its own.
 
 **What is grouped** (the Timeline decides, from the current state, in order):
 - A call that is over joins the group being built. A group needs two calls; one alone is drawn as a plain ToolCall.
