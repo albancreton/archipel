@@ -11,6 +11,7 @@ use serde_json::Value;
 pub const META_KEY: &str = "archipel";
 
 pub const METHOD_AGENTS_LIST: &str = "_archipel/agents/list";
+pub const METHOD_AGENTS_INSTALL: &str = "_archipel/agents/install";
 pub const METHOD_SESSIONS_LIST: &str = "_archipel/sessions/list";
 pub const METHOD_SESSION_ATTACH: &str = "_archipel/session/attach";
 pub const METHOD_SESSION_DETACH: &str = "_archipel/session/detach";
@@ -170,6 +171,23 @@ pub struct ListAgentsResponse {
     pub agents: Vec<AgentInfo>,
 }
 
+/// `_archipel/agents/install` request: install the ACP adapter of an agent whose harness needs
+/// one, with npm, into the daemon's own folder. Needs the admin scope, and a daemon that was
+/// given that folder (`archipeld` is); others answer -32601. Answered once npm is done; an
+/// error's message then ends with what npm said. Only one install runs at a time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallAgentRequest {
+    pub agent_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallAgentResponse {
+    /// The npm packages installed.
+    pub installed: Vec<String>,
+}
+
 /// One agent the daemon can start.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -207,6 +225,11 @@ pub struct AgentInfo {
     /// knows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub login: Option<String>,
+    /// The daemon can install what is missing itself, with `_archipel/agents/install`: the
+    /// agent is `not_installed` and the harness's adapter is an npm package. An app may offer
+    /// that as a button rather than only show `install`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub installable: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -391,6 +414,8 @@ pub struct ArchipelExtensions {
     pub new_session_meta: NewSessionMeta,
     pub list_agents_request: ListAgentsRequest,
     pub list_agents_response: ListAgentsResponse,
+    pub install_agent_request: InstallAgentRequest,
+    pub install_agent_response: InstallAgentResponse,
     pub list_sessions_request: ListSessionsRequest,
     pub list_sessions_response: ListSessionsResponse,
     pub attach_session_request: AttachSessionRequest,

@@ -19,6 +19,12 @@
     "listAgentsResponse": {
       "$ref": "#/$defs/ListAgentsResponse"
     },
+    "installAgentRequest": {
+      "$ref": "#/$defs/InstallAgentRequest"
+    },
+    "installAgentResponse": {
+      "$ref": "#/$defs/InstallAgentResponse"
+    },
     "listSessionsRequest": {
       "$ref": "#/$defs/ListSessionsRequest"
     },
@@ -71,6 +77,8 @@
     "newSessionMeta",
     "listAgentsRequest",
     "listAgentsResponse",
+    "installAgentRequest",
+    "installAgentResponse",
     "listSessionsRequest",
     "listSessionsResponse",
     "attachSessionRequest",
@@ -223,6 +231,10 @@
             "string",
             "null"
           ]
+        },
+        "installable": {
+          "description": "The daemon can install what is missing itself, with `_archipel/agents/install`: the\nagent is `not_installed` and the harness's adapter is an npm package. An app may offer\nthat as a button rather than only show `install`.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -277,6 +289,33 @@
           "type": "string",
           "const": "discovered"
         }
+      ]
+    },
+    "InstallAgentRequest": {
+      "description": "`_archipel/agents/install` request: install the ACP adapter of an agent whose harness needs\none, with npm, into the daemon's own folder. Needs the admin scope, and a daemon that was\ngiven that folder (`archipeld` is); others answer -32601. Answered once npm is done; an\nerror's message then ends with what npm said. Only one install runs at a time.",
+      "type": "object",
+      "properties": {
+        "agentId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agentId"
+      ]
+    },
+    "InstallAgentResponse": {
+      "type": "object",
+      "properties": {
+        "installed": {
+          "description": "The npm packages installed.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "installed"
       ]
     },
     "ListSessionsRequest": {

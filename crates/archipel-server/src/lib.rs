@@ -57,6 +57,7 @@ impl Server {
             share: false,
             start_timeout: Duration::from_secs(60),
             addons: Vec::new(),
+            adapters: None,
         }
     }
 }
@@ -69,6 +70,7 @@ pub struct Builder {
     share: bool,
     start_timeout: Duration,
     addons: Vec<Box<dyn Addon>>,
+    adapters: Option<daemon::Installer>,
 }
 
 impl Builder {
@@ -137,6 +139,17 @@ impl Builder {
         self
     }
 
+    /// Lets apps install a harness's adapter (`_archipel/agents/install`): with npm, into
+    /// `dir`, finding `npm` and `node` on the `PATH` or in `places`. `dir` should be one whose
+    /// `node_modules/.bin` the agents' programs are looked for in, as
+    /// `archipel_agents::catalog::places` does for `<daemon home>/adapters`. Without this,
+    /// the method is not offered.
+    #[must_use]
+    pub fn adapters(mut self, dir: std::path::PathBuf, places: Vec<std::path::PathBuf>) -> Self {
+        self.adapters = Some(daemon::Installer { dir, places });
+        self
+    }
+
     /// Adds several addons, such as `archipel_addons::all()`.
     #[must_use]
     pub fn addons(mut self, addons: impl IntoIterator<Item = Box<dyn Addon>>) -> Self {
@@ -155,7 +168,7 @@ impl Builder {
             retention_days = self.retention.map(|time| time.as_secs() / 86_400),
             "the daemon starts"
         );
-        let daemon = daemon::Daemon::new(
+        let mut daemon = daemon::Daemon::new(
             self.agents,
             self.store,
             events.clone(),
@@ -164,6 +177,7 @@ impl Builder {
             self.start_timeout,
             self.addons,
         );
+        daemon.installer = self.adapters;
         let task = tokio::spawn(daemon.run(inbox));
         // The task's end is watched, so that a daemon that is gone can be told from one
         // that runs. Its state, the store with it, is dropped before this hears of it.

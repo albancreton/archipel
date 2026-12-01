@@ -55,6 +55,7 @@ The project's [README](../README.md) says what archipel is and how to use it. Th
 | `research/43` | Codex, with a config entry and two addons |
 | `research/44` | Browser tests that stalled while the display slept, and the check that now says so |
 | `research/45` | OpenCode: a config entry, two addons, and three gaps of the v1 translation and the daemon it showed |
+| `research/47` | The daemon installs the adapters: what the catalog says as data, `archipeld adapters install`, and `_archipel/agents/install` for apps |
 | `research/46` | The daemon finds the harnesses it knows: a catalog, where programs are looked for, `not_installed` before any start, and what apps are told |
 | `research/spikes/` | The scripts behind 05, 06, 09, 10. See its README |
 

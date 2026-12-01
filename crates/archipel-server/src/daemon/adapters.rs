@@ -941,8 +941,27 @@ impl Daemon {
                     None => agent.spec.launcher.program(),
                     Some(_) => None,
                 };
-                let absent = match &program {
-                    Some(Program::Missing(command)) => Some(not_found(command)),
+                let harness = agent.spec.harness.as_deref().and_then(catalog::harness);
+                // The harness may be there with only its adapter missing: then say so, and
+                // ask for the adapter alone.
+                let present = match (&program, harness) {
+                    (Some(Program::Missing(_)), Some(harness)) if harness.adapter.is_some() => {
+                        let places = self
+                            .installer
+                            .as_ref()
+                            .map_or(catalog::usual_places(), |installer| &installer.places);
+                        harness.present(places)
+                    }
+                    _ => None,
+                };
+                let absent = match (&program, &present, harness) {
+                    (Some(Program::Missing(command)), Some(found), Some(harness)) => Some(format!(
+                        "{} is installed ({}), but not its ACP adapter: {}",
+                        harness.name,
+                        found.display(),
+                        not_found(command)
+                    )),
+                    (Some(Program::Missing(command)), _, _) => Some(not_found(command)),
                     _ => None,
                 };
                 // An earlier start that found nothing says nothing once the program is there.
@@ -950,7 +969,9 @@ impl Daemon {
                 let failed = agent.running.is_none()
                     && agent.last_error.is_some()
                     && (missing || !agent.missing);
-                let harness = agent.spec.harness.as_deref().and_then(catalog::harness);
+                let installable = absent.is_some()
+                    && self.installer.is_some()
+                    && harness.is_some_and(|harness| harness.adapter.is_some());
                 ext::AgentInfo {
                     agent_id: agent.spec.id.clone(),
                     name: agent.spec.name.clone(),
@@ -977,8 +998,9 @@ impl Daemon {
                         Some(Program::Found(path)) => Some(path.display().to_string()),
                         _ => None,
                     },
-                    install: harness.map(|harness| harness.install.to_owned()),
+                    install: harness.map(|harness| harness.install(present.is_some())),
                     login: harness.map(|harness| harness.login.to_owned()),
+                    installable,
                 }
             })
             .collect()

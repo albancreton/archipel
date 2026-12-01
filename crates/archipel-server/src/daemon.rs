@@ -68,6 +68,7 @@ mod addons;
 mod apps;
 mod catalogue;
 mod extensions;
+mod installs;
 mod log;
 mod pipeline;
 mod removal;
@@ -86,6 +87,7 @@ use archipel_schema::{
 };
 use catalogue::{HarnessSession, ListJob};
 use indexmap::IndexMap;
+pub(crate) use installs::Installer;
 use replay::Replaying;
 use serde_json::Value;
 use sessions::Session;
@@ -138,6 +140,12 @@ pub(crate) enum Event {
         addon: usize,
         agent: String,
         effect: addon::Effect,
+    },
+    /// An install an app asked for is over.
+    Installed {
+        client: u64,
+        id: Value,
+        result: Result<Vec<String>, String>,
     },
     Shutdown,
 }
@@ -203,6 +211,10 @@ pub(crate) struct Daemon {
     /// Which sessions the last daemon left half loaded could not be read when this one
     /// started. Until it can, no session is read from the store: any could be one of them.
     marks_unread: bool,
+    /// Where apps may have adapters installed, when the program that hosts the daemon says.
+    pub(crate) installer: Option<Installer>,
+    /// An install is running: one at a time.
+    installing: bool,
 }
 
 fn now() -> u64 {
@@ -280,6 +292,8 @@ impl Daemon {
             undeleted: BTreeSet::new(),
             aside: BTreeSet::new(),
             marks_unread: false,
+            installer: None,
+            installing: false,
         }
     }
 
@@ -333,6 +347,7 @@ impl Daemon {
                     self.agent_stopped(&agent, generation, why);
                 }
                 // Whoever asked waits for this task to end, which is when the store is closed.
+                Event::Installed { client, id, result } => self.installed(client, &id, result),
                 Event::Shutdown => return,
             }
         }

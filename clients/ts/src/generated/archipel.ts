@@ -39,6 +39,8 @@ export interface ArchipelExtensionsToACPV2Draft {
   newSessionMeta: NewSessionMeta;
   listAgentsRequest: ListAgentsRequest;
   listAgentsResponse: ListAgentsResponse;
+  installAgentRequest: InstallAgentRequest;
+  installAgentResponse: InstallAgentResponse;
   listSessionsRequest: ListSessionsRequest;
   listSessionsResponse: ListSessionsResponse;
   attachSessionRequest: AttachSessionRequest;
@@ -165,6 +167,34 @@ export interface AgentInfo {
    * knows.
    */
   login?: string | null;
+  /**
+   * The daemon can install what is missing itself, with `_archipel/agents/install`: the
+   * agent is `not_installed` and the harness's adapter is an npm package. An app may offer
+   * that as a button rather than only show `install`.
+   */
+  installable?: boolean;
+}
+/**
+ * `_archipel/agents/install` request: install the ACP adapter of an agent whose harness needs
+ * one, with npm, into the daemon's own folder. Needs the admin scope, and a daemon that was
+ * given that folder (`archipeld` is); others answer -32601. Answered once npm is done; an
+ * error's message then ends with what npm said. Only one install runs at a time.
+ *
+ * This interface was referenced by `ArchipelExtensionsToACPV2Draft`'s JSON-Schema
+ * via the `definition` "InstallAgentRequest".
+ */
+export interface InstallAgentRequest {
+  agentId: string;
+}
+/**
+ * This interface was referenced by `ArchipelExtensionsToACPV2Draft`'s JSON-Schema
+ * via the `definition` "InstallAgentResponse".
+ */
+export interface InstallAgentResponse {
+  /**
+   * The npm packages installed.
+   */
+  installed: string[];
 }
 /**
  * `_archipel/sessions/list` request.

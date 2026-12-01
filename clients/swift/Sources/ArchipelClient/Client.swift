@@ -290,6 +290,16 @@ public final class ArchipelClient {
         try await call(Archipel.agentsList)["agents"]?.array ?? []
     }
 
+    /// Has the daemon install an agent's missing ACP adapter with npm, for an agent whose
+    /// `installable` is true. Returns when npm is done, with the packages installed; throws
+    /// with npm's own words otherwise. Needs the admin scope. `agents()` then shows it
+    /// `not_started`.
+    @discardableResult
+    public func installAgent(_ agentId: String) async throws -> [String] {
+        let result = try await call(Archipel.agentsInstall, ["agentId": .string(agentId)])
+        return result["installed"]?.array?.compactMap(\.string) ?? []
+    }
+
     /// The settings a session would start with (`configOptions`) and its commands, without
     /// making one: for a settings bar shown before the first message. With `sessionId`, those
     /// of an existing session, which is not woken for it. Only where the agent's capabilities

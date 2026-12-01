@@ -6,7 +6,7 @@ mod common;
 
 use archipel_agents::{AgentSpec, Launcher, Program, Running, catalog};
 use archipel_schema::ext;
-use archipel_server::Server;
+use archipel_server::{Scope, Server};
 use archipel_transport::Link;
 use common::{Scripted, agent, answer, ask, next, response, started};
 use serde_json::{Value, json};
@@ -85,7 +85,8 @@ async fn a_harness_that_is_not_installed_is_offered_as_such_and_never_started() 
     assert_eq!(codex["source"], "discovered");
     assert!(codex["detail"].as_str().unwrap().contains("`codex-acp`"));
     let known = catalog::harness("codex").unwrap();
-    assert_eq!(codex["install"], known.install);
+    // The same line whether or not Codex itself is on the machine running the test.
+    assert_eq!(codex["install"], known.install(false));
     assert_eq!(codex["login"], known.login);
     assert_eq!(codex.get("program"), None);
     let works = listed(&agents, "works");
@@ -129,4 +130,156 @@ async fn a_harness_that_is_not_installed_is_offered_as_such_and_never_started() 
     assert_eq!(launched.load(Ordering::SeqCst), 1);
 }
 
+/// An app installs the adapter of a harness that is there without one: the daemon runs npm
+/// (a stand-in here) into its own folder, and the agent can then be started.
+#[cfg(unix)]
+async fn an_app_has_the_daemon_install_a_missing_adapter() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = std::env::temp_dir().join(format!(
+        "archipel-discovery-install-{}-{:?}",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let (tools, adapters) = (root.join("tools"), root.join("adapters"));
+    std::fs::create_dir_all(&tools).unwrap();
+    let program = |name: &str, script: &str| {
+        let path = tools.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    // Codex itself, without its adapter.
+    program("codex", "exit 0");
+    program("node", "echo v22.18.0");
+    let bin = adapters.join("node_modules/.bin");
+    program(
+        "npm",
+        &format!(
+            "sleep 0.2; mkdir -p {bin}; printf '#!/bin/sh\\n' > {bin}/codex-acp; chmod +x {bin}/codex-acp",
+            bin = bin.display()
+        ),
+    );
+    let codex = catalog::harness("codex")
+        .unwrap()
+        .spec(archipel_agents::Process {
+            // An empty PATH: only the places count, on any machine.
+            env: [("PATH".to_owned(), String::new())].into(),
+            places: vec![bin.clone()],
+            ..archipel_agents::Process::default()
+        });
+    let server = Server::builder()
+        .discovered_agent(codex)
+        .adapters(adapters.clone(), vec![tools.clone()])
+        .start();
+    let (mut app, theirs) = Link::pair();
+    server.connect(theirs);
+
+    ask(&app, 1, ext::METHOD_AGENTS_LIST, json!({})).await;
+    let (agents, _) = response(&mut app, 1).await;
+    let codex = listed(&agents, "codex");
+    assert_eq!(codex["readiness"], "not_installed");
+    assert_eq!(codex["installable"], true);
+    // Codex is there (the stand-in, or a real one on the PATH of whoever runs the test).
+    let detail = codex["detail"].as_str().unwrap();
+    assert!(
+        detail.starts_with("Codex is installed (")
+            && detail.contains("), but not its ACP adapter: `codex-acp`"),
+        "{detail}"
+    );
+
+    // Only an admin may.
+    let (mut guest, theirs) = Link::pair();
+    server.connect_as(theirs, Scope::Interact);
+    ask(
+        &guest,
+        1,
+        ext::METHOD_AGENTS_INSTALL,
+        json!({"agentId": "codex"}),
+    )
+    .await;
+    let (refused, _) = response(&mut guest, 1).await;
+    assert_eq!(refused["error"]["message"], "this needs the admin scope");
+
+    ask(
+        &app,
+        2,
+        ext::METHOD_AGENTS_INSTALL,
+        json!({"agentId": "codex"}),
+    )
+    .await;
+    ask(
+        &app,
+        3,
+        ext::METHOD_AGENTS_INSTALL,
+        json!({"agentId": "codex"}),
+    )
+    .await;
+    let (busy, _) = response(&mut app, 3).await;
+    assert!(
+        busy["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("another install is running")
+    );
+    let (done, _) = response(&mut app, 2).await;
+    assert_eq!(
+        done["result"]["installed"],
+        json!(["@agentclientprotocol/codex-acp"])
+    );
+
+    ask(&app, 4, ext::METHOD_AGENTS_LIST, json!({})).await;
+    let (agents, _) = response(&mut app, 4).await;
+    let codex = listed(&agents, "codex");
+    assert_eq!(codex["readiness"], "not_started");
+    assert_eq!(
+        codex["program"],
+        bin.join("codex-acp").display().to_string()
+    );
+    assert_eq!(codex.get("installable"), None);
+
+    ask(
+        &app,
+        5,
+        ext::METHOD_AGENTS_INSTALL,
+        json!({"agentId": "nope"}),
+    )
+    .await;
+    let (unknown, _) = response(&mut app, 5).await;
+    assert_eq!(unknown["error"]["message"], "no such agent");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[tokio::test]
+async fn a_daemon_not_given_a_folder_installs_nothing() {
+    let (tx, _adapters) = mpsc::unbounded_channel();
+    let server = Server::builder()
+        .agent(
+            catalog::harness("codex")
+                .unwrap()
+                .spec(archipel_agents::Process::default()),
+        )
+        .agent(agent("plain", None, tx))
+        .start();
+    let (mut app, theirs) = Link::pair();
+    server.connect(theirs);
+    ask(
+        &app,
+        1,
+        ext::METHOD_AGENTS_INSTALL,
+        json!({"agentId": "codex"}),
+    )
+    .await;
+    let (refused, _) = response(&mut app, 1).await;
+    assert_eq!(refused["error"]["code"], -32601);
+    ask(&app, 2, ext::METHOD_AGENTS_LIST, json!({})).await;
+    let (agents, _) = response(&mut app, 2).await;
+    assert_eq!(
+        listed(&agents, "codex").get("installable"),
+        None,
+        "nothing to offer"
+    );
+}
+
 common::on_both_runtimes!(a_harness_that_is_not_installed_is_offered_as_such_and_never_started);
+#[cfg(unix)]
+common::on_both_runtimes!(an_app_has_the_daemon_install_a_missing_adapter);

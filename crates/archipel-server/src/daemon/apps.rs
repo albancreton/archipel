@@ -281,6 +281,7 @@ impl Daemon {
                 let agents = self.agent_infos();
                 self.reply(client, &id, json!({ "agents": agents }));
             }
+            ext::METHOD_AGENTS_INSTALL => self.install_agent(client, id, &params),
             ext::METHOD_SESSIONS_LIST => self.list_sessions(client, &id, &message),
             ext::METHOD_SESSION_ATTACH => self.attach(client, &id, &message),
             ext::METHOD_SESSION_DETACH => {

@@ -18,7 +18,12 @@
 
 mod credentials;
 
-use archipel_agents::{AgentSpec, Fake, Process, Program, catalog, claude, pi::Pi, v1::Acp};
+use archipel_agents::{
+    AgentSpec, Fake, Process, Program, catalog, claude,
+    install::{self, Decision},
+    pi::Pi,
+    v1::Acp,
+};
 use archipel_client::args::{self, switch, value};
 use archipel_core::transcript::Transcript;
 use archipel_server::{
@@ -56,6 +61,7 @@ archipeld: the archipel daemon
   archipeld [--home DIR] token remove NAME
   archipeld [--home DIR] addons
   archipeld [--home DIR] agents
+  archipeld [--home DIR] adapters install [ID...] [--dry-run]
   archipeld --version
 
   --home DIR         where the daemon keeps its files (default: $ARCHIPEL_HOME or ~/.archipel;
@@ -125,6 +131,14 @@ harnesses' installers put them, and in DIR/adapters/node_modules/.bin. They are 
 again whenever apps list the agents, so one installed later needs no restart.
   agents    prints the agents this daemon offers, where each program was found, and how to
             install a missing one or sign in. Starts nothing; the daemon need not run.
+  adapters install
+            installs with npm, into DIR/adapters, the ACP adapter of every harness that is on
+            this machine and lacks one (Claude Code's always: it brings Claude Code with it),
+            in one npm call. With IDs, the adapters of those harnesses, whether or not the
+            harness is found. --dry-run prints what it would do and why. npm and Node are
+            looked for like the agents' programs and are not installed; Node must be as new
+            as an adapter needs. Fails only when an install it tried failed. Apps can do the
+            same for one agent with `_archipel/agents/install` (admin scope).
 
 config.json:
   {\"agents\": [{\"id\": \"claude\", \"profile\": \"claude\", \"command\": \"claude-agent-acp\",
@@ -459,7 +473,7 @@ fn addons_command(addons: &[Box<dyn Addon>], switches: &BTreeMap<String, bool>) 
 
 /// `archipeld agents`: the agents this daemon would offer and where their programs are, found
 /// as the daemon finds them, without starting anything.
-fn agents_command(agents: &[Offered]) {
+fn agents_command(agents: &[Offered], places: &[PathBuf]) {
     for Offered { spec, discovered } in agents {
         let source = if *discovered {
             "discovered"
@@ -473,7 +487,13 @@ fn agents_command(agents: &[Offered]) {
             Some(Program::Missing(command)) => {
                 println!("  program: `{command}` not found");
                 if let Some(harness) = harness {
-                    println!("  install: {}", harness.install);
+                    let present = harness
+                        .present(places)
+                        .filter(|_| harness.adapter.is_some());
+                    if let Some(found) = &present {
+                        println!("  harness: {} (its adapter is missing)", found.display());
+                    }
+                    println!("  install: {}", harness.install(present.is_some()));
                 }
             }
             None => {}
@@ -482,6 +502,69 @@ fn agents_command(agents: &[Offered]) {
             println!("  sign in: {}", harness.login);
         }
     }
+}
+
+/// Where this daemon looks for programs besides the `PATH`.
+fn places(home: &Path) -> Vec<PathBuf> {
+    let user_home = std::env::var_os("HOME").map(PathBuf::from);
+    catalog::places(user_home.as_deref(), Some(home))
+}
+
+/// `archipeld adapters install [ID…] [--dry-run]`: installs with npm, into `<home>/adapters`,
+/// the adapter of each harness that is on this machine and lacks one, or of the harnesses
+/// named. Fails only when an install that was tried failed, npm and Node included.
+async fn adapters_command(
+    home: &Path,
+    mut args: Vec<String>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let usage = "usage: archipeld adapters install [ID...] [--dry-run]";
+    let dry = switch(&mut args, "--dry-run");
+    if args.first().map(String::as_str) != Some("install") {
+        return Err(usage.into());
+    }
+    let ids = args.split_off(1);
+    if let Some(option) = ids.iter().find(|id| id.starts_with('-')) {
+        return Err(format!("unknown option `{option}`; {usage}").into());
+    }
+    let places = places(home);
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let find =
+        |command: &str| archipel_agents::find(command, &path, &places).map(|(found, _)| found);
+    let steps = install::plan(&ids, find)?;
+    let mut chosen = Vec::new();
+    for step in &steps {
+        let harness = step.harness;
+        let said = match &step.decision {
+            Decision::NoAdapter => "no adapter needed: it speaks ACP itself".to_owned(),
+            Decision::There(found) => format!("already there: {}", found.display()),
+            Decision::Absent => format!("not on this machine (no `{}`)", harness.program),
+            Decision::Install => {
+                chosen.push(harness);
+                let package = harness
+                    .adapter
+                    .map(|adapter| adapter.package)
+                    .unwrap_or_default();
+                let why = match find(harness.program) {
+                    Some(found) => format!("{} is at {}", harness.program, found.display()),
+                    None if ids.is_empty() => format!("it brings {} with it", harness.name),
+                    None => "asked for".to_owned(),
+                };
+                let verb = if dry { "would install" } else { "installing" };
+                format!("{verb} {package} ({why})")
+            }
+        };
+        println!("{:<12} {said}", harness.id);
+    }
+    if dry || chosen.is_empty() {
+        return Ok(());
+    }
+    let dir = home.join("adapters");
+    install::install(&dir, &chosen, path.clone(), &places).await?;
+    for harness in chosen {
+        let found = dir.join("node_modules/.bin").join(harness.command);
+        println!("{:<12} installed now: {}", harness.id, found.display());
+    }
+    Ok(())
 }
 
 /// An agent this daemon offers, and whether it was found rather than asked for.
@@ -550,8 +633,7 @@ fn agents(home: &Path, args: &mut Vec<String>) -> Result<(Vec<Offered>, Settings
     }
     // A daemon run as a service has a short PATH: programs are also looked for where npm
     // and the harnesses' installers put them.
-    let user_home = std::env::var_os("HOME").map(PathBuf::from);
-    let places = catalog::places(user_home.as_deref(), Some(home));
+    let places = places(home);
     let discover = config.discover.unwrap_or(config.agents.is_none());
     let listed = config.agents.unwrap_or_default();
     // Agents are known by their id. A second one with the same id would take the first one's
@@ -702,7 +784,9 @@ pub async fn run(
     let ws_addr = value(&mut args, "--ws")?;
     let ws_exposed = switch(&mut args, "--ws-exposed");
     let command = match args.first().map(String::as_str) {
-        Some(command @ ("token" | "pair" | "addons" | "agents")) => Some(command.to_owned()),
+        Some(command @ ("token" | "pair" | "addons" | "agents" | "adapters")) => {
+            Some(command.to_owned())
+        }
         _ => None,
     };
     if command.is_some() {
@@ -712,6 +796,7 @@ pub async fn run(
     match command.as_deref() {
         Some("token") => return token_command(&home, args),
         Some("pair") => return pair_command(&home, args),
+        Some("adapters") => return adapters_command(&home, args).await,
         _ => {}
     }
     let mut origins = Vec::new();
@@ -745,7 +830,7 @@ pub async fn run(
             return Ok(());
         }
         Some("agents") => {
-            agents_command(&agents);
+            agents_command(&agents, &places(&home));
             return Ok(());
         }
         _ => {}
@@ -784,7 +869,9 @@ pub async fn run(
             log.display()
         )
     })?;
-    let mut builder = Server::builder().store(store);
+    let mut builder = Server::builder()
+        .store(store)
+        .adapters(home.join("adapters"), places(&home));
     builder = builder.act_on_sessions_open_elsewhere(settings.share);
     if let Some(days) = settings.retention_days {
         builder = builder.retention(Duration::from_secs(days.saturating_mul(86_400)));

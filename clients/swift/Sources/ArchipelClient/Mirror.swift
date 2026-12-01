@@ -12,6 +12,7 @@ public enum Archipel {
     public static let sessionDetach = "_archipel/session/detach"
     public static let sessionsList = "_archipel/sessions/list"
     public static let agentsList = "_archipel/agents/list"
+    public static let agentsInstall = "_archipel/agents/install"
 
     /// The log position the daemon put on a message, if any.
     public static func seq(of message: JSON) -> Int? {

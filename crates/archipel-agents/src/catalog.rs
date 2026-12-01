@@ -30,14 +30,39 @@ pub struct Harness {
     /// The agent id it gets, and the harness name addons know it by.
     pub id: &'static str,
     pub name: &'static str,
-    /// The program that speaks ACP, and its arguments.
+    /// The program that speaks ACP, and its arguments: the adapter's when there is one.
     pub command: &'static str,
     pub args: &'static [&'static str],
     pub kind: Kind,
-    /// How to install it, for a person to read: a command when there is one.
-    pub install: &'static str,
+    /// The user's own program of the harness, whose presence says the harness is on the
+    /// machine. The same as `command` when the harness speaks ACP itself.
+    pub program: &'static str,
+    /// How the harness itself is installed, when its adapter does not bring it with it.
+    pub setup: Option<Setup>,
+    /// The adapter that stands between the daemon and the harness, when it needs one.
+    pub adapter: Option<Adapter>,
     /// How to sign in, for a person to read.
     pub login: &'static str,
+}
+
+/// How a harness itself is installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Setup {
+    /// An npm package.
+    Npm(&'static str),
+    /// Something a person does, such as running an installer.
+    Text(&'static str),
+}
+
+/// A harness's ACP adapter: an npm package whose program is the harness's `command`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Adapter {
+    pub package: &'static str,
+    /// The oldest major version of Node it runs on, from its `engines`.
+    pub node: Option<u32>,
+    /// Installed even when the harness's program is not found: it brings the harness with
+    /// it, and the program is only needed to sign in.
+    pub always: bool,
 }
 
 /// Every harness this library drives, in the order a daemon offers them. The first one that
@@ -49,7 +74,13 @@ pub const HARNESSES: &[Harness] = &[
         command: "claude-agent-acp",
         args: &[],
         kind: Kind::Claude,
-        install: "npm install -g @agentclientprotocol/claude-agent-acp (needs Node 22 or later)",
+        program: "claude",
+        setup: None,
+        adapter: Some(Adapter {
+            package: "@agentclientprotocol/claude-agent-acp",
+            node: Some(22),
+            always: true,
+        }),
         login: "run `claude` and sign in with /login",
     },
     Harness {
@@ -58,7 +89,13 @@ pub const HARNESSES: &[Harness] = &[
         command: "codex-acp",
         args: &[],
         kind: Kind::Acp,
-        install: "npm install -g @agentclientprotocol/codex-acp",
+        program: "codex",
+        setup: None,
+        adapter: Some(Adapter {
+            package: "@agentclientprotocol/codex-acp",
+            node: None,
+            always: false,
+        }),
         login: "codex login",
     },
     Harness {
@@ -67,7 +104,9 @@ pub const HARNESSES: &[Harness] = &[
         command: "opencode",
         args: &["acp"],
         kind: Kind::Acp,
-        install: "curl -fsSL https://opencode.ai/install | bash",
+        program: "opencode",
+        setup: Some(Setup::Text("curl -fsSL https://opencode.ai/install | bash")),
+        adapter: None,
         login: "opencode auth login",
     },
     Harness {
@@ -76,7 +115,9 @@ pub const HARNESSES: &[Harness] = &[
         command: "agy",
         args: &["acp"],
         kind: Kind::Acp,
-        install: "install Google's Antigravity CLI, `agy`",
+        program: "agy",
+        setup: Some(Setup::Text("install Google's Antigravity CLI, `agy`")),
+        adapter: None,
         login: "run `agy` and sign in",
     },
     Harness {
@@ -85,7 +126,13 @@ pub const HARNESSES: &[Harness] = &[
         command: "pi-acp",
         args: &[],
         kind: Kind::Pi,
-        install: "npm install -g @earendil-works/pi-coding-agent pi-acp",
+        program: "pi",
+        setup: Some(Setup::Npm("@earendil-works/pi-coding-agent")),
+        adapter: Some(Adapter {
+            package: "pi-acp",
+            node: Some(20),
+            always: false,
+        }),
         login: "run `pi` and set up a model provider",
     },
 ];
@@ -97,6 +144,39 @@ pub fn harness(id: &str) -> Option<&'static Harness> {
 }
 
 impl Harness {
+    /// How to install it, for a person to read: a command when there is one. With `present`
+    /// (the harness's own program is there), only what is missing: its adapter.
+    #[must_use]
+    pub fn install(&self, present: bool) -> String {
+        let mut packages = Vec::new();
+        if !present && let Some(Setup::Npm(package)) = self.setup {
+            packages.push(package);
+        }
+        if let Some(adapter) = self.adapter {
+            packages.push(adapter.package);
+        }
+        match (packages.is_empty(), self.setup) {
+            (true, Some(Setup::Text(text))) => text.to_owned(),
+            (true, _) => format!("install `{}`", self.program),
+            (false, _) => {
+                let node = self.adapter.and_then(|adapter| adapter.node);
+                let needs = node.map(|node| format!(" (needs Node {node} or later)"));
+                format!(
+                    "npm install -g {}{}",
+                    packages.join(" "),
+                    needs.unwrap_or_default()
+                )
+            }
+        }
+    }
+
+    /// Where the harness's own program is, looked for on the daemon's `PATH` and in `places`.
+    #[must_use]
+    pub fn present(&self, places: &[PathBuf]) -> Option<PathBuf> {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        crate::find(self.program, &path, places).map(|(found, _)| found)
+    }
+
     /// The agent that runs this harness with `process`, whose command and arguments are this
     /// harness's own unless they were set.
     #[must_use]
@@ -120,6 +200,16 @@ impl Harness {
         spec.harness = Some(self.id.to_owned());
         spec
     }
+}
+
+/// [`places`] without a daemon home, worked out once: where to look for a harness's own
+/// program, which is never in the daemon's folder.
+pub fn usual_places() -> &'static [PathBuf] {
+    static PLACES: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+    PLACES.get_or_init(|| {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        places(home.as_deref(), None)
+    })
 }
 
 /// Where programs are looked for when they are not on the `PATH`: where npm, Node version
@@ -274,6 +364,26 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    #[tokio::test]
+    async fn what_an_adapter_runs_is_found_in_the_other_places_too() {
+        // As in `<daemon home>/adapters`: the adapter there, the `node` it needs in Homebrew's
+        // folder or nvm's, and neither on a service's PATH.
+        let root = folder("elsewhere");
+        let (adapters, tools) = (root.join("adapters"), root.join("tools"));
+        program(&tools, "fake-node", "echo '{\"from\":\"node\"}'");
+        program(&adapters, "adapter", "exec fake-node");
+        let places = vec![adapters, tools];
+        let mut running = process("adapter", Path::new("/usr/bin:/bin"), places)
+            .launch()
+            .expect("starts from its place");
+        let said = tokio::time::timeout(std::time::Duration::from_secs(10), running.link.rx.recv())
+            .await
+            .expect("says something")
+            .expect("a message: what it runs was found");
+        assert_eq!(said["from"], "node");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn places_are_the_folders_that_exist_newest_node_first() {
         let root = folder("places");
@@ -325,5 +435,53 @@ mod tests {
         }
         assert_eq!(harness("opencode").unwrap().args, ["acp"]);
         assert!(harness("nope").is_none());
+    }
+
+    #[test]
+    fn a_harness_speaks_acp_itself_or_through_an_adapter_whose_program_is_its_command() {
+        for harness in HARNESSES {
+            match harness.adapter {
+                // The adapter is started, and it starts the harness's own program.
+                Some(adapter) => {
+                    assert_ne!(harness.command, harness.program, "{}", harness.id);
+                    assert!(!adapter.package.is_empty());
+                    assert!(
+                        harness.install(true).starts_with("npm install -g "),
+                        "{}",
+                        harness.id
+                    );
+                }
+                None => {
+                    assert_eq!(harness.command, harness.program, "{}", harness.id);
+                    assert!(harness.setup.is_some(), "{} says how to get it", harness.id);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_install_line_comes_from_the_data_and_leaves_out_what_is_there() {
+        let line = |id: &str, present: bool| harness(id).unwrap().install(present);
+        assert_eq!(
+            line("claude", false),
+            "npm install -g @agentclientprotocol/claude-agent-acp (needs Node 22 or later)"
+        );
+        assert_eq!(
+            line("codex", false),
+            "npm install -g @agentclientprotocol/codex-acp"
+        );
+        assert_eq!(
+            line("pi", false),
+            "npm install -g @earendil-works/pi-coding-agent pi-acp (needs Node 20 or later)"
+        );
+        assert_eq!(
+            line("pi", true),
+            "npm install -g pi-acp (needs Node 20 or later)",
+            "Pi is there: only its adapter"
+        );
+        assert_eq!(
+            line("opencode", false),
+            "curl -fsSL https://opencode.ai/install | bash"
+        );
     }
 }

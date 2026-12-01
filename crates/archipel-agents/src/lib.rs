@@ -11,6 +11,7 @@
 
 pub mod catalog;
 pub mod fake;
+pub mod install;
 pub mod pi;
 mod registry;
 pub mod v1;
@@ -140,8 +141,9 @@ pub struct Process {
     /// Folders to look in for a bare command that is not on the `PATH`, such as
     /// [`catalog::places`]. A daemon run as a service gets a short `PATH`, without the
     /// folders where npm and the harnesses' installers put their programs. A program found
-    /// here is started with its folder first on its `PATH`, so that what it runs in turn
-    /// (`node`, the harness) is found next to it.
+    /// here is started with its folder first on its `PATH`, and every adapter gets these
+    /// folders after the rest of its `PATH`: what it runs in turn (`node` for an npm adapter,
+    /// the harness's own program) may be in any of them, and not next to it.
     pub places: Vec<PathBuf>,
 }
 
@@ -226,17 +228,7 @@ impl Process {
     /// Where the program is, and whether it was found in one of [`Process::places`] rather
     /// than on the `PATH`. A command with a folder in it is only looked for there.
     fn locate(&self) -> Option<(PathBuf, bool)> {
-        let command = Path::new(&self.command);
-        if command.components().count() > 1 {
-            return executable(command).then(|| (command.to_owned(), false));
-        }
-        let path = self.path();
-        let on_path = std::env::split_paths(&path).map(|dir| (dir, false));
-        let elsewhere = self.places.iter().map(|dir| (dir.clone(), true));
-        on_path
-            .chain(elsewhere)
-            .map(|(dir, placed)| (dir.join(command), placed))
-            .find(|(candidate, _)| executable(candidate))
+        find(&self.command, &self.path(), &self.places)
     }
 
     fn start(&self, report: Report) -> io::Result<Running> {
@@ -246,10 +238,15 @@ impl Process {
             None => tokio::process::Command::new(&self.command),
         };
         command.args(&self.args).envs(&self.env);
-        if let Some(dir) = placed.as_ref().and_then(|(found, _)| found.parent()) {
+        let first = placed.as_ref().and_then(|(found, _)| found.parent());
+        if first.is_some() || !self.places.is_empty() {
             let rest = self.path();
             let path = std::env::join_paths(
-                std::iter::once(dir.to_owned()).chain(std::env::split_paths(&rest)),
+                first
+                    .map(Path::to_owned)
+                    .into_iter()
+                    .chain(std::env::split_paths(&rest))
+                    .chain(self.places.iter().cloned()),
             )
             .map_err(io::Error::other)?;
             command.env("PATH", path);
@@ -505,6 +502,23 @@ impl Launcher for Claude {
     fn program(&self) -> Option<Program> {
         self.process.program()
     }
+}
+
+/// Where the program `command` is: on `path` (a `PATH` value), else in one of `places`, and
+/// whether it was found in one of `places`. A command with a folder in it is only looked for
+/// there. This looks at the disk and runs nothing.
+#[must_use]
+pub fn find(command: &str, path: &std::ffi::OsStr, places: &[PathBuf]) -> Option<(PathBuf, bool)> {
+    let program = Path::new(command);
+    if program.components().count() > 1 {
+        return executable(program).then(|| (program.to_owned(), false));
+    }
+    let on_path = std::env::split_paths(path).map(|dir| (dir, false));
+    let elsewhere = places.iter().map(|dir| (dir.clone(), true));
+    on_path
+        .chain(elsewhere)
+        .map(|(dir, placed)| (dir.join(program), placed))
+        .find(|(candidate, _)| executable(candidate))
 }
 
 /// Whether `path` is a file that may be run.

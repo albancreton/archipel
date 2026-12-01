@@ -203,6 +203,16 @@ export class ArchipelClient {
   }
 
   /**
+   * Has the daemon install an agent's missing ACP adapter with npm, for an agent whose
+   * `installable` is true. Resolves when npm is done, with the packages installed; fails with
+   * npm's own words otherwise. Needs the admin scope. `agents()` then shows it `not_started`.
+   */
+  async installAgent(agentId: string): Promise<string[]> {
+    const result = await this.call("_archipel/agents/install", { agentId });
+    return (get(result, "installed") as unknown as string[] | undefined) ?? [];
+  }
+
+  /**
    * All sessions, newest first: the daemon's own and those each harness reports.
    * `loggedOnly` leaves the latter out and starts no agent.
    */

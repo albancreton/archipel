@@ -157,7 +157,160 @@ fn a_missing_program_says_how_to_install_it() {
     assert_eq!(
         agents[0].1,
         "program: `no-such-pi-acp` not found\n\
-         install: npm install -g @earendil-works/pi-coding-agent pi-acp\n\
+         install: npm install -g @earendil-works/pi-coding-agent pi-acp (needs Node 20 or later)\n\
          sign in: run `pi` and set up a model provider\n"
     );
+}
+
+/// An `npm` that puts each package's program, named after the package, in the prefix's
+/// `node_modules/.bin`, and notes what it was asked for.
+const NPM: &str = r#"prefix=; packages=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --prefix) prefix="$2"; shift ;;
+    --loglevel) shift ;;
+    -*|install) ;;
+    *) packages="$packages ${1##*/}" ;;
+  esac
+  shift
+done
+mkdir -p "$prefix/node_modules/.bin"
+for package in $packages; do
+  printf '#!/bin/sh\n' > "$prefix/node_modules/.bin/$package"
+  chmod +x "$prefix/node_modules/.bin/$package"
+done
+echo "$packages" >> "$prefix/asked""#;
+
+/// Runs `archipeld` on the machine's daemon home, with `tools` and the system's folders on
+/// its `PATH`.
+fn archipeld(machine: &Machine, tools: &std::path::Path, args: &[&str]) -> std::process::Output {
+    Command::new(ARCHIPELD)
+        .args(["--home", machine.root.join("daemon").to_str().unwrap()])
+        .args(args)
+        .env("HOME", machine.root.join("user"))
+        .env(
+            "PATH",
+            std::env::join_paths([
+                tools,
+                std::path::Path::new("/usr/bin"),
+                std::path::Path::new("/bin"),
+            ])
+            .unwrap(),
+        )
+        .output()
+        .unwrap()
+}
+
+fn tool(dir: &std::path::Path, name: &str, script: &str) {
+    fs::create_dir_all(dir).unwrap();
+    let path = dir.join(name);
+    fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+#[test]
+fn adapters_install_puts_the_missing_adapter_of_a_harness_that_is_there_in_the_daemon_folder() {
+    let machine = Machine::new("install");
+    let tools = machine.root.join("tools");
+    // Codex as its own installer leaves it: without its adapter.
+    tool(&tools, "codex", "exit 0");
+    tool(&tools, "node", "echo v22.18.0");
+    tool(&tools, "npm", NPM);
+    let line = |printed: &str, id: &str| -> String {
+        printed
+            .lines()
+            .find(|line| line.split_whitespace().next() == Some(id))
+            .unwrap_or_else(|| panic!("a line for {id}: {printed}"))
+            .split_once(' ')
+            .unwrap()
+            .1
+            .trim()
+            .to_owned()
+    };
+
+    let agents = archipeld(&machine, &tools, &["agents"]);
+    let printed = String::from_utf8_lossy(&agents.stdout);
+    let codex = &printed[printed.find("codex  Codex").unwrap()..];
+    assert!(
+        codex.contains(&format!(
+            "harness: {} (its adapter is missing)",
+            tools.join("codex").display()
+        )),
+        "{printed}"
+    );
+
+    let dry = archipeld(&machine, &tools, &["adapters", "install", "--dry-run"]);
+    let printed = String::from_utf8_lossy(&dry.stdout).into_owned();
+    assert!(dry.status.success());
+    assert_eq!(
+        line(&printed, "codex"),
+        format!(
+            "would install @agentclientprotocol/codex-acp (codex is at {})",
+            tools.join("codex").display()
+        )
+    );
+    assert_eq!(
+        line(&printed, "opencode"),
+        "no adapter needed: it speaks ACP itself"
+    );
+    let adapters = machine.root.join("daemon/adapters");
+    assert!(!adapters.exists(), "a dry run installs nothing");
+
+    let done = archipeld(&machine, &tools, &["adapters", "install"]);
+    let printed = String::from_utf8_lossy(&done.stdout).into_owned();
+    assert!(
+        done.status.success(),
+        "{printed}{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    let installed = adapters.join("node_modules/.bin/codex-acp");
+    assert!(
+        printed.contains(&format!(
+            "codex        installed now: {}",
+            installed.display()
+        )),
+        "{printed}"
+    );
+    let asked = fs::read_to_string(adapters.join("asked")).unwrap();
+    assert!(
+        asked.lines().count() == 1 && asked.contains("codex-acp"),
+        "one call: {asked}"
+    );
+
+    // Found there by discovery, and not installed again.
+    let again = archipeld(&machine, &tools, &["adapters", "install", "codex"]);
+    let printed = String::from_utf8_lossy(&again.stdout).into_owned();
+    assert_eq!(
+        line(&printed, "codex"),
+        format!("already there: {}", installed.display())
+    );
+    let agents = archipeld(&machine, &tools, &["agents"]);
+    assert!(
+        String::from_utf8_lossy(&agents.stdout)
+            .contains(&format!("program: {}", installed.display()))
+    );
+}
+
+#[test]
+fn adapters_install_fails_only_when_an_install_it_tried_failed() {
+    let machine = Machine::new("install-fails");
+    let tools = machine.root.join("tools");
+    // Pi asked for by id, though it is not on this machine.
+    tool(&tools, "node", "echo v24.1.0");
+    tool(&tools, "npm", "echo 'npm error code E404' >&2; exit 1");
+    let failed = archipeld(&machine, &tools, &["adapters", "install", "pi"]);
+    let said = String::from_utf8_lossy(&failed.stderr);
+    assert!(!failed.status.success());
+    assert!(
+        said.contains("npm install pi-acp failed") && said.contains("npm error code E404"),
+        "{said}"
+    );
+
+    let unknown = archipeld(&machine, &tools, &["adapters", "install", "cursor"]);
+    assert!(!unknown.status.success());
+    assert!(String::from_utf8_lossy(&unknown.stderr).contains("no harness `cursor`"));
+
+    // Nothing to install: no npm needed, no failure.
+    let nothing = archipeld(&machine, &tools, &["adapters", "install", "opencode"]);
+    assert!(nothing.status.success());
 }
