@@ -43,8 +43,7 @@ import Darwin
 
 /// The daemon's local socket: one JSON message per line. For apps on the same machine.
 public final class UnixSocketTransport: Transport, @unchecked Sendable {
-    private let handle: FileHandle
-    private var lines: AsyncLineSequence<FileHandle.AsyncBytes>.AsyncIterator
+    private let stream: StreamTransport
 
     public init(path: String) throws {
         let descriptor = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -69,24 +68,33 @@ public final class UnixSocketTransport: Transport, @unchecked Sendable {
             Darwin.close(descriptor)
             throw POSIXError(.init(rawValue: failure) ?? .ECONNREFUSED)
         }
-        handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        lines = handle.bytes.lines.makeAsyncIterator()
-    }
-
-    public func send(_ message: JSON) async throws {
-        try handle.write(contentsOf: Data((message.text + "\n").utf8))
-    }
-
-    public func receive() async throws -> JSON {
-        while true {
-            guard let line = try await lines.next() else { throw ConnectionClosed() }
-            if let message = try? JSON(parsing: line) { return message }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        // Not `handle.bytes`: Foundation reads every `FileHandle.AsyncBytes` of the process on one
+        // actor, with a blocking read. A second connection (an app with two clients) then only
+        // read when the first one received something.
+        let (chunks, arrived) = AsyncStream<Data>.makeStream()
+        handle.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+                arrived.finish()
+            } else {
+                arrived.yield(chunk)
+            }
         }
+        stream = StreamTransport(
+            reading: chunks,
+            write: { try handle.write(contentsOf: $0) },
+            close: {
+                handle.readabilityHandler = nil
+                arrived.finish()
+                try? handle.close()
+            })
     }
 
-    public func close() {
-        try? handle.close()
-    }
+    public func send(_ message: JSON) async throws { try await stream.send(message) }
+    public func receive() async throws -> JSON { try await stream.receive() }
+    public func close() { stream.close() }
 }
 #endif
 

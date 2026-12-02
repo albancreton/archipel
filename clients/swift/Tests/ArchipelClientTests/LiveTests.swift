@@ -80,6 +80,17 @@ final class LiveTests: XCTestCase {
         XCTAssertNil(difference(replayed.conversation.json, expected))
         XCTAssertEqual(replayed.seq, session.seq)
 
+        // Another client on the local socket (an app's second window), while the first one's
+        // connection is idle: its reads do not wait for the first one to receive something.
+        let window = ArchipelClient(name: "swift-test-3") { try UnixSocketTransport(path: socket) }
+        window.retryAfter = 0
+        let began = Date()
+        try await window.connect()
+        let again = try await window.session(session.id)
+        XCTAssertEqual(again.seq, session.seq)
+        XCTAssertLessThan(Date().timeIntervalSince(began), 5)
+        window.close()
+
         // A third app pairs with a one-time code and gets a token of its own, to observe only.
         let pairer = Process()
         pairer.executableURL = Self.root.appendingPathComponent("target/debug/archipeld")
