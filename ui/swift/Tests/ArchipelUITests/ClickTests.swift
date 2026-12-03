@@ -203,6 +203,11 @@ final class ClickTests: XCTestCase {
         going.press("read, notes.md, in progress")
         XCTAssertFalse(going.shows("what the call produced"))
 
+        let quiet = Screen { ToolCallView(item: ["kind": "read", "title": "notes.md", "status": "in_progress", "content": output]).toolCallsOpenWhileRunning(false) }
+        XCTAssertFalse(quiet.shows("what the call produced"), "folded while it runs, when the app asks")
+        quiet.press("read, notes.md, in progress")
+        XCTAssertTrue(quiet.shows("what the call produced"), "\(quiet.texts)")
+
         // The timeline knows better than the status, and a call with nothing to show is not a control.
         let cut = Screen { ToolCallView(item: ["kind": "read", "title": "notes.md", "status": "in_progress", "content": output], running: false) }
         XCTAssertFalse(cut.shows("what the call produced"))

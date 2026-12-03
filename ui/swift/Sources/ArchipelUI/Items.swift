@@ -286,9 +286,30 @@ func toolFailed(_ item: JSON) -> Bool {
     ["failed", "cancelled"].contains(item["status"]?.string ?? "")
 }
 
+private struct ToolCallsOpenWhileRunningKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    /// Whether a tool call shows what it produces while it runs. See `toolCallsOpenWhileRunning`.
+    public var toolCallsOpenWhileRunning: Bool {
+        get { self[ToolCallsOpenWhileRunningKey.self] }
+        set { self[ToolCallsOpenWhileRunningKey.self] = newValue }
+    }
+}
+
+extension View {
+    /// `false` keeps the tool calls folded while they run: only the user opens one. A quick call
+    /// with a long output otherwise opens and closes in a blink, which moves the whole timeline.
+    public func toolCallsOpenWhileRunning(_ opens: Bool) -> some View {
+        environment(\.toolCallsOpenWhileRunning, opens)
+    }
+}
+
 /// A tool call: one quiet line with its kind, title and status, and under it what it produced.
-/// The output shows while the call runs and folds away when it is over; the line opens and
-/// closes it, and what the user chose stays. `terminal` finds a terminal by id, for calls whose
+/// The output shows while the call runs and folds away when it is over (or stays folded
+/// throughout, with `toolCallsOpenWhileRunning(false)`); the line opens and closes it, and
+/// what the user chose stays. `terminal` finds a terminal by id, for calls whose
 /// content points at one. `running` is the call's own status unless the caller knows better
 /// (a call left `in_progress` by a turn that was cut short is not running).
 public struct ToolCallView: View {
@@ -300,6 +321,7 @@ public struct ToolCallView: View {
     @State private var own: Bool?
     var choice: Binding<Bool?>?
     @Environment(\.archipelTheme) private var theme
+    @Environment(\.toolCallsOpenWhileRunning) private var opensRunning
     /// `open`: the user's choice from the start, for a picture of that state. `choice`: where
     /// the user's choice is kept, when the caller keeps it.
     public init(
@@ -334,7 +356,7 @@ public struct ToolCallView: View {
         let first = title.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
         let opens = !blocks.isEmpty || first != title
         let chosen = choice ?? $own
-        let open = opens && (chosen.wrappedValue ?? running)
+        let open = opens && (chosen.wrappedValue ?? (running && opensRunning))
         // A call that went well says nothing more: only what runs or went wrong is marked.
         let said = status == "completed" ? "" : ", " + status.replacingOccurrences(of: "_", with: " ")
         VStack(alignment: .leading, spacing: 4) {
