@@ -105,7 +105,7 @@ The daemon can run as a service (launchd, systemd), be started by your app when 
 
 ## Status
 
-Version 0.4.0. It works end to end and is tested in three languages, against recorded sessions of five harnesses and live against the real ones, but it is young and its interfaces still change.
+Version 0.5.0. It works end to end and is tested in three languages, against recorded sessions of five harnesses and live against the real ones, but it is young and its interfaces still change.
 
 - macOS and Linux. Not Windows yet.
 - The daemon and the command-line client are released as binaries. The SDKs and kits are not on npm or crates.io yet: use them from a clone, or the Swift package by its Git URL.
