@@ -486,7 +486,14 @@ async fn every_recorded_session_passes_through_unchanged_and_replays_the_same() 
     let mut stale = Vec::new();
     for (name, transcript) in all_transcripts() {
         println!("playing {name}");
-        let server = Server::builder().agent(fake(&transcript)).start();
+        // A clock that moves by a fixed step each time it is read, so that the times in
+        // the fixtures are the same at every run.
+        let ticks = std::sync::atomic::AtomicU64::new(1_800_000_000_000);
+        let clock = move || ticks.fetch_add(250, std::sync::atomic::Ordering::Relaxed);
+        let server = Server::builder()
+            .agent(fake(&transcript))
+            .clock(clock)
+            .start();
         let session = session_of(&transcript);
 
         // Live: what the app holds at the end is what a direct client would hold.

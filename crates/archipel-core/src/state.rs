@@ -92,6 +92,20 @@ pub struct Request {
     pub outcome: Option<Value>,
 }
 
+/// When an item was said and with which model, as the daemon's log has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Stamp {
+    /// When the daemon logged the item's first message, in milliseconds since the Unix epoch.
+    pub at: u64,
+    /// When it logged the last message that changed the item. For a request, when it was
+    /// answered.
+    pub until: u64,
+    /// The session's model setting when the item first appeared: the current value of the
+    /// config option whose category is `model`. Absent when the session had none then.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
 /// Everything a client holds for one session.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct SessionState {
@@ -107,6 +121,10 @@ pub struct SessionState {
     pub events: Vec<Value>,
     /// Messages whose kind the rules do not know, in order.
     pub unknown: Vec<Value>,
+    /// When each entry and each request was said, by target, then by id. Only what came
+    /// through a daemon that says the time has one; see [`SessionState::stamp`].
+    #[serde(skip_serializing_if = "IndexMap::is_empty")]
+    pub stamps: IndexMap<String, IndexMap<String, Stamp>>,
 }
 
 impl SessionState {
@@ -218,6 +236,56 @@ impl SessionState {
     #[must_use]
     pub fn item(&self, item: &ItemRef) -> Option<&Value> {
         self.collections.get(&item.target)?.get(&item.id)
+    }
+
+    /// When the entry or the request a timeline reference points at was said, if known.
+    #[must_use]
+    pub fn stamp_of(&self, item: &ItemRef) -> Option<&Stamp> {
+        self.stamps.get(&item.target)?.get(&item.id)
+    }
+
+    /// The session's model setting: the current value of the config option whose category
+    /// is `model`.
+    #[must_use]
+    pub fn model(&self) -> Option<&str> {
+        self.values
+            .get("configOptions")?
+            .as_array()?
+            .iter()
+            .find(|option| option.get("category").and_then(Value::as_str) == Some("model"))?
+            .get("currentValue")?
+            .as_str()
+    }
+
+    /// Notes when the daemon logged the message that made `changes`: `at`, and `until` for
+    /// a message that stands for several. An entry or a request that has no stamp gets one,
+    /// with the session's model as it is now; one that has keeps its start and its model,
+    /// and ends at the later of the two ends. A removed entry loses its stamp.
+    pub fn stamp(&mut self, changes: &[Change], at: u64, until: u64) {
+        for change in changes {
+            match change {
+                Change::Item(item) => {
+                    let model = self.model().map(str::to_owned);
+                    let stamps = self.stamps.entry(item.target.clone()).or_default();
+                    match stamps.get_mut(&item.id) {
+                        Some(stamp) => stamp.until = stamp.until.max(until),
+                        None => {
+                            let stamp = Stamp { at, until, model };
+                            stamps.insert(item.id.clone(), stamp);
+                        }
+                    }
+                }
+                Change::Removed(item) => {
+                    if let Some(stamps) = self.stamps.get_mut(&item.target) {
+                        stamps.shift_remove(&item.id);
+                        if stamps.is_empty() {
+                            self.stamps.shift_remove(&item.target);
+                        }
+                    }
+                }
+                Change::Value(_) | Change::Event(_) | Change::Unknown(_) => {}
+            }
+        }
     }
 
     /// The requests that have no answer yet.

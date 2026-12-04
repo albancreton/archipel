@@ -3,7 +3,7 @@
 
 import { get, idString, isObject, type Json } from "./json.ts";
 import { RULES, type RuleSet } from "./rules.ts";
-import { Conversation } from "./state.ts";
+import { Conversation, timesOf } from "./state.ts";
 
 export const REQUEST_RESOLVED = "_archipel/request/resolved";
 export const SESSIONS_UPDATED = "_archipel/sessions/updated";
@@ -46,6 +46,7 @@ export class Mirror {
     if (get(params, "update.sessionUpdate") === "replay_complete") return;
     const sessionId = get(params, "sessionId");
     const method = message["method"];
+    const times = timesOf(message);
 
     if (method === REQUEST_RESOLVED && typeof sessionId === "string") {
       const id = idString(get(params, "requestId"));
@@ -54,16 +55,18 @@ export class Mirror {
       const request = get(params, "params");
       const requestMethod = get(params, "method");
       if (!session.requests.has(id) && typeof requestMethod === "string" && request !== undefined) {
-        session.applyRequest(id, requestMethod, request, rules);
+        // The request and its answer in one message: what the request changed was changed
+        // when it was asked, as for an app that was there.
+        session.applyRequest(id, requestMethod, request, rules, times && { at: times.at, until: times.at });
       }
-      session.resolveRequest(id, get(params, "outcome") ?? null);
+      session.resolveRequest(id, get(params, "outcome") ?? null, times && { at: times.until, until: times.until });
     } else if (typeof method === "string" && message["id"] !== undefined && typeof sessionId === "string") {
       const id = idString(message["id"]);
       if (id === undefined) return;
       const session = this.conversation.session(sessionId);
       // Sent again after a reconnect so it can be answered on this connection.
       if (session.requests.has(id)) return;
-      session.applyRequest(id, method, withoutPosition(params), rules);
+      session.applyRequest(id, method, withoutPosition(params), rules, times);
     } else {
       this.conversation.applyMessage("in", message, rules);
     }

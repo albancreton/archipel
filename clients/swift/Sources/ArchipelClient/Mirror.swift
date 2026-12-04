@@ -58,21 +58,25 @@ public struct Mirror: Equatable, Sendable {
         if params.at("update.sessionUpdate")?.string == "replay_complete" { return }
         let sessionId = params["sessionId"]?.string
         let method = message["method"]?.string
+        let times = Times(of: message)
 
         if method == Archipel.requestResolved, let sessionId {
             guard let id = params["requestId"]?.idString else { return }
             let outcome = params["outcome"] ?? .null
             try conversation.update(sessionId) { session in
                 if session.requests[id] == nil, let requestMethod = params["method"]?.string, let request = params["params"] {
-                    try session.applyRequest(id: id, method: requestMethod, params: request, rules: rules)
+                    // The request and its answer in one message: what the request changed was
+                    // changed when it was asked, as for an app that was there.
+                    let asked = times.map { Times(at: $0.at, until: $0.at) }
+                    try session.applyRequest(id: id, method: requestMethod, params: request, rules: rules, times: asked)
                 }
-                session.resolveRequest(id: id, outcome: outcome)
+                session.resolveRequest(id: id, outcome: outcome, times: times.map { Times(at: $0.until, until: $0.until) })
             }
         } else if let method, let id = message["id"]?.idString, let sessionId {
             try conversation.update(sessionId) { session in
                 // Sent again after a reconnect so it can be answered on this connection.
                 if session.requests[id] != nil { return }
-                try session.applyRequest(id: id, method: method, params: Self.withoutPosition(params), rules: rules)
+                try session.applyRequest(id: id, method: method, params: Self.withoutPosition(params), rules: rules, times: times)
             }
         } else {
             try conversation.applyMessage(.in, message, rules: rules)

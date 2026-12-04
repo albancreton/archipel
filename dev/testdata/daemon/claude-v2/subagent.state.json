@@ -722,7 +722,49 @@
       ],
       "requests": {},
       "events": [],
-      "unknown": []
+      "unknown": [],
+      "stamps": {
+        "userMessage": {
+          "eedce568-39ae-412d-b880-4e9a5f62b4d8": {
+            "at": 1800000001250,
+            "until": 1800000001250,
+            "model": "haiku"
+          }
+        },
+        "subagent": {
+          "a7b34f51c2d737675": {
+            "at": 1800000002750,
+            "until": 1800000005500,
+            "model": "haiku"
+          }
+        },
+        "sessionMessage": {
+          "toolu_01Pm9HPTQAKipCFitkX4SG6x": {
+            "at": 1800000003250,
+            "until": 1800000003250,
+            "model": "haiku"
+          },
+          "toolu_01Pm9HPTQAKipCFitkX4SG6x:reply": {
+            "at": 1800000006000,
+            "until": 1800000006000,
+            "model": "haiku"
+          }
+        },
+        "agentThought": {
+          "msg_011ChK6omZeHWFqwerzfjZgx": {
+            "at": 1800000006500,
+            "until": 1800000007750,
+            "model": "haiku"
+          }
+        },
+        "agentMessage": {
+          "msg_011ChK6omZeHWFqwerzfjZgx": {
+            "at": 1800000008000,
+            "until": 1800000008250,
+            "model": "haiku"
+          }
+        }
+      }
     },
     "a7b34f51c2d737675": {
       "collections": {
@@ -880,7 +922,36 @@
       ],
       "requests": {},
       "events": [],
-      "unknown": []
+      "unknown": [],
+      "stamps": {
+        "sessionMessage": {
+          "toolu_01Pm9HPTQAKipCFitkX4SG6x": {
+            "at": 1800000003500,
+            "until": 1800000003500
+          }
+        },
+        "toolCall": {
+          "toolu_01F87gzikjNwhY1f7qQYzcSQ": {
+            "at": 1800000004500,
+            "until": 1800000004750,
+            "model": "haiku"
+          }
+        },
+        "agentThought": {
+          "msg_011ChK6oeFMNVmbbFWd8nAD1": {
+            "at": 1800000005000,
+            "until": 1800000005000,
+            "model": "haiku"
+          }
+        },
+        "agentMessage": {
+          "msg_011ChK6oeFMNVmbbFWd8nAD1": {
+            "at": 1800000005250,
+            "until": 1800000005250,
+            "model": "haiku"
+          }
+        }
+      }
     }
   }
 }

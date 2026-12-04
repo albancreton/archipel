@@ -30,9 +30,13 @@ async function daemon(home: string, scenario: string): Promise<{ process: ChildP
 }
 
 const plain = (value: unknown): unknown => JSON.parse(JSON.stringify(value));
+/** A state as JSON with the times taken out of its stamps: they are the clock's, not the session's. */
+const untimed = (state: unknown): unknown =>
+  JSON.parse(JSON.stringify(state, (key, value) => (key === "at" || key === "until" ? undefined : value)));
 
 test("a session driven through the real daemon ends in the reference state", { skip: !existsSync(archipeld) }, async () => {
   const home = mkdtempSync(path.join(os.tmpdir(), "archipel-ts-"));
+  const started = Date.now();
   const { process: child, ws } = await daemon(home, "claude-v2/approval_denied");
   try {
     const updates: SessionSummary[] = [];
@@ -57,7 +61,11 @@ test("a session driven through the real daemon ends in the reference state", { s
     await session.until(() => session.turnState === "idle");
 
     const expected = JSON.parse(readFileSync(path.join(root, "dev/testdata/daemon/claude-v2/approval_denied.state.json"), "utf8"));
-    assert.deepStrictEqual(plain(session), expected);
+    // The fixture's times are those of its own clock: what is compared is which items have
+    // a stamp and with which model. The times of this run are checked by themselves.
+    assert.deepStrictEqual(untimed(plain(session)), untimed(expected));
+    const stamps = session.items().map(({ stamp }) => stamp);
+    assert.ok(stamps.length > 0 && stamps.every((stamp) => stamp && stamp.at >= started && stamp.until >= stamp.at && stamp.model === "haiku"));
     assert.ok(updates.some((update) => update.state === "running"), "the session list was kept up to date");
 
     // A second app, over the WebSocket, gets the same from the log.
@@ -67,7 +75,8 @@ test("a session driven through the real daemon ends in the reference state", { s
     assert.equal(listed.length, 1);
     assert.equal(listed[0]!.sessionId, session.id);
     const replayed = await other.session(session.id);
-    assert.deepStrictEqual(plain(replayed), expected);
+    // The same times too: a replay says when each item was said, not when it was read.
+    assert.deepStrictEqual(plain(replayed), plain(session));
     assert.equal(replayed.seq, session.seq);
 
     // A third app pairs with a one-time code, gets a token of its own, and may only observe.
@@ -76,7 +85,7 @@ test("a session driven through the real daemon ends in the reference state", { s
     assert.deepStrictEqual([paired.scope, paired.name], ["observe", "tablet"]);
     const tablet = await ArchipelClient.connect({ open: () => webSocketTransport(ws, { token: paired.token }), name: "tablet", retryMs: 0 });
     const watched = await tablet.session(session.id);
-    assert.deepStrictEqual(plain(watched), expected);
+    assert.deepStrictEqual(plain(watched), plain(session));
     await assert.rejects(watched.prompt("may I?"), RpcError);
     await assert.rejects(pair(ws, code), "a code works once");
     tablet.close();
@@ -88,7 +97,7 @@ test("a session driven through the real daemon ends in the reference state", { s
       name: "ts-test-3",
       retryMs: 0,
     });
-    assert.deepStrictEqual(plain(await carried.session(session.id)), expected);
+    assert.deepStrictEqual(plain(await carried.session(session.id)), plain(session));
     carried.close();
 
     // A wrong token is refused, and so is an unknown session.

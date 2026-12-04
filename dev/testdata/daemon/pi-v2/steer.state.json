@@ -858,7 +858,74 @@
       ],
       "requests": {},
       "events": [],
-      "unknown": []
+      "unknown": [],
+      "stamps": {
+        "agentMessage": {
+          "m1": {
+            "at": 1800000000500,
+            "until": 1800000000500,
+            "model": "local/Qwen3.8-27B-BF16-DFLASH2"
+          },
+          "m5": {
+            "at": 1800000010250,
+            "until": 1800000010250,
+            "model": "local/Qwen3.8-27B-BF16-DFLASH2"
+          },
+          "m7": {
+            "at": 1800000013500,
+            "until": 1800000014000,
+            "model": "local/Qwen3.8-27B-BF16-DFLASH2"
+          },
+          "m9": {
+            "at": 1800000021250,
+            "until": 1800000021500,
+            "model": "local/Qwen3.8-27B-BF16-DFLASH2"
+          }
+        },
+        "userMessage": {
+          "m2": {
+            "at": 1800000001750,
+            "until": 1800000001750,
+            "model": "local/Qwen3.8-27B-BF16-DFLASH2"
+          },
+          "m4": {
+            "at": 1800000010000,
+            "until": 1800000010000,
+            "model": "local/Qwen3.8-27B-BF16-DFLASH2"
+          }
+        },
+        "agentThought": {
+          "m3": {
+            "at": 1800000002750,
+            "until": 1800000008750,
+            "model": "local/Qwen3.8-27B-BF16-DFLASH2"
+          },
+          "m6": {
+            "at": 1800000011750,
+            "until": 1800000013250,
+            "model": "local/Qwen3.8-27B-BF16-DFLASH2"
+          },
+          "m8": {
+            "at": 1800000014500,
+            "until": 1800000021000,
+            "model": "local/Qwen3.8-27B-BF16-DFLASH2"
+          }
+        },
+        "terminal": {
+          "call_c5b0c59a28cb501c11019034": {
+            "at": 1800000009000,
+            "until": 1800000011500,
+            "model": "local/Qwen3.8-27B-BF16-DFLASH2"
+          }
+        },
+        "toolCall": {
+          "call_c5b0c59a28cb501c11019034": {
+            "at": 1800000009250,
+            "until": 1800000011250,
+            "model": "local/Qwen3.8-27B-BF16-DFLASH2"
+          }
+        }
+      }
     }
   }
 }

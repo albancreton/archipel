@@ -9,7 +9,6 @@ use super::{
     adapters::{Call, Ready},
     addons::HeldWhat,
     catalogue::HarnessSession,
-    now,
     pipeline::What,
     text,
 };
@@ -227,7 +226,7 @@ impl Daemon {
         let Some(retention) = self.retention else {
             return;
         };
-        let limit = now().saturating_sub(retention);
+        let limit = self.now().saturating_sub(retention);
         // Sessions that cannot be listed are not pruned this time; the next hour tries again.
         let records = match self.store.sessions() {
             Ok(records) => records,

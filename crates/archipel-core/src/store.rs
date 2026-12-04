@@ -315,6 +315,8 @@ impl Store for MemoryStore {
             seq,
             session_id: session_id.to_owned(),
             record: record.clone(),
+            at,
+            until: None,
         };
         if let Some(kind) = kind_of(&entry) {
             kept.last
@@ -424,8 +426,9 @@ mod tests {
         assert_eq!(store.append("a", "child", &update, 6).unwrap(), 2);
         assert_eq!(store.append("b", "b", &update, 7).unwrap(), 1);
         assert!(store.append("missing", "x", &update, 8).is_err());
-        let later: Vec<u64> = store.after("a", 1).unwrap().iter().map(|e| e.seq).collect();
-        assert_eq!(later, vec![2]);
+        let later = store.after("a", 1).unwrap();
+        let later: Vec<(u64, u64)> = later.iter().map(|e| (e.seq, e.at)).collect();
+        assert_eq!(later, vec![(2, 6)], "with the time each was stored");
         assert_eq!(store.session("a").unwrap().unwrap().head_seq, 2);
         assert_eq!(store.sessions().unwrap()[0].session_id, "b");
         store.delete_session("b").unwrap();

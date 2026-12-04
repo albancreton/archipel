@@ -896,7 +896,69 @@
       ],
       "requests": {},
       "events": [],
-      "unknown": []
+      "unknown": [],
+      "stamps": {
+        "agentMessage": {
+          "m1": {
+            "at": 1800000000500,
+            "until": 1800000000500,
+            "model": "local/Qwen3.8-27B-BF16-DFLASH2"
+          },
+          "m6": {
+            "at": 1800000016750,
+            "until": 1800000017000,
+            "model": "local/Qwen3.8-27B-BF16-DFLASH2"
+          }
+        },
+        "userMessage": {
+          "m2": {
+            "at": 1800000001750,
+            "until": 1800000001750,
+            "model": "local/Qwen3.8-27B-BF16-DFLASH2"
+          }
+        },
+        "agentThought": {
+          "m3": {
+            "at": 1800000003000,
+            "until": 1800000006000,
+            "model": "local/Qwen3.8-27B-BF16-DFLASH2"
+          },
+          "m4": {
+            "at": 1800000009000,
+            "until": 1800000014500,
+            "model": "local/Qwen3.8-27B-BF16-DFLASH2"
+          },
+          "m5": {
+            "at": 1800000015500,
+            "until": 1800000016500,
+            "model": "local/Qwen3.8-27B-BF16-DFLASH2"
+          }
+        },
+        "toolCall": {
+          "call_86df4a36150b58e4c6ece4c9": {
+            "at": 1800000006250,
+            "until": 1800000007750,
+            "model": "local/Qwen3.8-27B-BF16-DFLASH2"
+          },
+          "call_393a03c4da475e1c6957510c": {
+            "at": 1800000006750,
+            "until": 1800000008500,
+            "model": "local/Qwen3.8-27B-BF16-DFLASH2"
+          },
+          "call_54c05773d64e5a1296d62136": {
+            "at": 1800000014750,
+            "until": 1800000015250,
+            "model": "local/Qwen3.8-27B-BF16-DFLASH2"
+          }
+        },
+        "terminal": {
+          "call_393a03c4da475e1c6957510c": {
+            "at": 1800000006500,
+            "until": 1800000008750,
+            "model": "local/Qwen3.8-27B-BF16-DFLASH2"
+          }
+        }
+      }
     }
   }
 }

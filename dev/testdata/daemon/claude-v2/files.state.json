@@ -846,7 +846,61 @@
         }
       },
       "events": [],
-      "unknown": []
+      "unknown": [],
+      "stamps": {
+        "userMessage": {
+          "7b90f22f-e3f5-4d01-ab08-4dceafeb6c0b": {
+            "at": 1800000001250,
+            "until": 1800000001250,
+            "model": "haiku"
+          }
+        },
+        "toolCall": {
+          "toolu_01KvDNUp3wXSFtyBvunNxx52": {
+            "at": 1800000002500,
+            "until": 1800000003500,
+            "model": "haiku"
+          },
+          "toolu_01MrG2nLvdtaKsv8jGFE26UH": {
+            "at": 1800000003250,
+            "until": 1800000005250,
+            "model": "haiku"
+          },
+          "toolu_01P1DDbK1t5j21s9Dgm3xisL": {
+            "at": 1800000007750,
+            "until": 1800000010500,
+            "model": "haiku"
+          }
+        },
+        "terminal": {
+          "toolu_01MrG2nLvdtaKsv8jGFE26UH": {
+            "at": 1800000003000,
+            "until": 1800000005000,
+            "model": "haiku"
+          }
+        },
+        "agentThought": {
+          "msg_011ChK6nKZRbTDJ753em2VPm": {
+            "at": 1800000005750,
+            "until": 1800000007500,
+            "model": "haiku"
+          }
+        },
+        "request": {
+          "eb449f60-7072-4a12-879f-69b455376e20#38": {
+            "at": 1800000009500,
+            "until": 1800000009750,
+            "model": "haiku"
+          }
+        },
+        "agentMessage": {
+          "msg_011ChK6nWD8KjPMaQfnVgngb": {
+            "at": 1800000011000,
+            "until": 1800000011000,
+            "model": "haiku"
+          }
+        }
+      }
     }
   }
 }

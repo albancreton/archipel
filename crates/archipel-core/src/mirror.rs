@@ -65,6 +65,7 @@ impl Mirror {
             return Ok(Vec::new());
         }
         let session_id = params.get("sessionId").and_then(Value::as_str);
+        let times = times_of(message);
         match (message.get("method").and_then(Value::as_str), session_id) {
             (Some(ext::NOTIFICATION_REQUEST_RESOLVED), Some(session_id)) => {
                 let Some(id) = params.get("requestId").and_then(json::id_string) else {
@@ -77,7 +78,12 @@ impl Mirror {
                         params.get("params"),
                     )
                 {
-                    session.apply_request(rules, &id, method, request)?;
+                    // The request and its answer in one message: what the request changed
+                    // was changed when it was asked, as for an app that was there.
+                    let asked = session.apply_request(rules, &id, method, request)?;
+                    if let Some((at, _)) = times {
+                        session.stamp(&asked, at, at);
+                    }
                 }
                 let outcome = params.get("outcome").cloned().unwrap_or(Value::Null);
                 if !session.resolve_request(&id, outcome) {
@@ -85,10 +91,14 @@ impl Mirror {
                     // what the request was. There is nothing to show.
                     return Ok(Vec::new());
                 }
-                Ok(vec![Change::Item(ItemRef {
+                let changes = vec![Change::Item(ItemRef {
                     target: REQUEST_TARGET.to_owned(),
                     id,
-                })])
+                })];
+                if let Some((_, until)) = times {
+                    session.stamp(&changes, until, until);
+                }
+                Ok(changes)
             }
             (Some(method), Some(session_id)) if message.get("id").is_some() => {
                 let Some(id) = message.get("id").and_then(json::id_string) else {
@@ -110,13 +120,41 @@ impl Mirror {
                         object.remove("_meta");
                     }
                 }
-                session.apply_request(rules, &id, method, &params)
+                let changes = session.apply_request(rules, &id, method, &params)?;
+                if let Some((at, until)) = times {
+                    session.stamp(&changes, at, until);
+                }
+                Ok(changes)
             }
-            _ => self
-                .conversation
-                .apply_message(rules, Direction::In, message),
+            _ => {
+                let changes = self
+                    .conversation
+                    .apply_message(rules, Direction::In, message)?;
+                if let (Some((at, until)), Some(session_id)) = (times, session_id)
+                    && message.get("method").and_then(Value::as_str) == Some("session/update")
+                    && !changes.is_empty()
+                {
+                    self.conversation
+                        .session_mut(session_id)
+                        .stamp(&changes, at, until);
+                }
+                Ok(changes)
+            }
         }
     }
+}
+
+/// When the daemon logged a message, if it says: the time of the message, and the time of
+/// the last one it stands for, which is the same for a message that stands for itself.
+#[must_use]
+pub fn times_of(message: &Value) -> Option<(u64, u64)> {
+    let at = message
+        .pointer("/params/_meta/archipel/at")
+        .and_then(Value::as_u64)?;
+    let until = message
+        .pointer("/params/_meta/archipel/until")
+        .and_then(Value::as_u64);
+    Some((at, until.map_or(at, |until| until.max(at))))
 }
 
 /// The log position the daemon put on a message, if any.
@@ -174,6 +212,148 @@ mod tests {
         let session = &replayed.conversation.sessions["s"];
         assert_eq!(session.requests.len(), 1);
         assert_eq!(session.pending_requests().count(), 0);
+    }
+
+    /// A `session/update` from the daemon, logged at `at`, and until `until` when it stands
+    /// for several.
+    fn logged(seq: u64, at: u64, until: Option<u64>, update: Value) -> Value {
+        let mut meta = json!({"seq": seq, "at": at});
+        if let Some(until) = until {
+            meta["until"] = until.into();
+        }
+        json!({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": "s", "update": update, "_meta": {"archipel": meta}}})
+    }
+
+    fn settings(model: &str) -> Value {
+        json!({"sessionUpdate": "config_option_update", "configOptions": [
+            {"configId": "mode", "category": "mode", "currentValue": "default"},
+            {"configId": "model", "category": "model", "currentValue": model}]})
+    }
+
+    fn said(id: &str, text: &str) -> Value {
+        json!({"sessionUpdate": "agent_message_chunk", "messageId": id, "content": {"type": "text", "text": text}})
+    }
+
+    #[test]
+    fn an_item_is_stamped_with_its_times_and_the_model_of_its_first_message() {
+        let rules = RuleSet::pinned();
+        let stamp = |mirror: &Mirror, target: &str, id: &str| {
+            let item = ItemRef {
+                target: target.to_owned(),
+                id: id.to_owned(),
+            };
+            let stamp = mirror.conversation.sessions["s"].stamp_of(&item)?;
+            Some((stamp.at, stamp.until, stamp.model.clone()))
+        };
+        let haiku = Some("haiku".to_owned());
+
+        // Live: every chunk with its own time.
+        let mut live = Mirror::default();
+        for message in [
+            logged(1, 100, None, settings("haiku")),
+            logged(2, 200, None, said("m1", "Hel")),
+            logged(3, 300, None, said("m1", "lo")),
+            // The model changes while the first message is still shown.
+            logged(4, 400, None, settings("opus")),
+            logged(5, 500, None, said("m2", "Bye")),
+        ] {
+            live.received(&rules, &message).expect("applies");
+        }
+        assert_eq!(stamp(&live, "agentMessage", "m1"), Some((200, 300, haiku)));
+        assert_eq!(
+            stamp(&live, "agentMessage", "m2"),
+            Some((500, 500, Some("opus".to_owned())))
+        );
+        // Settings are a value, not an item: nothing is stamped for them.
+        assert_eq!(live.conversation.sessions["s"].stamps.len(), 1);
+
+        // A replay: the chunks of a message in one update, which says both ends.
+        let mut replayed = Mirror::default();
+        for message in [
+            logged(1, 100, None, settings("haiku")),
+            logged(3, 200, Some(300), said("m1", "Hello")),
+            logged(4, 400, None, settings("opus")),
+            logged(5, 500, None, said("m2", "Bye")),
+        ] {
+            replayed.received(&rules, &message).expect("applies");
+        }
+        assert_eq!(replayed.conversation, live.conversation);
+
+        // An update that changes an item later moves its end, and never its start or model.
+        live.received(&rules, &logged(6, 600, None, said("m1", "!")))
+            .expect("applies");
+        let haiku = Some("haiku".to_owned());
+        assert_eq!(stamp(&live, "agentMessage", "m1"), Some((200, 600, haiku)));
+    }
+
+    #[test]
+    fn a_request_is_stamped_from_when_it_was_asked_to_when_it_was_answered() {
+        let rules = RuleSet::pinned();
+        let subject = json!({"type": "command", "command": "ls"});
+        let mut request = asked(1, "r1", subject);
+        request["params"]["_meta"]["archipel"]["at"] = 100.into();
+        let answer = |seq: u64, at: u64, until: Option<u64>, with_request: bool| {
+            let mut meta = json!({"seq": seq, "at": at});
+            if let Some(until) = until {
+                meta["until"] = until.into();
+            }
+            let mut params = json!({"sessionId": "s", "requestId": "r1",
+                "method": "session/request_permission",
+                "outcome": {"outcome": {"outcome": "cancelled"}}, "_meta": {"archipel": meta}});
+            if with_request {
+                let mut asked = request["params"].clone();
+                asked.as_object_mut().unwrap().remove("_meta");
+                params["params"] = asked;
+            }
+            json!({"jsonrpc": "2.0", "method": ext::NOTIFICATION_REQUEST_RESOLVED, "params": params})
+        };
+        let times = |mirror: &Mirror| {
+            let stamp = &mirror.conversation.sessions["s"].stamps[REQUEST_TARGET]["r1"];
+            (stamp.at, stamp.until)
+        };
+
+        let mut live = Mirror::default();
+        live.received(&rules, &request).expect("applies");
+        assert_eq!(times(&live), (100, 100));
+        live.received(&rules, &answer(2, 700, None, false))
+            .expect("applies");
+        assert_eq!(times(&live), (100, 700));
+
+        // A replay sends the two as one message with both times.
+        let mut replayed = Mirror::default();
+        replayed
+            .received(&rules, &answer(1, 100, Some(700), true))
+            .expect("applies");
+        assert_eq!(times(&replayed), (100, 700));
+        assert_eq!(replayed.conversation, live.conversation);
+    }
+
+    #[test]
+    fn a_message_without_a_time_stamps_nothing_and_a_removed_item_loses_its_stamp() {
+        let rules = RuleSet::pinned();
+        let mut mirror = Mirror::default();
+        let untimed = json!({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": "s", "update": said("m1", "a"), "_meta": {"archipel": {"seq": 1}}}});
+        mirror.received(&rules, &untimed).expect("applies");
+        assert!(mirror.conversation.sessions["s"].stamps.is_empty());
+
+        // An extension's item, made and then removed by the rules its updates carry.
+        let note = |action: &str| {
+            json!({"sessionUpdate": "x.demo.note", "noteId": "n1", "text": "hi",
+                "_meta": {"archipel": {"state": {"action": action, "id": "noteId"}}}})
+        };
+        mirror
+            .received(&rules, &logged(2, 200, None, note("upsert")))
+            .expect("applies");
+        assert_eq!(
+            mirror.conversation.sessions["s"].stamps["x.demo.note"]["n1"].at,
+            200
+        );
+        mirror
+            .received(&rules, &logged(3, 300, None, note("remove")))
+            .expect("applies");
+        assert!(mirror.conversation.sessions["s"].stamps.is_empty());
     }
 
     #[test]

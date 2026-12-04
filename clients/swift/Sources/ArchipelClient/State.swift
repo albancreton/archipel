@@ -23,6 +23,42 @@ public struct Request: Equatable, Sendable {
     public var outcome: JSON?
 }
 
+/// When an item was said and with which model, as the daemon's log has it.
+public struct Stamp: Equatable, Sendable {
+    /// When the daemon logged the item's first message, in milliseconds since the Unix epoch.
+    public var at: Int
+    /// When it logged the last message that changed the item. For a request, when it was answered.
+    public var until: Int
+    /// The session's model setting when the item first appeared: the current value of the
+    /// config option whose category is `model`. Nil when the session had none then.
+    public var model: String?
+
+    /// `at` as a date.
+    public var date: Date { Date(timeIntervalSince1970: Double(at) / 1000) }
+    /// From the first message to the last, in seconds.
+    public var duration: TimeInterval { Double(until - at) / 1000 }
+}
+
+/// When the daemon logged a message, and the last of those it stands for.
+public struct Times: Equatable, Sendable {
+    public var at: Int
+    public var until: Int
+
+    public init(at: Int, until: Int) {
+        self.at = at
+        self.until = until
+    }
+
+    /// The times the daemon put on a message, if it says: the time of the message, and the
+    /// time of the last one it stands for, which is the same for a message that stands for
+    /// itself.
+    public init?(of message: JSON) {
+        guard let at = message.at("params._meta.archipel.at")?.number.map(Int.init) else { return nil }
+        let until = message.at("params._meta.archipel.until")?.number.map(Int.init)
+        self.init(at: at, until: max(until ?? at, at))
+    }
+}
+
 public struct ApplyError: Error, CustomStringConvertible {
     public var description: String
 }
@@ -45,6 +81,12 @@ public struct SessionState: Equatable, Sendable {
         var value: JSON
     }
 
+    /// An entry a message changed, or removed.
+    private struct Touched {
+        var ref: ItemRef
+        var removed = false
+    }
+
     /// Entries by target, then by id.
     public var collections: [String: [String: JSON]] = [:]
     /// Single values by target: `state`, `usage`, `configOptions`, ...
@@ -57,19 +99,22 @@ public struct SessionState: Equatable, Sendable {
     public var events: [JSON] = []
     /// Messages whose kind the rules do not know and that carry no rule of their own.
     public var unknown: [JSON] = []
+    /// When each entry and each request was said, by target, then by id. Only what came
+    /// through a daemon that says the time has one.
+    public var stamps: [String: [String: Stamp]] = [:]
 
     public init() {}
 
     /// Applies the body of one `session/update` notification. When it throws, the state is as
-    /// it was: an update is applied whole or not at all.
-    public mutating func applyUpdate(_ update: JSON, rules: RuleSet = .pinned) throws {
+    /// it was: an update is applied whole or not at all. `times` is when the daemon logged it.
+    public mutating func applyUpdate(_ update: JSON, rules: RuleSet = .pinned, times: Times? = nil) throws {
         guard let kind = update["sessionUpdate"]?.string else {
             throw ApplyError(description: "update has no `sessionUpdate` field")
         }
         guard let known = rules.updates[kind] else {
             // Not an ACP kind. An extension's update can carry its own rule.
             if let own = Self.ownRule(kind: kind, update: update) {
-                try apply(rules: [own], kind: kind, body: update)
+                try apply(rules: [own], kind: kind, body: update, times: times)
             } else {
                 unknown.append(update)
             }
@@ -79,7 +124,7 @@ public struct SessionState: Equatable, Sendable {
             events.append(update)
             return
         }
-        try apply(rules: session, kind: kind, body: update)
+        try apply(rules: session, kind: kind, body: update, times: times)
     }
 
     /// Records a request from the agent and applies its state rules. It never throws; it is
@@ -89,22 +134,55 @@ public struct SessionState: Equatable, Sendable {
     /// call it asks for. A request about something else (a command, nothing, a kind this code
     /// does not know) has no id where the rule looks. The rule then does not apply, and the
     /// request is recorded all the same: the user must still see it and answer it.
-    public mutating func applyRequest(id: String, method: String, params: JSON, rules: RuleSet = .pinned) throws {
+    public mutating func applyRequest(id: String, method: String, params: JSON, rules: RuleSet = .pinned, times: Times? = nil) throws {
         let steps = (rules.requests[method]?.session ?? []).compactMap { rule in
             (try? Self.plan(rule: rule, kind: method, body: params)) ?? nil
         }
-        for step in steps { commit(step) }
+        var touched = steps.compactMap { commit($0) }
         let isNew = requests[id] == nil
         requests[id] = Request(method: method, params: params, outcome: nil)
         if isNew { timeline.append(ItemRef(target: Self.requestTarget, id: id)) }
+        touched.append(Touched(ref: ItemRef(target: Self.requestTarget, id: id)))
+        stamp(touched, times)
     }
 
     /// Records the answer to a request. Returns false when the request is not known.
     @discardableResult
-    public mutating func resolveRequest(id: String, outcome: JSON) -> Bool {
+    public mutating func resolveRequest(id: String, outcome: JSON, times: Times? = nil) -> Bool {
         guard requests[id] != nil else { return false }
         requests[id]?.outcome = outcome
+        stamp([Touched(ref: ItemRef(target: Self.requestTarget, id: id))], times)
         return true
+    }
+
+    /// When the entry or the request a timeline reference points at was said, if known.
+    public func stamp(of ref: ItemRef) -> Stamp? {
+        stamps[ref.target]?[ref.id]
+    }
+
+    /// The session's model setting: the current value of the config option whose category
+    /// is `model`.
+    public var model: String? {
+        values["configOptions"]?.array?
+            .first { $0["category"]?.string == "model" }?["currentValue"]?.string
+    }
+
+    /// Notes when the daemon logged the message that touched these entries. One that has no
+    /// stamp gets one, with the session's model as it is now; one that has keeps its start
+    /// and its model, and ends at the later of the two ends. A removed entry loses its stamp.
+    private mutating func stamp(_ touched: [Touched], _ times: Times?) {
+        guard let times else { return }
+        for change in touched {
+            let (target, id) = (change.ref.target, change.ref.id)
+            if change.removed {
+                stamps[target]?.removeValue(forKey: id)
+                if stamps[target]?.isEmpty == true { stamps.removeValue(forKey: target) }
+            } else if let stamp = stamps[target]?[id] {
+                stamps[target]?[id]?.until = max(stamp.until, times.until)
+            } else {
+                stamps[target, default: [:]][id] = Stamp(at: times.at, until: times.until, model: model)
+            }
+        }
     }
 
     /// Applies the state rules of a response, such as the config options in `session/new`.
@@ -126,9 +204,10 @@ public struct SessionState: Equatable, Sendable {
     }
 
     /// Applies every rule of a message, or none of them when one cannot be applied.
-    private mutating func apply(rules: [StateRule], kind: String, body: JSON) throws {
+    private mutating func apply(rules: [StateRule], kind: String, body: JSON, times: Times? = nil) throws {
         let steps = try rules.compactMap { try Self.plan(rule: $0, kind: kind, body: body) }
-        for step in steps { commit(step) }
+        let touched = steps.compactMap { commit($0) }
+        stamp(touched, times)
     }
 
     /// Reads from a message what a rule needs, without changing anything. It throws when the
@@ -152,17 +231,18 @@ public struct SessionState: Equatable, Sendable {
         return Step(rule: rule, id: id, value: found)
     }
 
-    /// Makes the change a rule was found to ask for. This cannot fail.
-    private mutating func commit(_ step: Step) {
+    /// Makes the change a rule was found to ask for, and says which entry it touched. This
+    /// cannot fail.
+    private mutating func commit(_ step: Step) -> Touched? {
         let (rule, id, value) = (step.rule, step.id, step.value)
         if rule.action == .remove {
             if let id {
                 collections[rule.target]?.removeValue(forKey: id)
                 timeline.removeAll { $0.target == rule.target && $0.id == id }
-            } else {
-                values.removeValue(forKey: rule.target)
+                return Touched(ref: ItemRef(target: rule.target, id: id), removed: true)
             }
-            return
+            values.removeValue(forKey: rule.target)
+            return nil
         }
         if let id {
             var entries = collections[rule.target] ?? [:]
@@ -173,9 +253,10 @@ public struct SessionState: Equatable, Sendable {
             }
             entries[id] = Self.change(entries[id] ?? .null, rule: rule, value: value)
             collections[rule.target] = entries
-        } else {
-            values[rule.target] = Self.change(values[rule.target] ?? .null, rule: rule, value: value)
+            return Touched(ref: ItemRef(target: rule.target, id: id))
         }
+        values[rule.target] = Self.change(values[rule.target] ?? .null, rule: rule, value: value)
+        return nil
     }
 
     /// The state rule an update carries for itself under `_meta.archipel.state`, if any.
@@ -276,14 +357,25 @@ public struct SessionState: Equatable, Sendable {
 
     /// The state as plain JSON, in the shape of `dev/testdata/states`.
     public var json: JSON {
-        .object([
+        var fields: [String: JSON] = [
             "collections": .object(collections.mapValues { .object($0) }),
             "values": .object(values),
             "timeline": .array(timeline.map { ["target": .string($0.target), "id": .string($0.id)] }),
             "requests": .object(requests.mapValues { ["method": .string($0.method), "params": $0.params, "outcome": $0.outcome ?? .null] }),
             "events": .array(events),
             "unknown": .array(unknown),
-        ])
+        ]
+        // Absent without a daemon that says the time, as in `dev/testdata/states`.
+        if !stamps.isEmpty {
+            fields["stamps"] = .object(stamps.mapValues { entries in
+                .object(entries.mapValues { stamp in
+                    var fields: [String: JSON] = ["at": .number(Double(stamp.at)), "until": .number(Double(stamp.until))]
+                    if let model = stamp.model { fields["model"] = .string(model) }
+                    return .object(fields)
+                })
+            })
+        }
+        return .object(fields)
     }
 
     /// Rebuilds a state from its JSON form, for example to draw a stored session.
@@ -301,6 +393,12 @@ public struct SessionState: Equatable, Sendable {
         }
         events = json["events"]?.array ?? []
         unknown = json["unknown"]?.array ?? []
+        stamps = (json["stamps"]?.object ?? [:]).mapValues { entries in
+            (entries.object ?? [:]).compactMapValues { stamp in
+                guard let at = stamp["at"]?.number, let until = stamp["until"]?.number else { return nil }
+                return Stamp(at: Int(at), until: Int(until), model: stamp["model"]?.string)
+            }
+        }
     }
 }
 
@@ -350,7 +448,8 @@ public struct Conversation: Equatable, Sendable {
         switch (direction, method, id) {
         case (.in, "session/update"?, nil):
             guard let sessionId, let update = params["update"] else { return }
-            try self.update(sessionId) { try $0.applyUpdate(update, rules: rules) }
+            let times = Times(of: message)
+            try self.update(sessionId) { try $0.applyUpdate(update, rules: rules, times: times) }
         case (.in, let method?, let id?):
             guard let sessionId else { return }
             incoming[id] = sessionId

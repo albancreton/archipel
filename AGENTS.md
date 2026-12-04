@@ -73,6 +73,7 @@ Node 22.18 or later runs the TypeScript sources directly; there is no build step
 
 **Sessions and items**
 - A session's content is a list of **items** in order (`session.items()`), each with a kind (`userMessage`, `agentMessage`, `agentThought`, `toolCall`, `terminal`, `plan`, `subagent`, …) and an id. Items change while they stream. Draw from the current state after each change; do not append per update.
+- **Every item has a stamp**: when it was said (`at`), when it last changed (`until`, for a request when it was answered), both in milliseconds since the Unix epoch, and the session's `model` setting when it first appeared (`session.items()[i].stamp` in TypeScript, `state.stamp(of:)` in Swift, `SessionState::stamp_of` in Rust). A replay gives the same stamps as the live session. A turn's duration is the `until` of its last item minus the `at` of its user message. `model` is the value of the setting (`haiku`), whose name is in the session's `configOptions`; a subagent's items have none. A session loaded from a harness's own history has the time it was loaded, not the time it was said (`docs/research/48`).
 - Draw a kind you do not know as a generic item, do not drop it. Extensions and addons add kinds named `x.<namespace>.<name>`.
 - `prompt` resolves when the agent has taken the message, not when the turn is over. The turn is over when `turnState` is `idle`.
 - Text is the agent's Markdown source. The kits draw it as Markdown without ever building HTML from it; an app that draws text itself must not insert it as HTML either.

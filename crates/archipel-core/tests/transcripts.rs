@@ -146,6 +146,8 @@ fn log_of(transcript: &Transcript) -> Vec<LogEntry> {
             seq,
             session_id,
             record,
+            at: 0,
+            until: None,
         })
         .collect()
 }

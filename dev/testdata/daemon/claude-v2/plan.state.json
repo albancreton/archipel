@@ -1087,7 +1087,103 @@
         }
       },
       "events": [],
-      "unknown": []
+      "unknown": [],
+      "stamps": {
+        "userMessage": {
+          "7ff41d40-2a40-43f1-b53f-9ad61e2644c9": {
+            "at": 1800000001500,
+            "until": 1800000001500,
+            "model": "sonnet"
+          }
+        },
+        "agentThought": {
+          "msg_011ChK6pztrUEh6Y6MqpSw9p": {
+            "at": 1800000002750,
+            "until": 1800000006500,
+            "model": "sonnet"
+          },
+          "msg_011ChK6qbcuMky8SAp37PwPf": {
+            "at": 1800000014500,
+            "until": 1800000021250,
+            "model": "haiku"
+          }
+        },
+        "toolCall": {
+          "toolu_01L9c1SEaz3rTD7TkvBepXgR": {
+            "at": 1800000006750,
+            "until": 1800000008500,
+            "model": "sonnet"
+          },
+          "toolu_012o8xPTPP8JbnsqNukz6ykc": {
+            "at": 1800000007750,
+            "until": 1800000009750,
+            "model": "sonnet"
+          },
+          "toolu_01XHZwAXnXiophCbhiYq15gP": {
+            "at": 1800000010250,
+            "until": 1800000011500,
+            "model": "sonnet"
+          },
+          "toolu_01UdsWLLDT6G8RSM4JLtctQZ": {
+            "at": 1800000011000,
+            "until": 1800000013750,
+            "model": "sonnet"
+          },
+          "toolu_01QwLYi38TRLJsVwNFhU8YEJ": {
+            "at": 1800000021500,
+            "until": 1800000025000,
+            "model": "haiku"
+          },
+          "toolu_01H3EppjDFgdERRzo1mqgAKb": {
+            "at": 1800000022500,
+            "until": 1800000026750,
+            "model": "haiku"
+          }
+        },
+        "terminal": {
+          "toolu_012o8xPTPP8JbnsqNukz6ykc": {
+            "at": 1800000007500,
+            "until": 1800000009500,
+            "model": "sonnet"
+          },
+          "toolu_01H3EppjDFgdERRzo1mqgAKb": {
+            "at": 1800000022250,
+            "until": 1800000026500,
+            "model": "haiku"
+          }
+        },
+        "request": {
+          "d3ba26c6-56d0-451a-9d63-73e765577a8c#49": {
+            "at": 1800000012250,
+            "until": 1800000012750,
+            "model": "sonnet"
+          },
+          "d3ba26c6-56d0-451a-9d63-73e765577a8c#97": {
+            "at": 1800000024250,
+            "until": 1800000024500,
+            "model": "haiku"
+          },
+          "d3ba26c6-56d0-451a-9d63-73e765577a8c#102": {
+            "at": 1800000025500,
+            "until": 1800000025750,
+            "model": "haiku"
+          }
+        },
+        "plan": {
+          "plan-mode": {
+            "at": 1800000014000,
+            "until": 1800000014000,
+            "model": "haiku"
+          }
+        },
+        "agentMessage": {
+          "msg_011ChK6qxSYaEQ31pp6ik2C9": {
+            "at": 1800000027250,
+            "until": 1800000031000,
+            "model": "haiku"
+          }
+        }
+      }
     }
   }
 }

@@ -86,6 +86,7 @@ ACP reserves `_`-prefixed methods and `_meta` for this.
 | `_archipel/session/attach {sessionId, afterSeq?}` | Subscribe to a session another app may already be using. The response says whether a delta or a full replay follows, and `openElsewhere` when another process of the harness has the session open |
 | `_archipel/session/detach` | Unsubscribe without closing the session |
 | `_meta.archipel.seq` on every logged message | Position in the session log, for catching up |
+| `_meta.archipel.at`, `_meta.archipel.until` on every logged message | When the daemon logged it, in milliseconds since the Unix epoch. `until` only in a replay, on a message that stands for several: when the last chunk merged into it was logged, or when the request it carries was answered. The SDKs keep them per item as its stamp (`research/48`) |
 | `_meta.archipel.rootSessionId` | On a subagent's messages: the session whose log (and sequence numbers) they belong to |
 | `_archipel/request/resolved` (notification) | A pending approval or question was answered, and by whom. In a replay, and for a request an app missed, it also carries the question |
 | `_meta.archipel.agentId` on `session/new` | Which agent to create the session with |

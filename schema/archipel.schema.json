@@ -112,6 +112,24 @@
             "string",
             "null"
           ]
+        },
+        "at": {
+          "description": "When the daemon logged this, in milliseconds since the Unix epoch. Absent when the\ndaemon's store keeps no time.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "until": {
+          "description": "Only in a replay, on a message that stands for several: when the last chunk merged\ninto it was logged, or when the request it carries was answered. Absent when it\nequals `at`.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
         }
       },
       "required": [

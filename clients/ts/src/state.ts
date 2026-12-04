@@ -38,6 +38,31 @@ export interface Request {
   outcome: Json | null;
 }
 
+/** When an item was said and with which model, as the daemon's log has it. */
+export interface Stamp {
+  /** When the daemon logged the item's first message, in milliseconds since the Unix epoch. */
+  at: number;
+  /** When it logged the last message that changed the item. For a request, when it was answered. */
+  until: number;
+  /**
+   * The session's model setting when the item first appeared: the current value of the config
+   * option whose category is `model`. Absent when the session had none then.
+   */
+  model?: string;
+}
+
+/** When the daemon logged a message, and the last of those it stands for. */
+export interface Times {
+  at: number;
+  until: number;
+}
+
+/** An entry a message changed, or removed. */
+interface Touched {
+  ref: ItemRef;
+  removed?: boolean;
+}
+
 /** Everything a client holds for one session. */
 export class SessionState {
   /** Entries by target, then by id. */
@@ -52,19 +77,24 @@ export class SessionState {
   events: Json[] = [];
   /** Messages whose kind the rules do not know and that carry no rule of their own. */
   unknown: Json[] = [];
+  /**
+   * When each entry and each request was said, by target, then by id. Only what came through
+   * a daemon that says the time has one.
+   */
+  stamps = new Map<string, Map<string, Stamp>>();
 
   /**
    * Applies the body of one `session/update` notification. When it throws, the state is as
-   * it was: an update is applied whole or not at all.
+   * it was: an update is applied whole or not at all. `times` is when the daemon logged it.
    */
-  applyUpdate(update: Json, rules: RuleSet = RULES): void {
+  applyUpdate(update: Json, rules: RuleSet = RULES, times?: Times): void {
     const kind = isObject(update) ? update["sessionUpdate"] : undefined;
     if (typeof kind !== "string") throw new Error("update has no `sessionUpdate` field");
     const known = rules.updates[kind];
     if (!known) {
       // Not an ACP kind. An extension's update can carry its own rule.
       const own = ownRule(kind, update);
-      if (own) this.applyRules(kind, { session: [own] }, update);
+      if (own) this.applyRules(kind, { session: [own] }, update, times);
       else this.unknown.push(update);
       return;
     }
@@ -72,7 +102,7 @@ export class SessionState {
       this.events.push(update);
       return;
     }
-    this.applyRules(kind, known, update);
+    this.applyRules(kind, known, update, times);
   }
 
   /**
@@ -83,7 +113,7 @@ export class SessionState {
    * not know) has no id where the rule looks. The rule then does not apply, and the request
    * is recorded all the same: the user must still see it and answer it.
    */
-  applyRequest(requestId: string, method: string, params: Json, rules: RuleSet = RULES): void {
+  applyRequest(requestId: string, method: string, params: Json, rules: RuleSet = RULES, times?: Times): void {
     const steps: Step[] = [];
     for (const rule of rules.requests[method]?.session ?? []) {
       try {
@@ -93,18 +123,65 @@ export class SessionState {
         // The rule does not apply to this request.
       }
     }
-    for (const step of steps) this.commit(step);
+    const touched = steps.map((step) => this.commit(step));
     const isNew = !this.requests.has(requestId);
     this.requests.set(requestId, { method, params, outcome: null });
     if (isNew) this.timeline.push({ target: REQUEST_TARGET, id: requestId });
+    touched.push({ ref: { target: REQUEST_TARGET, id: requestId } });
+    this.stamp(touched, times);
   }
 
   /** Records the answer to a request. Returns false when the request is not known. */
-  resolveRequest(requestId: string, outcome: Json): boolean {
+  resolveRequest(requestId: string, outcome: Json, times?: Times): boolean {
     const request = this.requests.get(requestId);
     if (!request) return false;
     request.outcome = outcome;
+    this.stamp([{ ref: { target: REQUEST_TARGET, id: requestId } }], times);
     return true;
+  }
+
+  /** When the entry or the request a timeline reference points at was said, if known. */
+  stampOf(ref: ItemRef): Stamp | undefined {
+    return this.stamps.get(ref.target)?.get(ref.id);
+  }
+
+  /** The session's model setting: the current value of the config option whose category is `model`. */
+  model(): string | undefined {
+    const options = this.values.get("configOptions");
+    if (!Array.isArray(options)) return undefined;
+    const option = options.find((option) => isObject(option) && option["category"] === "model");
+    const value = isObject(option) ? option["currentValue"] : undefined;
+    return typeof value === "string" ? value : undefined;
+  }
+
+  /**
+   * Notes when the daemon logged the message that touched these entries. One that has no
+   * stamp gets one, with the session's model as it is now; one that has keeps its start and
+   * its model, and ends at the later of the two ends. A removed entry loses its stamp.
+   */
+  private stamp(touched: (Touched | undefined)[], times: Times | undefined): void {
+    if (!times) return;
+    for (const change of touched) {
+      if (!change) continue;
+      const { target, id } = change.ref;
+      let stamps = this.stamps.get(target);
+      if (change.removed) {
+        stamps?.delete(id);
+        if (stamps?.size === 0) this.stamps.delete(target);
+        continue;
+      }
+      if (!stamps) {
+        stamps = new Map();
+        this.stamps.set(target, stamps);
+      }
+      const stamp = stamps.get(id);
+      if (stamp) {
+        stamp.until = Math.max(stamp.until, times.until);
+      } else {
+        const model = this.model();
+        stamps.set(id, { at: times.at, until: times.until, ...(model === undefined ? {} : { model }) });
+      }
+    }
   }
 
   /** Applies the state rules of a response, such as the config options in `session/new`. */
@@ -124,25 +201,28 @@ export class SessionState {
   }
 
   /** Applies every rule of a message, or none of them when one cannot be applied. */
-  private applyRules(kind: string, rules: Rules, body: Json): void {
+  private applyRules(kind: string, rules: Rules, body: Json, times?: Times): void {
     const steps: Step[] = [];
     for (const rule of rules.session ?? []) {
       const step = plan(kind, rule, body);
       if (step) steps.push(step);
     }
-    for (const step of steps) this.commit(step);
+    this.stamp(
+      steps.map((step) => this.commit(step)),
+      times,
+    );
   }
 
-  /** Makes the change a rule was found to ask for. This cannot fail. */
-  private commit({ rule, id, value }: Step): void {
+  /** Makes the change a rule was found to ask for, and says which entry it touched. This cannot fail. */
+  private commit({ rule, id, value }: Step): Touched | undefined {
     if (rule.action === "remove") {
       if (id !== undefined) {
         this.collections.get(rule.target)?.delete(id);
         this.timeline = this.timeline.filter((ref) => !(ref.target === rule.target && ref.id === id));
-      } else {
-        this.values.delete(rule.target);
+        return { ref: { target: rule.target, id }, removed: true };
       }
-      return;
+      this.values.delete(rule.target);
+      return undefined;
     }
     if (id !== undefined) {
       let entries = this.collections.get(rule.target);
@@ -156,9 +236,10 @@ export class SessionState {
         this.timeline.push({ target: rule.target, id });
       }
       entries.set(id, changeEntry(entries.get(id)!, rule, value));
-    } else {
-      this.values.set(rule.target, changeEntry(this.values.get(rule.target) ?? null, rule, value));
+      return { ref: { target: rule.target, id } };
     }
+    this.values.set(rule.target, changeEntry(this.values.get(rule.target) ?? null, rule, value));
+    return undefined;
   }
 
   /** Rebuilds a state from its JSON form, for example to draw a stored session. */
@@ -173,6 +254,9 @@ export class SessionState {
     state.requests = new Map(Object.entries(isObject(json["requests"]) ? json["requests"] : {})) as unknown as Map<string, Request>;
     state.events = Array.isArray(json["events"]) ? json["events"] : [];
     state.unknown = Array.isArray(json["unknown"]) ? json["unknown"] : [];
+    for (const [target, stamps] of Object.entries(isObject(json["stamps"]) ? json["stamps"] : {})) {
+      state.stamps.set(target, new Map(Object.entries(isObject(stamps) ? stamps : {})) as unknown as Map<string, Stamp>);
+    }
     return state;
   }
 
@@ -180,6 +264,8 @@ export class SessionState {
   toJSON(): Json {
     const collections: JsonObject = {};
     for (const [target, entries] of this.collections) collections[target] = Object.fromEntries(entries);
+    const stamps: JsonObject = {};
+    for (const [target, entries] of this.stamps) stamps[target] = Object.fromEntries(entries) as unknown as Json;
     return {
       collections,
       values: Object.fromEntries(this.values),
@@ -187,6 +273,8 @@ export class SessionState {
       requests: Object.fromEntries(this.requests) as unknown as Json,
       events: this.events,
       unknown: this.unknown,
+      // Absent without a daemon that says the time, as in `dev/testdata/states`.
+      ...(this.stamps.size > 0 ? { stamps } : {}),
     };
   }
 }
@@ -320,6 +408,17 @@ function joinBase64(existing: string, text: string): string {
   return head + base64Encode(bytes);
 }
 
+/**
+ * When the daemon logged a message, if it says: the time of the message, and the time of the
+ * last one it stands for, which is the same for a message that stands for itself.
+ */
+export function timesOf(message: Json): Times | undefined {
+  const at = get(message, "params._meta.archipel.at");
+  if (typeof at !== "number") return undefined;
+  const until = get(message, "params._meta.archipel.until");
+  return { at, until: typeof until === "number" ? Math.max(until, at) : at };
+}
+
 /** Which way a message travelled, seen from the client: `in` is from the agent. */
 export type Direction = "in" | "out";
 
@@ -360,7 +459,7 @@ export class Conversation {
 
     if (direction === "in" && method === "session/update" && id === undefined) {
       const update = isObject(params) ? params["update"] : undefined;
-      if (sessionId !== undefined && update !== undefined) this.session(sessionId).applyUpdate(update, rules);
+      if (sessionId !== undefined && update !== undefined) this.session(sessionId).applyUpdate(update, rules, timesOf(message));
     } else if (direction === "in" && method !== undefined && id !== undefined) {
       if (sessionId === undefined) return;
       this.incoming.set(id, sessionId);

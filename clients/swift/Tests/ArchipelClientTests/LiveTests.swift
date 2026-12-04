@@ -35,6 +35,7 @@ final class LiveTests: XCTestCase {
         try XCTSkipUnless(FileManager.default.isExecutableFile(atPath: binary), "run `cargo build` first")
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("archipel-swift-\(ProcessInfo.processInfo.processIdentifier)")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let started = Int(Date().timeIntervalSince1970 * 1000)
         let (process, ws) = try daemon(home: home, scenario: "claude-v2/approval_denied")
         defer {
             process.interrupt()
@@ -60,7 +61,16 @@ final class LiveTests: XCTestCase {
 
         let expected = try JSON(parsing: String(
             contentsOf: Self.root.appendingPathComponent("dev/testdata/daemon/claude-v2/approval_denied.state.json"), encoding: .utf8))
-        XCTAssertNil(difference(session.conversation.json, expected))
+        // The fixture's times are those of its own clock: what is compared is which items
+        // have a stamp and with which model. The times of this run are checked by themselves.
+        XCTAssertNil(difference(untimed(session.conversation.json), untimed(expected)))
+        let stamps = session.state.timeline.map { session.state.stamp(of: $0) }
+        XCTAssertFalse(stamps.isEmpty)
+        for stamp in stamps {
+            XCTAssertEqual(stamp?.model, "haiku")
+            XCTAssertGreaterThanOrEqual(stamp?.at ?? 0, started)
+            XCTAssertGreaterThanOrEqual(stamp?.until ?? 0, stamp?.at ?? .max)
+        }
         // The summary for the session list follows the update itself.
         for _ in 0..<200 where app.sessions.first?.state != "idle" {
             try await Task.sleep(nanoseconds: 5_000_000)
@@ -77,7 +87,7 @@ final class LiveTests: XCTestCase {
         let listed = try await other.refreshSessions(loggedOnly: true)
         XCTAssertEqual(listed.map(\.id), [session.id])
         let replayed = try await other.session(session.id)
-        XCTAssertNil(difference(replayed.conversation.json, expected))
+        XCTAssertNil(difference(replayed.conversation.json, session.conversation.json))
         XCTAssertEqual(replayed.seq, session.seq)
 
         // Another client on the local socket (an app's second window), while the first one's
@@ -109,7 +119,7 @@ final class LiveTests: XCTestCase {
         try await watch.connect()
         XCTAssertEqual(watch.welcome.at("_meta.archipel.scope")?.string, "observe")
         let watched = try await watch.session(session.id)
-        XCTAssertNil(difference(watched.conversation.json, expected))
+        XCTAssertNil(difference(watched.conversation.json, session.conversation.json))
         do {
             try await watched.prompt("may I?")
             XCTFail("an observer may not prompt")
@@ -127,7 +137,7 @@ final class LiveTests: XCTestCase {
         try await carried.connect()
         XCTAssertEqual(carried.welcome.at("_meta.archipel.scope")?.string, "admin")
         let throughCommand = try await carried.session(session.id)
-        XCTAssertNil(difference(throughCommand.conversation.json, expected))
+        XCTAssertNil(difference(throughCommand.conversation.json, session.conversation.json))
         carried.close()
 
         // An unknown session is refused.
@@ -189,4 +199,17 @@ final class LiveTests: XCTestCase {
 private actor Sent {
     var all = Data()
     func add(_ data: Data) { all.append(data) }
+}
+
+/// A state as JSON with the times taken out of its stamps: they are the clock's, not the
+/// session's.
+private func untimed(_ json: JSON) -> JSON {
+    switch json {
+    case .object(let fields):
+        return .object(fields.filter { $0.key != "at" && $0.key != "until" }.mapValues(untimed))
+    case .array(let items):
+        return .array(items.map(untimed))
+    default:
+        return json
+    }
 }

@@ -138,6 +138,15 @@ pub struct ArchipelMeta {
     /// Absent when it equals the message's own `sessionId`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_session_id: Option<String>,
+    /// When the daemon logged this, in milliseconds since the Unix epoch. Absent when the
+    /// daemon's store keeps no time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+    /// Only in a replay, on a message that stands for several: when the last chunk merged
+    /// into it was logged, or when the request it carries was answered. Absent when it
+    /// equals `at`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<u64>,
 }
 
 /// Under `_meta.archipel` inside an update body that did not come from the agent.

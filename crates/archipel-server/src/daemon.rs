@@ -215,19 +215,28 @@ pub(crate) struct Daemon {
     pub(crate) installer: Option<Installer>,
     /// An install is running: one at a time.
     installing: bool,
+    /// The time of day, when the program that hosts the daemon gives its own.
+    pub(crate) clock: Option<Clock>,
 }
 
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_millis() as u64)
-}
+/// Says the time, in milliseconds since the Unix epoch.
+pub(crate) type Clock = Box<dyn Fn() -> u64 + Send>;
 
 fn text<'a>(value: &'a Value, pointer: &str) -> Option<&'a str> {
     value.pointer(pointer).and_then(Value::as_str)
 }
 
 impl Daemon {
+    /// The time, in milliseconds since the Unix epoch.
+    fn now(&self) -> u64 {
+        match &self.clock {
+            Some(clock) => clock(),
+            None => SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| since.as_millis() as u64),
+        }
+    }
+
     pub(crate) fn new(
         agents: Vec<(AgentSpec, ext::AgentSource)>,
         store: Box<dyn Store>,
@@ -294,6 +303,7 @@ impl Daemon {
             marks_unread: false,
             installer: None,
             installing: false,
+            clock: None,
         }
     }
 

@@ -73,6 +73,17 @@ export interface ArchipelMeta {
    * Absent when it equals the message's own `sessionId`.
    */
   rootSessionId?: string | null;
+  /**
+   * When the daemon logged this, in milliseconds since the Unix epoch. Absent when the
+   * daemon's store keeps no time.
+   */
+  at?: number | null;
+  /**
+   * Only in a replay, on a message that stands for several: when the last chunk merged
+   * into it was logged, or when the request it carries was answered. Absent when it
+   * equals `at`.
+   */
+  until?: number | null;
 }
 /**
  * Under `_meta.archipel` inside an update body that did not come from the agent.

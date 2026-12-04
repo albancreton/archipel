@@ -4,7 +4,7 @@ import { ClosedError, Connection, RpcError, type Transport } from "./connection.
 import type { AgentInfo, OpenElsewhere } from "./generated/archipel.ts";
 import { get, isObject, type Json, type JsonObject } from "./json.ts";
 import { Mirror, rootOf, SESSION_ERROR, SESSIONS_REMOVED, SESSIONS_UPDATED } from "./mirror.ts";
-import type { Conversation, ItemRef, Request, SessionState } from "./state.ts";
+import type { Conversation, ItemRef, Request, SessionState, Stamp } from "./state.ts";
 
 /** What the daemon answers about a session it does not know (JSON-RPC "invalid params"). */
 const UNKNOWN_SESSION = -32602;
@@ -419,12 +419,16 @@ export class Session {
     return this.mirror.conversation.toJSON();
   }
 
-  /** The items in order, each with what it currently holds. */
-  items(): { ref: ItemRef; item: Json | Request | undefined }[] {
+  /**
+   * The items in order, each with what it currently holds and its `stamp`: when it was said
+   * (`at`), when it last changed (`until`), and the session's model then.
+   */
+  items(): { ref: ItemRef; item: Json | Request | undefined; stamp: Stamp | undefined }[] {
     const state = this.state;
     return state.timeline.map((ref) => ({
       ref,
       item: ref.target === "request" ? state.requests.get(ref.id) : state.item(ref),
+      stamp: state.stampOf(ref),
     }));
   }
 

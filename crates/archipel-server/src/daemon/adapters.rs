@@ -8,7 +8,6 @@
 use super::{
     Daemon, Event,
     addons::HeldWhat,
-    now,
     pipeline::{Ask, Asker, OneWay, Sent, Source, What},
     sessions::{Session, resume_params, subagent_session},
     text,
@@ -478,7 +477,7 @@ impl Daemon {
                 if self.refused_as_taken(client, &id, &session_id, &agent) {
                     return;
                 }
-                let at = now();
+                let at = self.now();
                 let record = SessionRecord {
                     session_id: session_id.clone(),
                     agent_id: agent.clone(),
@@ -536,7 +535,7 @@ impl Daemon {
                 if self.refused_as_taken(client, &id, &session_id, &agent) {
                     return;
                 }
-                let at = now();
+                let at = self.now();
                 let record = SessionRecord {
                     session_id: session_id.clone(),
                     agent_id: agent,

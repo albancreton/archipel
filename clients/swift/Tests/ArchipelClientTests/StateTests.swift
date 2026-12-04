@@ -64,6 +64,72 @@ final class StateTests: XCTestCase {
         }
     }
 
+    // Stamps: when each item was said and with which model. The recordings above hold one
+    // model and remove nothing.
+    func testAnItemIsStampedWithItsTimesAndTheModelOfItsFirstMessage() throws {
+        func logged(_ seq: Int, _ at: Int, _ update: JSON, until: Int? = nil) -> JSON {
+            var meta: [String: JSON] = ["seq": .number(Double(seq)), "at": .number(Double(at))]
+            if let until { meta["until"] = .number(Double(until)) }
+            return ["jsonrpc": "2.0", "method": "session/update",
+                    "params": ["sessionId": "s", "update": update, "_meta": ["archipel": .object(meta)]]]
+        }
+        func settings(_ model: String) -> JSON {
+            ["sessionUpdate": "config_option_update", "configOptions": [
+                ["configId": "mode", "category": "mode", "currentValue": "default"],
+                ["configId": "model", "category": "model", "currentValue": .string(model)],
+            ]]
+        }
+        func said(_ id: String, _ text: String) -> JSON {
+            ["sessionUpdate": "agent_message_chunk", "messageId": .string(id), "content": ["type": "text", "text": .string(text)]]
+        }
+        func note(_ action: String) -> JSON {
+            ["sessionUpdate": "x.demo.note", "noteId": "n1", "text": "hi",
+             "_meta": ["archipel": ["state": ["action": .string(action), "id": "noteId"]]]]
+        }
+
+        var live = Mirror()
+        for message in [
+            logged(1, 100, settings("haiku")),
+            logged(2, 200, said("m1", "Hel")),
+            logged(3, 300, said("m1", "lo")),
+            // The model changes while the first message is still shown.
+            logged(4, 400, settings("opus")),
+            logged(5, 500, said("m2", "Bye")),
+        ] {
+            try live.received(message)
+        }
+        let state = try XCTUnwrap(live.conversation.sessions["s"])
+        XCTAssertEqual(state.stamp(of: ItemRef(target: "agentMessage", id: "m1")), Stamp(at: 200, until: 300, model: "haiku"))
+        XCTAssertEqual(state.stamp(of: ItemRef(target: "agentMessage", id: "m2")), Stamp(at: 500, until: 500, model: "opus"))
+        XCTAssertEqual(state.stamp(of: ItemRef(target: "agentMessage", id: "m1"))?.duration, 0.1)
+        // Settings are a value, not an item: nothing is stamped for them.
+        XCTAssertEqual(state.stamps.count, 1)
+
+        // A replay: the chunks of a message in one update, which says both ends.
+        var replayed = Mirror()
+        for message in [
+            logged(1, 100, settings("haiku")),
+            logged(3, 200, said("m1", "Hello"), until: 300),
+            logged(4, 400, settings("opus")),
+            logged(5, 500, said("m2", "Bye")),
+        ] {
+            try replayed.received(message)
+        }
+        XCTAssertNil(difference(replayed.conversation.json, live.conversation.json))
+        // The stamps survive being written and read back.
+        XCTAssertEqual(Conversation(json: live.conversation.json, order: ["s"]), live.conversation)
+
+        // A message without a time stamps nothing, and a removed item loses its stamp.
+        var mirror = Mirror()
+        try mirror.received(["jsonrpc": "2.0", "method": "session/update",
+                             "params": ["sessionId": "s", "update": said("m1", "a"), "_meta": ["archipel": ["seq": 1]]]])
+        XCTAssertEqual(mirror.conversation.sessions["s"]?.stamps.isEmpty, true)
+        try mirror.received(logged(2, 200, note("upsert")))
+        XCTAssertEqual(mirror.conversation.sessions["s"]?.stamp(of: ItemRef(target: "x.demo.note", id: "n1"))?.at, 200)
+        try mirror.received(logged(3, 300, note("remove")))
+        XCTAssertEqual(mirror.conversation.sessions["s"]?.stamps.isEmpty, true)
+    }
+
     func testAStateSurvivesBeingWrittenAndReadBack() throws {
         let url = Self.testdata.appendingPathComponent("states/claude-v2/subagent.json")
         let json = try JSON(parsing: String(contentsOf: url, encoding: .utf8))

@@ -772,7 +772,51 @@
         }
       },
       "events": [],
-      "unknown": []
+      "unknown": [],
+      "stamps": {
+        "userMessage": {
+          "d2596700-8f19-407f-87ef-2c3d673d82b9": {
+            "at": 1800000001250,
+            "until": 1800000001250,
+            "model": "haiku"
+          }
+        },
+        "terminal": {
+          "toolu_01LaJ3kGP8wcU4dDtSwNTUD8": {
+            "at": 1800000002250,
+            "until": 1800000005500,
+            "model": "haiku"
+          }
+        },
+        "toolCall": {
+          "toolu_01LaJ3kGP8wcU4dDtSwNTUD8": {
+            "at": 1800000002500,
+            "until": 1800000005750,
+            "model": "haiku"
+          }
+        },
+        "request": {
+          "95d27a6a-6b65-4c8c-bfa4-9501e894f02f#18": {
+            "at": 1800000004500,
+            "until": 1800000004750,
+            "model": "haiku"
+          }
+        },
+        "agentThought": {
+          "msg_011ChK6mpLGTkgGyuXnfGLsj": {
+            "at": 1800000006250,
+            "until": 1800000008250,
+            "model": "haiku"
+          }
+        },
+        "agentMessage": {
+          "msg_011ChK6mpLGTkgGyuXnfGLsj": {
+            "at": 1800000008500,
+            "until": 1800000008500,
+            "model": "haiku"
+          }
+        }
+      }
     }
   }
 }

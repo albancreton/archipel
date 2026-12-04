@@ -58,6 +58,7 @@ impl Server {
             start_timeout: Duration::from_secs(60),
             addons: Vec::new(),
             adapters: None,
+            clock: None,
         }
     }
 }
@@ -71,6 +72,7 @@ pub struct Builder {
     start_timeout: Duration,
     addons: Vec<Box<dyn Addon>>,
     adapters: Option<daemon::Installer>,
+    clock: Option<daemon::Clock>,
 }
 
 impl Builder {
@@ -157,6 +159,15 @@ impl Builder {
         self
     }
 
+    /// The time the daemon puts on what it logs and on its sessions, in milliseconds since
+    /// the Unix epoch, in place of the machine's clock. For tests that compare what a daemon
+    /// sends.
+    #[must_use]
+    pub fn clock(mut self, clock: impl Fn() -> u64 + Send + 'static) -> Self {
+        self.clock = Some(Box::new(clock));
+        self
+    }
+
     /// Starts the daemon on the current tokio runtime.
     #[must_use]
     pub fn start(self) -> Handle {
@@ -178,6 +189,7 @@ impl Builder {
             self.addons,
         );
         daemon.installer = self.adapters;
+        daemon.clock = self.clock;
         let task = tokio::spawn(daemon.run(inbox));
         // The task's end is watched, so that a daemon that is gone can be told from one
         // that runs. Its state, the store with it, is dropped before this hears of it.

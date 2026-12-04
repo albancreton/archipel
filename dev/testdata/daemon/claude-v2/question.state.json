@@ -739,7 +739,37 @@
         }
       },
       "events": [],
-      "unknown": []
+      "unknown": [],
+      "stamps": {
+        "userMessage": {
+          "773894ad-56d0-454d-8836-3a97619d6e62": {
+            "at": 1800000001250,
+            "until": 1800000001250,
+            "model": "haiku"
+          }
+        },
+        "toolCall": {
+          "toolu_014eDtUzVGmaekTVWbAnY579": {
+            "at": 1800000002250,
+            "until": 1800000004500,
+            "model": "haiku"
+          }
+        },
+        "request": {
+          "5956155d-b5df-46f0-b3e0-8aaf9c7a560f#15": {
+            "at": 1800000003750,
+            "until": 1800000004000,
+            "model": "haiku"
+          }
+        },
+        "agentMessage": {
+          "msg_011ChK6nxQUYykB3Gvg6etw6": {
+            "at": 1800000005000,
+            "until": 1800000005000,
+            "model": "haiku"
+          }
+        }
+      }
     }
   }
 }

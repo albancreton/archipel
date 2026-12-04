@@ -60,6 +60,14 @@ pub struct LogEntry {
     /// The session the entry belongs to. A subagent's child session has its own id.
     pub session_id: String,
     pub record: Record,
+    /// When the entry was stored, in milliseconds since the Unix epoch. 0 when the store
+    /// does not say.
+    #[serde(default)]
+    pub at: u64,
+    /// Never stored. [`condense`] sets it on an entry that stands for several: when the last
+    /// chunk folded into it was stored, or when the request it holds was answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<u64>,
 }
 
 impl LogEntry {
@@ -148,6 +156,9 @@ fn condensed(
                 {
                     *outcome = Some(answer.clone());
                     resolved_by.clone_from(by);
+                    if entry.at > 0 {
+                        condensed[position].until = Some(entry.at);
+                    }
                     if !keep_answers {
                         continue;
                     }
@@ -245,6 +256,9 @@ fn merge_chunk(
         }
     }
     previous.seq = next.seq;
+    if next.at > 0 {
+        previous.until = Some(next.until.unwrap_or(next.at));
+    }
     true
 }
 
@@ -260,6 +274,8 @@ mod tests {
             record: Record::Update {
                 update: json!({"sessionUpdate": "agent_message_chunk", "messageId": id, "content": {"type": "text", "text": text}}),
             },
+            at: 0,
+            until: None,
         }
     }
 
@@ -276,6 +292,8 @@ mod tests {
                 record: Record::Update {
                     update: json!({"sessionUpdate": "state_update", "state": "idle"}),
                 },
+                at: 0,
+                until: None,
             },
         ];
         let condensed = condense(&RuleSet::pinned(), &entries);
@@ -290,6 +308,61 @@ mod tests {
     }
 
     #[test]
+    fn a_condensed_entry_says_when_its_first_and_its_last_part_were_stored() {
+        let at = |mut entry: LogEntry, at| {
+            entry.at = at;
+            entry
+        };
+        let request = LogEntry {
+            seq: 4,
+            session_id: "s".into(),
+            record: Record::Request {
+                request_id: "a".into(),
+                method: "session/request_permission".into(),
+                params: json!({"sessionId": "s"}),
+                outcome: None,
+                resolved_by: None,
+            },
+            at: 400,
+            until: None,
+        };
+        let answer = LogEntry {
+            seq: 5,
+            session_id: "s".into(),
+            record: Record::Resolved {
+                request_id: "a".into(),
+                method: "session/request_permission".into(),
+                outcome: json!({"outcome": {"outcome": "cancelled"}}),
+                resolved_by: None,
+            },
+            at: 900,
+            until: None,
+        };
+        let entries = vec![
+            at(chunk(1, "s", "m1", "Hel"), 100),
+            at(chunk(2, "s", "m1", "lo"), 150),
+            at(chunk(3, "s", "m1", "!"), 250),
+            request,
+            answer,
+            at(chunk(6, "s", "m2", "alone"), 950),
+        ];
+        let times = |entries: Vec<LogEntry>| -> Vec<(u64, u64, Option<u64>)> {
+            let times = |entry: &LogEntry| (entry.seq, entry.at, entry.until);
+            entries.iter().map(times).collect()
+        };
+        assert_eq!(
+            times(condense(&RuleSet::pinned(), &entries)),
+            // The message: from its first chunk to its last. The request: from when it was
+            // asked to when it was answered. What stands for itself has no second time.
+            vec![(3, 100, Some(250)), (4, 400, Some(900)), (6, 950, None)]
+        );
+        // A store that keeps no time gives none to carry.
+        let untimed: Vec<LogEntry> = entries.into_iter().map(|entry| at(entry, 0)).collect();
+        let condensed = condense(&RuleSet::pinned(), &untimed);
+        assert!(condensed.iter().all(|entry| entry.until.is_none()));
+    }
+
+    #[test]
     fn condense_puts_the_answer_on_its_request() {
         let request = |seq, id: &str| LogEntry {
             seq,
@@ -301,6 +374,8 @@ mod tests {
                 outcome: None,
                 resolved_by: None,
             },
+            at: 0,
+            until: None,
         };
         let entries = vec![
             request(1, "a"),
@@ -314,6 +389,8 @@ mod tests {
                     outcome: json!({"outcome": {"outcome": "cancelled"}}),
                     resolved_by: Some("phone".into()),
                 },
+                at: 0,
+                until: None,
             },
         ];
         let condensed = condense(&RuleSet::pinned(), &entries);
@@ -353,6 +430,8 @@ mod tests {
                     outcome: None,
                     resolved_by: None,
                 },
+                at: 0,
+                until: None,
             },
             chunk(3, "s", "m1", "lo"),
             LogEntry {
@@ -364,6 +443,8 @@ mod tests {
                     outcome: json!({"outcome": {"outcome": "cancelled"}}),
                     resolved_by: None,
                 },
+                at: 0,
+                until: None,
             },
         ];
         for from in 0..entries.len() {
@@ -392,6 +473,8 @@ mod tests {
             seq,
             session_id: "s".to_owned(),
             record: Record::Update { update },
+            at: 0,
+            until: None,
         }
     }
 

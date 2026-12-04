@@ -9,7 +9,6 @@ use super::{
     Daemon,
     adapters::{Call, Ready},
     catalogue::HarnessSession,
-    now,
     pipeline::Ask,
     text,
 };
@@ -194,7 +193,7 @@ impl Daemon {
             Ready::Later => {}
             Ready::No(why) => self.refuse(client, id, wire::INTERNAL_ERROR, &why),
             Ready::Yes => {
-                let at = now();
+                let at = self.now();
                 let record = SessionRecord {
                     session_id: session_id.to_owned(),
                     agent_id: known.agent.clone(),

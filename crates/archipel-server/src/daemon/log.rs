@@ -5,7 +5,7 @@
 //! owns closing what was under way when an adapter stopped or the last daemon did: open
 //! requests, running turns, tool calls.
 
-use super::{Daemon, now, sessions::Pending, text};
+use super::{Daemon, sessions::Pending, text};
 use crate::wire;
 use archipel_addon_api as addon;
 use archipel_core::{
@@ -185,7 +185,7 @@ impl Daemon {
     /// changes in the session's title or turn state is stored in the same step, so the log
     /// and the session list never disagree, whenever the daemon stops.
     pub(super) fn log(&mut self, root: &str, session_id: &str, record: Record) -> Option<LogEntry> {
-        let at = now();
+        let at = self.now();
         let change = self.summary_change(root, session_id, &record);
         let stored = self
             .store
@@ -249,6 +249,8 @@ impl Daemon {
             seq,
             session_id: session_id.to_owned(),
             record,
+            at,
+            until: None,
         };
         tracing::trace!(
             session = %root,

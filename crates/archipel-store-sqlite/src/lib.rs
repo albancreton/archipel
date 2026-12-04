@@ -227,15 +227,17 @@ fn session_from(row: &Row<'_>) -> rusqlite::Result<SessionRecord> {
     })
 }
 
-fn entry_from(row: &Row<'_>) -> rusqlite::Result<(i64, String, String)> {
-    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+fn entry_from(row: &Row<'_>) -> rusqlite::Result<(i64, String, String, i64)> {
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
 }
 
-fn entry((seq, session_id, body): (i64, String, String)) -> Result<LogEntry, StoreError> {
+fn entry((seq, session_id, body, at): (i64, String, String, i64)) -> Result<LogEntry, StoreError> {
     Ok(LogEntry {
         seq: seq.cast_unsigned(),
         session_id,
         record: serde_json::from_str(&body).map_err(failed)?,
+        at: at.cast_unsigned(),
+        until: None,
     })
 }
 
@@ -426,7 +428,7 @@ impl Store for SqliteStore {
         let mut query = self
             .db
             .prepare_cached(
-                "SELECT seq, session_id, record FROM entries WHERE root = ?1 AND seq > ?2 ORDER BY seq",
+                "SELECT seq, session_id, record, at FROM entries WHERE root = ?1 AND seq > ?2 ORDER BY seq",
             )
             .map_err(failed)?;
         let rows = query
@@ -443,7 +445,7 @@ impl Store for SqliteStore {
     ) -> Result<Option<LogEntry>, StoreError> {
         self.db
             .prepare_cached(
-                "SELECT entries.seq, entries.session_id, entries.record
+                "SELECT entries.seq, entries.session_id, entries.record, entries.at
                  FROM last_updates JOIN entries
                     ON entries.root = last_updates.root AND entries.seq = last_updates.seq
                  WHERE last_updates.root = ?1 AND last_updates.session_id = ?2
@@ -573,6 +575,7 @@ mod tests {
         assert_eq!(later.len(), 1);
         assert_eq!((later[0].seq, later[0].session_id.as_str()), (2, "child"));
         assert_eq!(later[0].record, update("y"));
+        assert_eq!(later[0].at, 11, "an entry says when it was stored");
 
         let sessions = store.sessions().unwrap();
         let listed: Vec<_> = sessions

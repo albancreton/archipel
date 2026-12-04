@@ -42,8 +42,8 @@ pub(crate) fn relay(id: &Value, response: &Value) -> Value {
     relayed
 }
 
-/// `params` with the entry's position in the log added to `_meta.archipel`. What is there
-/// already stays: an addon's request carries its mark there.
+/// `params` with the entry's position in the log and its time added to `_meta.archipel`.
+/// What is there already stays: an addon's request carries its mark there.
 fn with_position(mut params: Value, root: &str, entry: &LogEntry) -> Value {
     if let Some(object) = params.as_object_mut() {
         let meta = object.entry("_meta").or_insert_with(|| json!({}));
@@ -55,6 +55,13 @@ fn with_position(mut params: Value, root: &str, entry: &LogEntry) -> Value {
         }
         let position = &mut meta[ext::META_KEY];
         position["seq"] = entry.seq.into();
+        // A store of the embedding program's own may keep no time: then none is said.
+        if entry.at > 0 {
+            position["at"] = entry.at.into();
+            if let Some(until) = entry.until.filter(|until| *until != entry.at) {
+                position["until"] = until.into();
+            }
+        }
         if entry.session_id != root {
             position["rootSessionId"] = root.into();
         }
@@ -219,6 +226,8 @@ mod tests {
             record: Record::Update {
                 update: json!({"sessionUpdate": "x"}),
             },
+            at: 0,
+            until: None,
         };
         let position = json!({"seq": 7, "rootSessionId": "root"});
         for (params, expected) in [
@@ -239,6 +248,18 @@ mod tests {
         // In the session's own log there is no root to name.
         let own = with_position(json!({}), "child", &entry);
         assert_eq!(own, json!({"_meta": {"archipel": {"seq": 7}}}));
+        // The time the entry was stored goes with its position, and a second time only when
+        // the entry stands for several and they differ.
+        let mut timed = entry.clone();
+        timed.at = 1000;
+        let said = |entry: &LogEntry| {
+            with_position(json!({}), "child", entry)["_meta"]["archipel"].clone()
+        };
+        assert_eq!(said(&timed), json!({"seq": 7, "at": 1000}));
+        timed.until = Some(1000);
+        assert_eq!(said(&timed), json!({"seq": 7, "at": 1000}));
+        timed.until = Some(1400);
+        assert_eq!(said(&timed), json!({"seq": 7, "at": 1000, "until": 1400}));
     }
 
     #[test]
