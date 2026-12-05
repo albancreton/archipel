@@ -112,14 +112,38 @@ public struct MarkdownText: View {
     public init(_ text: String) { self.text = text }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(Array(markdownBlocks(text).enumerated()), id: \.offset) { _, block in
+        let blocks = markdownBlocks(text)
+        VStack(alignment: .leading, spacing: theme.blockSpacing) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { index, block in
                 // Prose keeps to the column it is given; code and tables take the whole width.
                 view(block).frame(maxWidth: wide(block) ? .infinity : column ?? .infinity, alignment: .leading)
+                    .padding(.top, apart(blocks, index, from: -1)).padding(.bottom, apart(blocks, index, from: 1))
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .textSelection(.enabled)
+    }
+
+    /// The room a table, a rule or a list keeps from the block before it (`from: -1`) or after it (`1`), over the
+    /// blocks' spacing. A list is its items together, and two such neighbours keep it once: the later one's.
+    private func apart(_ blocks: [MarkdownBlock], _ index: Int, from side: Int) -> CGFloat {
+        guard theme.blockPadding > 0, blocks.indices.contains(index + side), stands(blocks[index]) else { return 0 }
+        let other = blocks[index + side]
+        if item(blocks[index]), item(other) { return 0 }
+        if side > 0, stands(other) { return 0 }
+        return theme.blockPadding
+    }
+
+    private func item(_ block: MarkdownBlock) -> Bool {
+        if case .listItem = block { return true }
+        return false
+    }
+
+    private func stands(_ block: MarkdownBlock) -> Bool {
+        switch block {
+        case .table, .rule, .listItem: return true
+        default: return false
+        }
     }
 
     private func wide(_ block: MarkdownBlock) -> Bool {
