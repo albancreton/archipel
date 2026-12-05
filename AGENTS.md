@@ -116,6 +116,7 @@ Node 22.18 or later runs the TypeScript sources directly; there is no build step
 
 ## If you change the library itself
 
+- **A look that one app wants is a view in that app, never a setting in a kit.** The SwiftUI kit lets an app replace any row (`TimelineViews`) and gives it the models and parsers to draw its own (`ArchipelChatCore`). `ArchipelTheme` holds only what every view shares; do not add a field or an environment flag to it for one app.
 - **A fix for something a harness, an adapter or ACP gets wrong is an addon, never a change to the daemon's core.** So is an optional feature. Only bugs of this library are fixed in the core. `docs/design/addons.md` has the interface; `crates/archipel-addons` has the shipped ones, one file each.
 - **A harness is a launcher and a folder of addons.** The launcher starts its processes (`crates/archipel-agents`; the generic one does for most, Pi and Claude have their own). Everything the harness says in a way of its own is put right by addons in `crates/archipel-addons/src/<harness>/`, not in the launcher (`docs/research/42`).
 - The Rust core, the TypeScript SDK and the Swift SDK hold the same state for the same messages. `dev/testdata/states` is the reference all three are tested against. After changing the schema run `just gen` (or the two commands under `gen` in the `justfile`).
@@ -130,8 +131,9 @@ Node 22.18 or later runs the TypeScript sources directly; there is no build step
 |---|---|
 | `crates/` | The Rust workspace. `archipeld` is the daemon program, `archipel` a command-line client (both have `--help`), `archipel-server` the daemon as a library |
 | `clients/ts`, `clients/swift` | The client SDKs. Their READMEs have a ten-line example and a file table |
+| `ui/swift/Sources/ArchipelChatCore` | What a SwiftUI chat needs besides its looks, with no view in it (composer model, settings, timeline rows, parsers). `ArchipelUI` is built on it; an app with its own views uses it alone |
 | `ui/react`, `ui/swift`, `ui/gpui` | The component kits. `ui/gpui` is a Cargo workspace of its own, so the daemon's build does not carry GPUI; its `live` crate follows a daemon from a GPUI app. `ui/COMPONENTS.md` describes every component a set needs, for anyone making or redesigning one |
-| `ui/themes` | Looks for the kits, one folder per theme with its DESIGN.md and a version per kit (`minitel/react`, a stylesheet; `minitel/swift`, the `ArchipelMinitel` library; `minitel/gpui`, the `archipel-gpui-minitel` crate) |
+| `ui/themes` | Looks for the kits, one folder per theme with its DESIGN.md and a version per kit (`slate/react`, a stylesheet; `slate/swift`, the `ArchipelSlate` library; `slate/gpui`, the `archipel-gpui-slate` crate) |
 | `schema/` | The data model: the pinned ACP v2 schema, the state rules and archipel's additions, that the types of all three languages are generated from |
 | `examples/` | What the table above points to |
 | `dev/` | What exists to test and maintain the library, not to use it (`dev/README.md`) |

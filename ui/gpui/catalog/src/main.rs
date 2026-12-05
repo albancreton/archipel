@@ -3,7 +3,7 @@
 //! so the three can be compared.
 //!
 //!   cargo run -p archipel-gpui-catalog                     the standard look
-//!   cargo run -p archipel-gpui-catalog -- --theme minitel  the Minitel theme
+//!   cargo run -p archipel-gpui-catalog -- --theme slate  the Slate theme
 //!   --light                                                the light version
 //!   --section <id>                                         opens on that section
 //!
@@ -21,7 +21,7 @@ use specimens::{Section, sections};
 
 fn named_theme(name: &str, dark: bool) -> Theme {
     match name {
-        "minitel" => archipel_gpui_minitel::minitel(dark),
+        "slate" => archipel_gpui_slate::slate(dark),
         _ => Theme::standard(dark),
     }
 }
@@ -74,10 +74,10 @@ impl Render for Catalog {
                     })),
             );
         }
-        let other = if self.theme_name == "minitel" {
+        let other = if self.theme_name == "slate" {
             "standard"
         } else {
-            "minitel"
+            "slate"
         };
         sidebar = sidebar.child(div().flex_1()).child(
             div()

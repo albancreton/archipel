@@ -2,7 +2,7 @@
 //! global; every part reads it when it is drawn, so setting another restyles them all.
 //!
 //! [`Theme::standard`] is the kit's own plain look, the same colours as the React kit's
-//! stylesheet. A theme such as Minitel (`ui/themes/minitel/gpui`) is another value of this type.
+//! stylesheet. A theme such as Slate (`ui/themes/slate/gpui`) is another value of this type.
 
 use gpui::{App, FontWeight, Global, Hsla, Rgba, SharedString, rgb};
 

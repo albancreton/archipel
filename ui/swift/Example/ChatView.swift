@@ -26,7 +26,7 @@ public struct ChatView: View {
     let conversation: Conversation
     var sessionId: String?
     var actions = ChatActions()
-    var custom: ItemViews = [:]
+    var views: TimelineViews = TimelineViews()
     /// Set while another process has the session open: the chat says so and offers `actions.fork`.
     var openElsewhere: OpenElsewhere?
     /// Something the daemon reported outside any request, such as a log it cannot write.
@@ -38,14 +38,14 @@ public struct ChatView: View {
     @Environment(\.archipelTheme) private var theme
 
     public init(
-        conversation: Conversation, sessionId: String? = nil, actions: ChatActions = ChatActions(), custom: ItemViews = [:],
+        conversation: Conversation, sessionId: String? = nil, actions: ChatActions = ChatActions(), views: TimelineViews = TimelineViews(),
         openElsewhere: OpenElsewhere? = nil, error: String? = nil, mentions: ((String) async -> [Mention])? = nil,
         accepts: Accepts = Accepts()
     ) {
         self.conversation = conversation
         self.sessionId = sessionId
         self.actions = actions
-        self.custom = custom
+        self.views = views
         self.openElsewhere = openElsewhere
         self.error = error
         self.mentions = mentions
@@ -61,7 +61,7 @@ public struct ChatView: View {
                 StatusBar(state: state).padding(12).modifier(area)
                 Rectangle().fill(theme.colors.line).frame(height: 1)
                 ScrollView {
-                    SessionTimeline(conversation: conversation, state: state, actions: actions, custom: custom).padding(12).modifier(area)
+                    SessionTimeline(conversation: conversation, state: state, actions: actions, views: views).padding(12).modifier(area)
                 }
                 .defaultScrollAnchor(.bottom)
                 ActivityView(state: state).padding([.horizontal, .bottom], 12).modifier(area)
@@ -97,17 +97,17 @@ public struct ChatView: View {
 /// open: it receives the copy to show.
 public struct LiveChatView: View {
     let session: ArchipelSession
-    var custom: ItemViews = [:]
+    var views: TimelineViews = TimelineViews()
     var onFork: ((ArchipelSession) -> Void)?
     var mentions: ((String) async -> [Mention])?
     var accepts: Accepts
 
     public init(
-        session: ArchipelSession, custom: ItemViews = [:], mentions: ((String) async -> [Mention])? = nil, accepts: Accepts = Accepts(),
+        session: ArchipelSession, views: TimelineViews = TimelineViews(), mentions: ((String) async -> [Mention])? = nil, accepts: Accepts = Accepts(),
         onFork: ((ArchipelSession) -> Void)? = nil
     ) {
         self.session = session
-        self.custom = custom
+        self.views = views
         self.mentions = mentions
         self.accepts = accepts
         self.onFork = onFork
@@ -116,7 +116,7 @@ public struct LiveChatView: View {
     public var body: some View {
         let actions = ChatActions(session: session, fork: onFork)
         return ChatView(
-            conversation: session.conversation, sessionId: session.id, actions: actions, custom: custom,
+            conversation: session.conversation, sessionId: session.id, actions: actions, views: views,
             openElsewhere: session.openElsewhere, error: session.error?.message, mentions: mentions, accepts: accepts)
     }
 }

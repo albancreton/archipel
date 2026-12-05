@@ -52,7 +52,7 @@ final class RenderTests: XCTestCase {
     /// The rows of a timeline, as words: a kind per row, and a group as its rows in brackets.
     private func rows(_ conversation: Conversation) throws -> [String] {
         let state = try XCTUnwrap(conversation.root)
-        return SessionTimeline(conversation: conversation, state: state).rows.map { row in
+        return state.timelineRows().map { row in
             switch row {
             case .item(let ref): return ref.target
             case .group(let refs): return "[" + refs.map(\.target).joined(separator: " ") + "]"
@@ -80,7 +80,7 @@ final class RenderTests: XCTestCase {
         let done = try conversation("claude-v2/files")
         XCTAssertEqual(try rows(done), ["userMessage", "[toolCall toolCall agentThought toolCall request]", "agentMessage"])
         let state = try XCTUnwrap(done.root)
-        let rowIds = SessionTimeline(conversation: done, state: state).rows.map(\.id)
+        let rowIds = state.timelineRows().map(\.id)
         XCTAssertEqual(Set(rowIds).count, rowIds.count)
         let first = try XCTUnwrap(state.timeline.first { $0.target == "toolCall" })
         XCTAssertEqual(rowIds[1], "group:toolCall:\(first.id)", "a group is known by its first row")
@@ -89,16 +89,39 @@ final class RenderTests: XCTestCase {
         let edit = try XCTUnwrap(state.collections["toolCall"]?.first { $0.value["kind"]?.string == "edit" }?.key)
         let going = try setting(done, tool: edit, status: "in_progress", turn: "running")
         XCTAssertEqual(try rows(going), ["userMessage", "[toolCall toolCall]", "agentThought", "toolCall", "request", "agentMessage"])
-        let timeline = SessionTimeline(conversation: going, state: try XCTUnwrap(going.root))
-        XCTAssertTrue(timeline.running(edit, try XCTUnwrap(going.root?.collections["toolCall"]?[edit])))
+        let timeline = try XCTUnwrap(going.root)
+        XCTAssertTrue(timeline.runs(toolCall: edit, try XCTUnwrap(going.root?.collections["toolCall"]?[edit])))
 
         // A call left as going by a turn that was cut short is over.
         let cut = try setting(done, tool: edit, status: "in_progress", turn: "idle")
         XCTAssertEqual(try rows(cut), try rows(done))
-        XCTAssertFalse(SessionTimeline(conversation: cut, state: try XCTUnwrap(cut.root)).running(edit, try XCTUnwrap(cut.root?.collections["toolCall"]?[edit])))
+        XCTAssertFalse(try XCTUnwrap(cut.root).runs(toolCall: edit, try XCTUnwrap(cut.root?.collections["toolCall"]?[edit])))
 
         // One call alone is a group of one.
         XCTAssertEqual(try rows(conversation("claude-v2/command_output")).filter { $0.hasPrefix("[") }, ["[toolCall]"])
+    }
+
+    func testAnAppDrawsRowsOfItsOwnAndKnowsTheAnswerThatEndsATurn() throws {
+        let done = try conversation("claude-v2/files")
+        let state = try XCTUnwrap(done.root)
+        // The answer that ends the turn is the agent's last message, and only once the turn is over.
+        let last = try XCTUnwrap(state.timeline.last { $0.target == "agentMessage" })
+        XCTAssertEqual(Array(state.turnAnswers().keys), [last.id])
+        let edit = try XCTUnwrap(state.collections["toolCall"]?.first { $0.value["kind"]?.string == "edit" }?.key)
+        let going = try XCTUnwrap(try setting(done, tool: edit, status: "in_progress", turn: "running").root)
+        XCTAssertTrue(going.turnRunning)
+        XCTAssertEqual(going.turnAnswers(), [:])
+
+        // The app's views take the place of the kit's, requests and groups included.
+        let views = TimelineViews()
+            .item("agentMessage") { item in Text("mine, \(item.ref.id)") }
+            .approval { _, _, _ in Text("my approval") }
+            .group { calls, rows in VStack { Text("\(calls.count) calls"); rows } }
+        XCTAssertEqual(Set(views.items.keys), ["agentMessage"])
+        XCTAssertNotNil(views.approval)
+        XCTAssertNil(views.question)
+        let renderer = ImageRenderer(content: SessionTimeline(conversation: done, state: state, views: views).frame(width: 600))
+        XCTAssertNotNil(renderer.nsImage)
     }
 
     func testAnAnsweredApprovalGoesWithTheCallItFollows() throws {

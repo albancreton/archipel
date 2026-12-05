@@ -1,5 +1,5 @@
 import AppKit
-import ArchipelMinitel
+import ArchipelSlate
 import ArchipelUI
 import SwiftUI
 
@@ -7,7 +7,7 @@ import SwiftUI
 @MainActor
 func theme(named name: String?, _ scheme: ColorScheme) -> ArchipelTheme {
     switch name {
-    case "minitel": .minitel(scheme)
+    case "slate": .slate(scheme)
     default: .standard
     }
 }
@@ -75,8 +75,8 @@ func writeCatalog(themeName: String?, out: URL) throws -> URL {
     let name = themeName ?? "standard"
     let pictures = out.appendingPathComponent("catalog-\(name)")
     try FileManager.default.createDirectory(at: pictures, withIntermediateDirectories: true)
-    // The theme's default first: Minitel is dark first, the system look follows the system, so light.
-    let schemes: [ColorScheme] = themeName == "minitel" ? [.dark, .light] : [.light, .dark]
+    // The theme's default first: Slate is dark first, the system look follows the system, so light.
+    let schemes: [ColorScheme] = themeName == "slate" ? [.dark, .light] : [.light, .dark]
     let darkChrome = schemes.first == .dark
     func label(_ scheme: ColorScheme) -> String { scheme == .dark ? "dark" : "light" }
     func escape(_ text: String) -> String {

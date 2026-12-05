@@ -1,23 +1,9 @@
+import ArchipelChatCore
 import ArchipelClient
 import SwiftUI
 
 // One view per kind of item. Each takes the item and, where the user can act, a closure.
 // Nothing here knows about connections; give the views state and they draw it.
-
-/// The text of a content field: a list of blocks, one block, or a string.
-public func contentText(_ content: JSON?) -> String {
-    switch content {
-    case .string(let text): return text
-    case .array(let blocks): return blocks.map { contentText($0) }.joined()
-    case .object:
-        switch content?["type"]?.string {
-        case "text": return content?["text"]?.string ?? ""
-        case "content": return contentText(content?["content"])
-        case let other: return "[\(other ?? "content")]"
-        }
-    default: return ""
-    }
-}
 
 /// A status in a pill: `idle`, `running`, `needs you`, `exit 1`… Its colour follows the word
 /// (`Tone(status:)`), or `tone` when given.
@@ -61,12 +47,17 @@ public struct Badge: View {
     }
 }
 
-struct Card<Content: View>: View {
+public struct Card<Content: View>: View {
     /// Waiting for the user: the border takes the attention colour.
     var highlighted = false
     @ViewBuilder var content: Content
     @Environment(\.archipelTheme) private var theme
-    var body: some View {
+    public init(highlighted: Bool = false, @ViewBuilder content: () -> Content) {
+        self.highlighted = highlighted
+        self.content = content()
+    }
+
+    public var body: some View {
         let shape = RoundedRectangle(cornerRadius: theme.cardRadius)
         VStack(alignment: .leading, spacing: 6) { content }
             .padding(theme.cardPadding)
@@ -101,12 +92,19 @@ struct LabelledTitle: View {
     }
 }
 
-struct CodeBlock: View {
+/// Code or output on the sunken ground, in the code font.
+public struct CodeBlock: View {
     let text: String
     /// Terminal output, whose colour codes are drawn as colours.
     var terminal = false
     @Environment(\.archipelTheme) private var theme
-    var body: some View {
+
+    public init(text: String, terminal: Bool = false) {
+        self.text = text
+        self.terminal = terminal
+    }
+
+    public var body: some View {
         let shape = RoundedRectangle(cornerRadius: theme.controlRadius)
         Text(terminal ? AnsiText(text).attributed(palette: theme.colors.ansi) : AttributedString(text))
             .font(theme.fonts.code)
@@ -119,7 +117,7 @@ struct CodeBlock: View {
 
 /// The quiet line of what the agent did or thought: a chevron and a few words, in the secondary
 /// colour, that opens what is under it. Without `toggle` it is not a control and has no chevron.
-struct FoldLine<Words: View>: View {
+public struct FoldLine<Words: View>: View {
     let open: Bool
     /// What assistive technology reads for the line.
     let label: String
@@ -128,7 +126,16 @@ struct FoldLine<Words: View>: View {
     var toggle: (() -> Void)?
     @ViewBuilder var words: Words
     @Environment(\.archipelTheme) private var theme
-    var body: some View {
+
+    public init(open: Bool, label: String, tall: Bool = false, toggle: (() -> Void)? = nil, @ViewBuilder words: () -> Words) {
+        self.open = open
+        self.label = label
+        self.tall = tall
+        self.toggle = toggle
+        self.words = words()
+    }
+
+    public var body: some View {
         let line = HStack(alignment: tall ? .firstTextBaseline : .center, spacing: 8) {
             Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
                 .rotationEffect(.degrees(open ? 90 : 0))
@@ -153,11 +160,17 @@ struct FoldLine<Words: View>: View {
 }
 
 /// What a fold line opened: under it, hanging from a guide line.
-struct FoldBody<Content: View>: View {
+public struct FoldBody<Content: View>: View {
     var spacing: CGFloat = 6
     @ViewBuilder var content: Content
     @Environment(\.archipelTheme) private var theme
-    var body: some View {
+
+    public init(spacing: CGFloat = 6, @ViewBuilder content: () -> Content) {
+        self.spacing = spacing
+        self.content = content()
+    }
+
+    public var body: some View {
         VStack(alignment: .leading, spacing: spacing) { content }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.leading, 13)
@@ -275,15 +288,6 @@ public struct TerminalView: View {
             if !output.isEmpty { CodeBlock(text: output.trimmingCharacters(in: .newlines), terminal: true) }
         }
     }
-}
-
-/// Whether a tool call is still going, by its own status.
-public func toolRunning(_ item: JSON) -> Bool {
-    ["", "pending", "in_progress"].contains(item["status"]?.string ?? "")
-}
-
-func toolFailed(_ item: JSON) -> Bool {
-    ["failed", "cancelled"].contains(item["status"]?.string ?? "")
 }
 
 private struct ToolCallsOpenWhileRunningKey: EnvironmentKey {

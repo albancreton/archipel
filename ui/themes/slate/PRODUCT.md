@@ -8,7 +8,7 @@ web
 
 ## Users
 
-- **App builders**: developers who embed archipel sessions in their own apps (Electron, browser, React Native) with `@archipel/react`. Minitel-style tools are the first real consumer.
+- **App builders**: developers who embed archipel sessions in their own apps (Electron, browser, React Native) with `@archipel/react`. Tools that show a session beside a terminal are the first consumers.
 - **End users**: developers who watch and steer coding agents (Claude Code, Pi) for long stretches, often beside a terminal. They read the agent's text, tool calls, diffs and terminal output, and they answer approvals and questions.
 
 ## Product Purpose
@@ -21,20 +21,20 @@ The kit draws only what the daemon's state holds, so it stays correct across har
 
 ## Operating Context
 
-- Used for hours at a time, in a window next to terminals. Minitel's terminal background is `#282C34`, and the kit's main background matches it so the two read as one surface.
+- Used for hours at a time, in a window next to terminals. A dark terminal's background is often `#282C34`, and the theme's main background matches it so the two read as one surface.
 - The content is dense and technical: Markdown, code, diffs, ANSI terminal output, long sessions of up to 5000 items.
 
 ## Capabilities and Constraints
 
-- A theme, not a kit: it restyles the component kits in `ui/react` and `ui/swift` without changing what they draw. For React it is one stylesheet (`react/styles.css`) used in place of the kit's own; every class starts with `arc-`, and the colours are CSS variables an app may override. For SwiftUI it is a value of the kit's `ArchipelTheme` (`swift/`, the `ArchipelMinitel` library).
+- A theme, not a kit: it restyles the component kits in `ui/react` and `ui/swift` without changing what they draw. For React it is one stylesheet (`react/styles.css`) used in place of the kit's own; every class starts with `arc-`, and the colours are CSS variables an app may override. For SwiftUI it is a value of the kit's `ArchipelTheme` (`swift/`, the `ArchipelSlate` library).
 - Nothing small: body text at 16px, and no text under 14px, labels, badges, code and diffs included.
 - Rules from `ui/COMPONENTS.md` stay in force: draw from the current state, never drop an unknown kind, Markdown is never HTML, ask before deleting anything, and only offer what the agent can do.
-- Two themes. Dark is the default identity, built on Minitel's palette. A light theme derived from the same palette still ships.
+- Two themes. Dark is the default identity, built on a cool slate palette. A light theme derived from the same palette still ships.
 - The SwiftUI kit (`ui/swift`) follows the React kit later.
 
 ## Brand Commitments
 
-- Palette based on the Minitel Mac app (`../minitel/mac/Sources/Minitel/Theme.swift`) and the Figma playground (node 1631-2). `#282C34` is the main background.
+- A cool slate palette around a dark terminal's background. `#282C34` is the main background.
 
 ## Product Principles
 

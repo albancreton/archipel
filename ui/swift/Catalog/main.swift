@@ -4,7 +4,7 @@ import Foundation
 // Every view of ArchipelUI in each of its states: a page of pictures, or a live window.
 //
 //   swift run ArchipelCatalog                      writes ui/swift/Catalog/out/catalog.html (the system look)
-//   swift run ArchipelCatalog --theme minitel      writes ui/swift/Catalog/out/catalog-minitel.html
+//   swift run ArchipelCatalog --theme slate      writes ui/swift/Catalog/out/catalog-slate.html
 //   swift run ArchipelCatalog --live               opens the catalogue in a window (theme and scheme in its toolbar)
 //   --out <folder>                                 writes elsewhere
 

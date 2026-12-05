@@ -1,11 +1,11 @@
-//! The Minitel theme for the GPUI kit: the look recorded in `ui/themes/minitel/DESIGN.md`, the
+//! The Slate theme for the GPUI kit: the look recorded in `ui/themes/slate/DESIGN.md`, the
 //! same colours and sizes as `react/styles.css` and the SwiftUI version. `#282C34`, the
 //! terminal's own background, is the main one, so a session reads as one surface with the
 //! terminal beside it.
 //!
 //! ```ignore
 //! archipel_gpui::init(cx);
-//! archipel_gpui::set_theme(cx, archipel_gpui_minitel::minitel(true));
+//! archipel_gpui::set_theme(cx, archipel_gpui_slate::slate(true));
 //! ```
 
 use archipel_gpui::theme::{BadgeStyle, Colors, Theme, Type, default_mono_family, hex};
@@ -20,9 +20,9 @@ const ANSI_LIGHT: [u32; 16] = [
     0xC9463F, 0x23914F, 0x9E6200, 0x4F66C7, 0x8E52DA, 0x16879A, 0x2B2F37,
 ];
 
-/// Minitel: dark as in the app, or the light version of the same colours.
+/// Slate: dark by default, or the light version of the same colours.
 #[must_use]
-pub fn minitel(dark: bool) -> Theme {
+pub fn slate(dark: bool) -> Theme {
     let pick = |on_dark: u32, on_light: u32| hex(if dark { on_dark } else { on_light });
     let text = pick(0xE6E9EF, 0x16191D);
     let raised = pick(0x3A3F4B, 0xE4E7EE);
@@ -87,9 +87,9 @@ mod tests {
     /// and amber kept apart from running.
     #[test]
     fn the_theme_keeps_its_promises() {
-        let dark = minitel(true);
+        let dark = slate(true);
         assert_eq!(dark.colors.background, hex(0x282C34));
-        assert!(dark.dark && !minitel(false).dark);
+        assert!(dark.dark && !slate(false).dark);
         let sizes = [
             dark.text.body,
             dark.text.answer,

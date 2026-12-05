@@ -53,7 +53,7 @@ struct CatalogApp: App {
             .toolbar {
                 Picker("Theme", selection: $themeName) {
                     Text("Standard").tag("standard")
-                    Text("Minitel").tag("minitel")
+                    Text("Slate").tag("slate")
                 }
                 .pickerStyle(.segmented)
                 Toggle(isOn: $dark) { Label("Dark", systemImage: "moon") }

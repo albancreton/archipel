@@ -1,5 +1,5 @@
 /* Default look for @archipel/react. Every class starts with `arc-`; override freely.
-   Dark by default, on Minitel's palette: #282C34 is the terminal's own background, so a session reads as one surface with it.
+   Dark by default, on a slate palette: #282C34 is the terminal's own background, so a session reads as one surface with it.
    Light: set data-arc-theme="light" on the kit's root or on any ancestor. No text is under 14px. */
 
 /* @tokens dark */

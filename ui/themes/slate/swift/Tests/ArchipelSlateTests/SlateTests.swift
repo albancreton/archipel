@@ -1,18 +1,18 @@
 import ArchipelClient
-import ArchipelMinitel
+import ArchipelSlate
 import ArchipelChatExample
 import ArchipelUI
 import SwiftUI
 import XCTest
 
-/// Draws recorded sessions and the parts around them with the Minitel theme, dark and light, off
-/// screen, into `.build/archipel-ui-renders/minitel`, to look at; and checks what the theme promises.
+/// Draws recorded sessions and the parts around them with the Slate theme, dark and light, off
+/// screen, into `.build/archipel-ui-renders/slate`, to look at; and checks what the theme promises.
 @MainActor
-final class MinitelTests: XCTestCase {
+final class SlateTests: XCTestCase {
     static let root = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    static let out = root.appendingPathComponent(".build/archipel-ui-renders/minitel")
+    static let out = root.appendingPathComponent(".build/archipel-ui-renders/slate")
 
     /// A recorded session, rebuilt by applying its messages; with `waiting`, its requests are open again.
     func conversation(_ name: String, waiting: Bool = false) throws -> Conversation {
@@ -35,7 +35,7 @@ final class MinitelTests: XCTestCase {
     func draw(_ view: some View, as name: String, width: CGFloat = 760) throws -> [Int] {
         try FileManager.default.createDirectory(at: Self.out, withIntermediateDirectories: true)
         return try [ColorScheme.dark, .light].map { scheme in
-            let theme = ArchipelTheme.minitel(scheme)
+            let theme = ArchipelTheme.slate(scheme)
             let framed = view.padding(20).frame(width: width).background(theme.colors.background ?? .clear).archipelTheme(theme)
             let renderer = ImageRenderer(content: framed)
             renderer.scale = 2
@@ -94,9 +94,9 @@ final class MinitelTests: XCTestCase {
     /// What the theme promises: dark by default on #282C34, nothing under 14 points, amber only
     /// for what waits on the user.
     func testTheThemeKeepsItsPromises() {
-        let dark = ArchipelTheme.minitel()
+        let dark = ArchipelTheme.slate()
         XCTAssertEqual(dark.colorScheme, .dark)
-        XCTAssertEqual(ArchipelTheme.minitel(.light).colorScheme, .light)
+        XCTAssertEqual(ArchipelTheme.slate(.light).colorScheme, .light)
         XCTAssertEqual(dark.colors.ansi.count, 16)
         XCTAssertTrue(dark.drawsControls)
         XCTAssertEqual(dark.badge, .tinted)

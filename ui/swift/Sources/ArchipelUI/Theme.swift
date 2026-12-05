@@ -1,8 +1,10 @@
+// The kit's models and parsers come with it: an app that imports ArchipelUI has them too.
+@_exported import ArchipelChatCore
 import SwiftUI
 
 /// How the kit looks: its colours, type, shapes, and whether it draws its own controls. Every
 /// view reads it from the environment, so `.archipelTheme(_:)` on any view above restyles them
-/// all. `.standard` is the system's own look; a theme such as Minitel (`ui/themes/minitel/swift`)
+/// all. `.standard` is the system's own look; a theme such as Slate (`ui/themes/slate/swift`)
 /// is another value of this type.
 public struct ArchipelTheme {
     public struct Colors {
@@ -156,21 +158,6 @@ public struct ArchipelTheme {
         case .bad: colors.bad
         case .running: colors.running
         case .attention: colors.attention
-        }
-    }
-}
-
-/// What a badge says about a status.
-public enum Tone {
-    case ok, bad, running, attention
-
-    /// The tone a word of status has: done, failed, waiting for the user, or anything else running.
-    public init(status: String) {
-        switch status {
-        case "completed", "idle", "exit 0": self = .ok
-        case "failed", "cancelled": self = .bad
-        case "requires_action", "needs you": self = .attention
-        default: self = status.hasPrefix("exit") ? .bad : .running
         }
     }
 }

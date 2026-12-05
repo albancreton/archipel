@@ -1,6 +1,6 @@
 //! A chat on one session of a running daemon, in a window: the smallest GPUI app on the kit.
 //!
-//!   cargo run -p archipel-gpui-live --example chat -- [--home DIR] [--cwd DIR] [--session ID] [--theme minitel] [--light]
+//!   cargo run -p archipel-gpui-live --example chat -- [--home DIR] [--cwd DIR] [--session ID] [--theme slate] [--light]
 //!
 //! (from `ui/gpui`). Without `--session` it starts a new one in `--cwd` (the default is the
 //! current folder). Where the daemon is can also be given as `--socket`, `--ws` with `--token`,
@@ -103,7 +103,7 @@ impl Render for Demo {
 fn main() {
     let mut arguments: Vec<String> = std::env::args().skip(1).collect();
     let dark = !switch(&mut arguments, "--light");
-    let minitel = option(&mut arguments, "--theme").as_deref() == Some("minitel");
+    let slate = option(&mut arguments, "--theme").as_deref() == Some("slate");
     let wanted = match option(&mut arguments, "--session") {
         Some(id) => Ok(id),
         None => Err(option(&mut arguments, "--cwd").unwrap_or_else(|| {
@@ -124,8 +124,8 @@ fn main() {
         archipel_gpui::init(cx);
         archipel_gpui::set_theme(
             cx,
-            if minitel {
-                archipel_gpui_minitel::minitel(dark)
+            if slate {
+                archipel_gpui_slate::slate(dark)
             } else {
                 Theme::standard(dark)
             },

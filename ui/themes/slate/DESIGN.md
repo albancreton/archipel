@@ -1,6 +1,6 @@
 ---
 name: archipel component kit
-description: A coding-agent session drawn as the terminal's own surface, on Minitel's palette.
+description: A coding-agent session drawn as the terminal's own surface, on a slate palette.
 colors:
   fg: "#E6E9EF"
   muted: "#A9B0BF"
@@ -158,13 +158,13 @@ components:
 
 # Design System: archipel component kit
 
-This file records the Minitel theme as shipped for React in `react/styles.css` (next to this file) and for SwiftUI in `swift/` (`ArchipelTheme.minitel()`), with the same values; pixels in one are points in the other. What each component has to draw, and the behaviour rules every set keeps, live in `ui/COMPONENTS.md`; this file does not repeat them. A SwiftUI kit built to the same world takes its values from the frontmatter and its rules from here.
+This file records the Slate theme as shipped for React in `react/styles.css` (next to this file) and for SwiftUI in `swift/` (`ArchipelTheme.slate()`), with the same values; pixels in one are points in the other. What each component has to draw, and the behaviour rules every set keeps, live in `ui/COMPONENTS.md`; this file does not repeat them. A SwiftUI kit built to the same world takes its values from the frontmatter and its rules from here.
 
 ## Overview
 
 **Creative North Star: "The Terminal's Other Half"**
 
-A session is drawn on the same ground as the terminal beside it. Minitel's terminal background (#282C34) is the kit's background, so chat and terminal read as one window, and everything the agent does sits on that ground as quiet, bordered cards one step lighter. The world is calm by default: neutrals carry almost everything, colour appears only to say something (running, done, failed, waiting on you).
+A session is drawn on the same ground as the terminal beside it. A dark terminal's background (#282C34) is the kit's background, so chat and terminal read as one window, and everything the agent does sits on that ground as quiet, bordered cards one step lighter. The world is calm by default: neutrals carry almost everything, colour appears only to say something (running, done, failed, waiting on you).
 
 Readability decides every size. People follow these runs for hours, so nothing is small: body text is 16px at 1.6, secondary text and code are 15px, and the smallest text anywhere (meta, labels, badges) is 14px. Density comes from tight vertical rhythm and one 820px column, never from shrinking type.
 
@@ -180,7 +180,7 @@ Dark is the default identity. A light theme built from the same hues ships behin
 
 ## Colors
 
-Cool slate neutrals from Minitel's Theme.swift, one periwinkle accent for action, and four signal hues that each mean one thing. Values are in the frontmatter; the `light-*` keys are the same roles in the light theme.
+Cool slate neutrals, one periwinkle accent for action, and four signal hues that each mean one thing. Values are in the frontmatter; the `light-*` keys are the same roles in the light theme.
 
 ### Primary
 - **Periwinkle** (accent): the action colour. The default choice in a request, Send, Fork, links, the focus ring (2px outline, 2px offset), the caret, the text-selection tint (40%), and the highlighted row of the command menu (22% tint). Text on it is **Ink** (on-accent), dark in the dark theme and white in light.

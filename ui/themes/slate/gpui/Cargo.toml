@@ -1,6 +1,6 @@
 [package]
-name = "archipel-gpui-minitel"
-description = "The Minitel theme for the GPUI kit."
+name = "archipel-gpui-slate"
+description = "The Slate theme for the GPUI kit."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

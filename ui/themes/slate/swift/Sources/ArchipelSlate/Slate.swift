@@ -1,15 +1,15 @@
 import ArchipelUI
 import SwiftUI
 
-// The Minitel theme for the SwiftUI kit: the look recorded in ui/themes/minitel/DESIGN.md, the
+// The Slate theme for the SwiftUI kit: the look recorded in ui/themes/slate/DESIGN.md, the
 // same colours and sizes as react/styles.css. #282C34, the terminal's own background, is the
 // main one, so a session reads as one surface with the terminal beside it.
 
 extension ArchipelTheme {
-    /// Minitel, dark by default as in the app; `.light` is the light version of the same colours.
+    /// Slate, dark by default; `.light` is the light version of the same colours.
     ///
-    ///     LiveChatView(session: session).archipelTheme(.minitel())
-    public static func minitel(_ scheme: ColorScheme = .dark) -> ArchipelTheme {
+    ///     LiveChatView(session: session).archipelTheme(.slate())
+    public static func slate(_ scheme: ColorScheme = .dark) -> ArchipelTheme {
         let dark = scheme == .dark
         func color(_ onDark: UInt32, _ onLight: UInt32) -> Color { Color(hex: dark ? onDark : onLight) }
         let text = color(0xE6E9EF, 0x16191D)

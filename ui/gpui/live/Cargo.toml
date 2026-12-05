@@ -18,7 +18,7 @@ tokio = { version = "1.54.1", features = ["rt", "macros", "time", "sync"] }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
-archipel-gpui-minitel = { path = "../../themes/minitel/gpui" }
+archipel-gpui-slate = { path = "../../themes/slate/gpui" }
 
 [lints]
 workspace = true

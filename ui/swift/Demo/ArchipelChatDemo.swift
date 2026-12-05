@@ -1,5 +1,5 @@
 import ArchipelClient
-import ArchipelMinitel
+import ArchipelSlate
 import ArchipelChatExample
 import ArchipelUI
 import SwiftUI
@@ -8,7 +8,7 @@ import SwiftUI
 // It talks to the daemon on this machine through its local socket.
 //
 //   swift run ArchipelChatDemo [path of the daemon's home]     (default: ~/.archipel)
-//   swift run ArchipelChatDemo --theme minitel [home]           (the Minitel theme, ui/themes/minitel)
+//   swift run ArchipelChatDemo --theme slate [home]           (the Slate theme, ui/themes/slate)
 
 @main
 struct ArchipelChatDemo: App {
@@ -24,7 +24,7 @@ struct ArchipelChatDemo: App {
         NSApplication.shared.activate(ignoringOtherApps: true)
         var arguments = Array(CommandLine.arguments.dropFirst())
         if let at = arguments.firstIndex(of: "--theme"), at + 1 < arguments.count {
-            theme = arguments[at + 1] == "minitel" ? .minitel() : .standard
+            theme = arguments[at + 1] == "slate" ? .slate() : .standard
             arguments.removeSubrange(at...(at + 1))
         } else {
             theme = .standard
