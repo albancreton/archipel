@@ -113,7 +113,9 @@ pub const HARNESSES: &[Harness] = &[
         id: "antigravity",
         name: "Antigravity",
         command: "agy",
-        args: &["acp"],
+        // `--sandbox` puts shell commands in Antigravity's OS terminal sandbox (as the CLI does;
+        // falls back cleanly since agy 1.4.4 where unsupported).
+        args: &["acp", "--sandbox"],
         kind: Kind::Acp,
         program: "agy",
         setup: Some(Setup::Text("install Google's Antigravity CLI, `agy`")),

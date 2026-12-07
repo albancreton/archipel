@@ -3,6 +3,7 @@
 //! Antigravity says several things as plain tool calls that ACP has a kind of its own for.
 //! Each addon here turns one of them into that kind, so an app draws it as it draws Claude's.
 
+pub mod allow_commands;
 pub mod command_terminal;
 pub mod question_form;
 pub mod steps_as_plan;
