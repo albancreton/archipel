@@ -543,7 +543,12 @@ pub fn initialize_params() -> Value {
     json!({
         "protocolVersion": 2,
         "info": {"name": "archipel", "version": env!("CARGO_PKG_VERSION")},
-        "capabilities": {"elicitation": {"form": {}, "url": {}}},
+        // `session.promptSuggestions`: an adapter that predicts the user's next prompt may send it
+        // (`prompt_suggestions_update`, which the apps keep as the session's `promptSuggestions`).
+        "capabilities": {
+            "elicitation": {"form": {}, "url": {}},
+            "session": {"promptSuggestions": {}},
+        },
     })
 }
 

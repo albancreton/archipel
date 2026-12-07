@@ -154,7 +154,7 @@ pub fn hello_offering(v2: &Value) -> Value {
 fn client_capabilities(v2: &Value) -> Value {
     let mut offered =
         json!({"fs": {"readTextFile": false, "writeTextFile": false}, "terminal": false});
-    for key in ["elicitation", "_meta"] {
+    for key in ["elicitation", "session", "_meta"] {
         if let Some(value) = v2.pointer(&format!("/capabilities/{key}")) {
             offered[key] = value.clone();
         }
