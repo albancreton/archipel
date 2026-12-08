@@ -255,6 +255,11 @@ final class RenderTests: XCTestCase {
         XCTAssertGreaterThan(try draw(view, as: "markdown"), 20_000, "something was drawn")
     }
 
+    func testAnEmptyCellKeepsItsColumn() {
+        let table = ["|  | one | two |", "|---|---|---|", "| a |  | c |", "| b | 2 |  |"].joined(separator: "\n")
+        XCTAssertEqual(outline(table), ["table: ,one,two / a,,c / b,2,"])
+    }
+
     func testTextThatIsStillArrivingAndMarkupFromTheAgent() throws {
         XCTAssertEqual(outline("Here:\n\n```sh\nnpm te"), ["p: Here:", "code(sh): npm te"], "an open code fence is code")
         XCTAssertEqual(outline("some **bol"), ["p: some **bol"])

@@ -31,12 +31,17 @@ public func markdownBlocks(_ text: String) -> [MarkdownBlock] {
 
     var blocks: [MarkdownBlock] = []
     /// The table being collected, by the identity the parser gives it.
-    var table: (id: Int, rows: [[AttributedString]])?
+    var table: (id: Int, columns: Int, rows: [[AttributedString]])?
     /// The list item last appended, to tell its second paragraph from a new item.
     var lastItem: Int?
     func endTable() {
-        // Rows are placed by the parser's own numbering; a number it skipped leaves no row.
-        if let done = table { blocks.append(.table(done.rows.filter { !$0.isEmpty })) }
+        // Rows are placed by the parser's own numbering; a number it skipped leaves no row. An empty cell has no
+        // text for the parser to give, so each row is filled to the table's width: the cells after it keep their columns.
+        if let done = table {
+            let rows = done.rows.filter { !$0.isEmpty }
+            let width = max(done.columns, rows.map(\.count).max() ?? 0)
+            blocks.append(.table(rows.map { $0 + Array(repeating: AttributedString(), count: width - $0.count) }))
+        }
         table = nil
     }
     // Runs of one block share its intent; a block ends where the intent changes.
@@ -51,6 +56,7 @@ public func markdownBlocks(_ text: String) -> [MarkdownBlock] {
         let kinds = intent?.components ?? []
         var level: Int?, language: String??, ordinal: Int?, item: Int?, ordered = false, quoted = false, depth = 0
         var cell: (table: Int, row: Int)?
+        var column: Int?, columns = 0
         var rule = false
         // From the innermost outwards. The first list met is the item's own.
         for component in kinds {
@@ -64,14 +70,17 @@ public func markdownBlocks(_ text: String) -> [MarkdownBlock] {
             case .thematicBreak: rule = true
             case .tableHeaderRow: cell = (cell?.table ?? 0, 0)
             case .tableRow(let row): cell = (cell?.table ?? 0, row + 1)
-            case .table: cell = (component.identity, cell?.row ?? 0)
+            case .tableCell(let found): column = found
+            case .table(let found): cell = (component.identity, cell?.row ?? 0); columns = found.count
             default: break
             }
         }
 
         if let cell {
-            if table?.id != cell.table { endTable(); table = (cell.table, []) }
+            if table?.id != cell.table { endTable(); table = (cell.table, columns, []) }
             while (table?.rows.count ?? 0) <= cell.row { table?.rows.append([]) }
+            // The cells before it that were empty: the parser gave nothing for them.
+            while (table?.rows[cell.row].count ?? 0) < column ?? 0 { table?.rows[cell.row].append(AttributedString()) }
             table?.rows[cell.row].append(piece)
             continue
         }
