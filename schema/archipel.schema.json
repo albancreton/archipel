@@ -474,6 +474,10 @@
           ],
           "format": "uint64",
           "minimum": 0
+        },
+        "withoutRaw": {
+          "description": "The catch-up's tool calls come without `rawInput` and `rawOutput`: what the harness's\ntools were given and returned, as the harness has it. Their `content` is what a call\nshows, and the raw fields can be most of a long session (a file or a picture a tool\nread). Live updates still carry them, and so do requests.",
+          "type": "boolean"
         }
       },
       "required": [

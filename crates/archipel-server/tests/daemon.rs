@@ -566,6 +566,67 @@ fn fixtures(name: &str, live: &App, late: &App, stale: &mut Vec<String>) {
     }
 }
 
+/// Whether an update in `value` carries a tool call's raw input or output.
+fn holds_raw(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => {
+            (map.contains_key("sessionUpdate")
+                && (map.contains_key("rawInput") || map.contains_key("rawOutput")))
+                || map.values().any(holds_raw)
+        }
+        Value::Array(items) => items.iter().any(holds_raw),
+        _ => false,
+    }
+}
+
+/// `value` without any `rawInput` or `rawOutput`.
+fn without_raw(mut value: Value) -> Value {
+    match &mut value {
+        Value::Object(map) => {
+            map.remove("rawInput");
+            map.remove("rawOutput");
+            for inner in map.values_mut() {
+                *inner = without_raw(inner.take());
+            }
+        }
+        Value::Array(items) => {
+            for inner in items {
+                *inner = without_raw(inner.take());
+            }
+        }
+        _ => {}
+    }
+    value
+}
+
+/// A long session is mostly what its tools read and returned, which an app that draws a call's
+/// content never reads: an app can ask for the catch-up without it.
+async fn a_catch_up_without_raw_leaves_out_what_the_tools_were_given_and_returned() {
+    let mut some_raw = false;
+    for (name, transcript) in all_transcripts() {
+        let server = Server::builder().agent(fake(&transcript)).start();
+        let session = session_of(&transcript);
+        let mut live = App::connect(&server).await;
+        Driver::default().play(&mut live, &transcript.frames).await;
+        some_raw |= live.log.iter().any(holds_raw);
+
+        let mut lean = App::connect(&server).await;
+        let params = json!({"sessionId": session, "withoutRaw": true});
+        lean.call(ext::METHOD_SESSION_ATTACH, params).await;
+        lean.until(|message| message["params"]["update"]["sessionUpdate"] == "replay_complete")
+            .await;
+        assert!(!lean.log.iter().any(holds_raw), "{name}: a raw field");
+        assert_eq!(lean.rendering(), vector(&name), "{name}: drawn the same");
+        assert_eq!(
+            without_raw(lean.state()),
+            without_raw(live.state()),
+            "{name}: nothing else is left out"
+        );
+        server.shutdown().await;
+    }
+    assert!(some_raw, "no recorded session has a raw field");
+}
+
 async fn an_app_that_lost_its_connection_catches_up_from_where_it_was() {
     for (name, transcript) in all_transcripts() {
         let server = Server::builder().agent(fake(&transcript)).start();
@@ -1617,6 +1678,7 @@ async fn a_session_open_in_another_process_is_not_acted_on_but_can_be_forked() {
 common::on_both_runtimes!(
     an_error_passes_through_as_that_error_in_both_directions,
     every_recorded_session_passes_through_unchanged_and_replays_the_same,
+    a_catch_up_without_raw_leaves_out_what_the_tools_were_given_and_returned,
     an_app_that_lost_its_connection_catches_up_from_where_it_was,
     an_unanswered_approval_waits_and_the_first_answer_wins,
     a_restarted_daemon_serves_sessions_from_its_log_and_wakes_them,

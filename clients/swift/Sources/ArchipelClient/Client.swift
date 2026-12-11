@@ -101,6 +101,11 @@ public final class ArchipelClient {
     private let open: @Sendable () async throws -> any Transport
     /// Seconds between attempts to reconnect. 0 disables reconnecting.
     public var retryAfter: TimeInterval = 1
+    /// Sessions are caught up without what their tools were given and returned (`rawInput`,
+    /// `rawOutput`), which can be most of a long session and which the kit never draws: a
+    /// call's `content` is what it shows. Set it before the first `session(_:)`. Live updates
+    /// still carry both.
+    @ObservationIgnored public var withoutRaw = false
     /// Called when a session starts to need the user: it asks something, or its turn ended.
     /// For a notification or a badge; showing one is the app's.
     @ObservationIgnored public var onAttention: ((SessionSummary, Attention) -> Void)?
@@ -472,6 +477,7 @@ public final class ArchipelSession: Identifiable {
         guard let client else { return }
         var params: JSON = ["sessionId": .string(id)]
         if mirror.seq > 0 { params.set("afterSeq", to: .number(Double(mirror.seq))) }
+        if client.withoutRaw { params.set("withoutRaw", to: true) }
         replayEnded = false
         let attached = try await client.call(Archipel.sessionAttach, params)
         openElsewhere = OpenElsewhere(attached["openElsewhere"])

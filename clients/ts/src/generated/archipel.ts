@@ -300,6 +300,13 @@ export interface AttachSessionRequest {
    * The last sequence number the client has applied. Absent to get the whole session.
    */
   afterSeq?: number | null;
+  /**
+   * The catch-up's tool calls come without `rawInput` and `rawOutput`: what the harness's
+   * tools were given and returned, as the harness has it. Their `content` is what a call
+   * shows, and the raw fields can be most of a long session (a file or a picture a tool
+   * read). Live updates still carry them, and so do requests.
+   */
+  withoutRaw?: boolean;
 }
 /**
  * This interface was referenced by `ArchipelExtensionsToACPV2Draft`'s JSON-Schema

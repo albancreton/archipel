@@ -167,7 +167,7 @@ impl Daemon {
         };
         // The history is read before anything is promised: an app told of a head it was not
         // sent the entries up to would skip them for good.
-        let replay = match self.replay(&root, after) {
+        let replay = match self.replay(&root, after, request.without_raw) {
             Ok(replay) => replay,
             Err(error) => return self.refuse_unstored(client, id, &error),
         };
@@ -203,9 +203,14 @@ impl Daemon {
     ///
     /// # Errors
     /// When the log cannot be read. Nothing is sent then.
-    fn replay(&self, root: &str, after: Option<u64>) -> Result<Vec<Value>, StoreError> {
+    fn replay(
+        &self,
+        root: &str,
+        after: Option<u64>,
+        without_raw: bool,
+    ) -> Result<Vec<Value>, StoreError> {
         let entries = self.store.after(root, after.unwrap_or(0))?;
-        Ok(self.replay_of(root, &entries, after))
+        Ok(self.replay_of(root, &entries, after, without_raw))
     }
 
     /// Whether an addon holds the answer to this request. How the request ends is then not
@@ -220,8 +225,15 @@ impl Daemon {
         })
     }
 
-    /// See [`Daemon::replay`]. `entries` are the log's entries after `after`.
-    fn replay_of(&self, root: &str, entries: &[LogEntry], after: Option<u64>) -> Vec<Value> {
+    /// See [`Daemon::replay`]. `entries` are the log's entries after `after`. With
+    /// `without_raw`, tool calls are sent without their `rawInput` and `rawOutput`.
+    fn replay_of(
+        &self,
+        root: &str,
+        entries: &[LogEntry],
+        after: Option<u64>,
+        without_raw: bool,
+    ) -> Vec<Value> {
         let from = after.unwrap_or(0);
         let Some(session) = self.sessions.get(root) else {
             return Vec::new();
@@ -232,6 +244,17 @@ impl Daemon {
         };
         let mut messages = Vec::new();
         for mut entry in condensed {
+            if without_raw
+                && let Record::Update { update } = &mut entry.record
+                && matches!(
+                    text(update, "/sessionUpdate"),
+                    Some("tool_call" | "tool_call_update")
+                )
+                && let Some(call) = update.as_object_mut()
+            {
+                call.remove("rawInput");
+                call.remove("rawOutput");
+            }
             if let Record::Request {
                 request_id,
                 method,
@@ -298,7 +321,7 @@ impl Daemon {
             }
         }
         let replay = if params.get("replayFrom").is_some() {
-            self.replay_of(&root, &entries, None)
+            self.replay_of(&root, &entries, None, false)
         } else {
             let head = self
                 .sessions
@@ -308,7 +331,7 @@ impl Daemon {
                 .map(|entry| wire::entry(&root, entry))
                 .into_iter()
                 .collect();
-            current.extend(self.replay_of(&root, &[], head));
+            current.extend(self.replay_of(&root, &[], head, false));
             current
         };
         if let Some(session) = self.sessions.get_mut(&root) {
