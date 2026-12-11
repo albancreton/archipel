@@ -126,24 +126,52 @@ public struct SessionTimeline: View {
         // Lazy: inside a scroll view only the rows on screen are built, so a long session
         // opens as quickly as a short one.
         let rows = state.timelineRows(drawn: Set(views.items.keys))
-        LazyVStack(alignment: .leading, spacing: theme.rowSpacing) {
-            ForEach(rows) { row in
-                switch row {
-                case .item(let ref):
-                    // A turn starts at the user's message: four times the rows' spacing above
-                    // and below it, except above the first row.
-                    let apart = ref.target == "userMessage" ? 3 * theme.rowSpacing : 0
-                    self.row(ref, inline: inline)
-                        .padding(.top, row.id == rows.first?.id ? 0 : apart).padding(.bottom, apart)
-                case .group(let refs):
-                    let calls = refs.filter { $0.target == "toolCall" }.compactMap { state.item($0) }
-                    if let group = views.group {
-                        group(calls, AnyView(ForEach(refs, id: \.self) { self.row($0, inline: inline) }))
-                    } else {
-                        ToolGroupView(calls: calls) {
-                            ForEach(refs, id: \.self) { self.row($0, inline: inline) }
-                        }
-                    }
+        // The rows of the end are not lazy. A lazy stack only guesses the height of the rows it has not built,
+        // and a scroll view that opens at its bottom (a chat) stands on that guess: when the guess moves it can
+        // be left showing a place where no row was built, empty until the user scrolls. With the end built for
+        // good, the bottom of the timeline is where its last rows really are.
+        let end = Self.end(of: rows)
+        VStack(alignment: .leading, spacing: theme.rowSpacing) {
+            if end > 0 {
+                LazyVStack(alignment: .leading, spacing: theme.rowSpacing) {
+                    ForEach(rows[..<end]) { row in self.view(row, first: rows.first?.id, inline: inline) }
+                }
+            }
+            ForEach(rows[end...]) { row in self.view(row, first: rows.first?.id, inline: inline) }
+        }
+    }
+
+    /// Where the rows that are always built start: at the user's message before the last one, and no fewer than
+    /// twelve rows nor more than sixty.
+    static func end(of rows: [TimelineRow]) -> Int {
+        var asked = 0
+        var start = max(0, rows.count - 12)
+        for index in rows.indices.reversed() {
+            if case .item(let ref) = rows[index], ref.target == "userMessage" {
+                asked += 1
+                if asked == 2 { start = min(start, index); break }
+            }
+        }
+        if asked < 2 { start = 0 }
+        return max(start, rows.count - 60, 0)
+    }
+
+    @ViewBuilder
+    private func view(_ row: TimelineRow, first: String?, inline: Set<String>) -> some View {
+        switch row {
+        case .item(let ref):
+            // A turn starts at the user's message: four times the rows' spacing above
+            // and below it, except above the first row.
+            let apart = ref.target == "userMessage" ? 3 * theme.rowSpacing : 0
+            self.row(ref, inline: inline)
+                .padding(.top, row.id == first ? 0 : apart).padding(.bottom, apart)
+        case .group(let refs):
+            let calls = refs.filter { $0.target == "toolCall" }.compactMap { state.item($0) }
+            if let group = views.group {
+                group(calls, AnyView(ForEach(refs, id: \.self) { self.row($0, inline: inline) }))
+            } else {
+                ToolGroupView(calls: calls) {
+                    ForEach(refs, id: \.self) { self.row($0, inline: inline) }
                 }
             }
         }

@@ -101,6 +101,24 @@ final class RenderTests: XCTestCase {
         XCTAssertEqual(try rows(conversation("claude-v2/command_output")).filter { $0.hasPrefix("[") }, ["[toolCall]"])
     }
 
+    func testTheEndOfATimelineIsBuiltForGoodFromTheMessageBeforeTheLast() {
+        func rows(_ kinds: [String]) -> [TimelineRow] {
+            kinds.enumerated().map { .item(ItemRef(target: $1, id: "\($0)")) }
+        }
+        let turn = ["userMessage"] + [String](repeating: "agentMessage", count: 19)
+        // One turn, or none: everything.
+        XCTAssertEqual(SessionTimeline.end(of: rows([])), 0)
+        XCTAssertEqual(SessionTimeline.end(of: rows(turn)), 0)
+        // Several: from the user's message before the last one.
+        XCTAssertEqual(SessionTimeline.end(of: rows(turn + turn + turn)), 20)
+        // Short turns: twelve rows at least.
+        let short = ["userMessage", "agentMessage"]
+        XCTAssertEqual(SessionTimeline.end(of: rows(short + short + short + short + short + short + short + short)), 4)
+        // Long ones: sixty at most.
+        let long = ["userMessage"] + [String](repeating: "agentMessage", count: 99)
+        XCTAssertEqual(SessionTimeline.end(of: rows(long + long + long)), 240)
+    }
+
     func testAnAppDrawsRowsOfItsOwnAndKnowsTheAnswerThatEndsATurn() throws {
         let done = try conversation("claude-v2/files")
         let state = try XCTUnwrap(done.root)
