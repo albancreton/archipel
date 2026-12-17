@@ -205,3 +205,71 @@ final class RemovedTests: XCTestCase {
         app.close()
     }
 }
+
+/// A daemon that cannot be reached: every connection ends before it says anything.
+final class Unreachable: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var opened: Int { lock.withLock { count } }
+
+    func open() -> any Transport {
+        lock.withLock { count += 1 }
+        return Dead()
+    }
+
+    final class Dead: Transport, @unchecked Sendable {
+        func send(_ message: JSON) async throws {}
+        func receive() async throws -> JSON { throw ConnectionClosed() }
+        func close() {}
+    }
+}
+
+/// A daemon that takes what it is sent and never answers.
+final class Silent: Transport, @unchecked Sendable {
+    private let (stream, feed) = AsyncStream<JSON>.makeStream()
+    func send(_ message: JSON) async throws {}
+    func receive() async throws -> JSON {
+        for await message in stream { return message }
+        throw ConnectionClosed()
+    }
+    func close() { feed.finish() }
+}
+
+@MainActor
+final class ClosedTests: XCTestCase {
+    /// An app that closes a client whose first connection failed, to try again with a new one,
+    /// used to get one more connection from the old client, which nothing ever ended.
+    func testAClosedClientOpensNoOtherConnection() async throws {
+        let daemon = Unreachable()
+        let app = ArchipelClient(name: "test") { daemon.open() }
+        app.retryAfter = 0.01
+        do {
+            try await app.connect()
+            XCTFail("connected to a daemon that is not there")
+        } catch {}
+        app.close()
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(daemon.opened, 1)
+        do {
+            try await app.connect()
+            XCTFail("a closed client connected")
+        } catch {}
+        XCTAssertEqual(daemon.opened, 1)
+    }
+
+    func testACallThatWaitsFailsWhenTheClientCloses() async throws {
+        let app = ArchipelClient(name: "test") { Silent() }
+        app.retryAfter = 0
+        let connecting = Task { try await app.connect() }
+        try await Task.sleep(nanoseconds: 50_000_000)
+        app.close()
+        let ended = expectation(description: "the call ended")
+        Task {
+            if case .success = await connecting.result { XCTFail("the call was answered") }
+            ended.fulfill()
+        }
+        // Not `connecting.result` here: a call left waiting would hold the test for good.
+        await fulfillment(of: [ended], timeout: 2)
+    }
+}
+

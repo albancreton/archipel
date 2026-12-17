@@ -128,7 +128,14 @@ public final class ArchipelClient {
 
     /// Connects and introduces the app to the daemon.
     public func connect() async throws {
+        // A closed client stays closed: no transport is opened for it, and one that was being
+        // opened when it closed is closed too, or nothing would ever end it.
+        guard !closed else { throw ConnectionClosed() }
         let transport = try await open()
+        guard !closed else {
+            transport.close()
+            throw ConnectionClosed()
+        }
         self.transport = transport
         Task { await self.readLoop(transport) }
         welcome = try await call("initialize", [
@@ -143,15 +150,15 @@ public final class ArchipelClient {
         while let message = try? await transport.receive() {
             receive(message)
         }
-        // The connection is gone.
-        guard !closed, self.transport.map({ ObjectIdentifier($0 as AnyObject) }) == ObjectIdentifier(transport as AnyObject) else { return }
-        connected = false
-        for continuation in waiting.values { continuation.resume(throwing: ConnectionClosed()) }
-        waiting.removeAll()
-        attaching.removeAll()
-        guard retryAfter > 0 else { return }
+        // The connection is gone. What waits for an answer on it fails, closed or not: a call
+        // left waiting keeps its task, the client and the transport for good.
+        guard self.transport.map({ ObjectIdentifier($0 as AnyObject) }) == ObjectIdentifier(transport as AnyObject) else { return }
+        dropWaiting()
+        guard !closed, retryAfter > 0 else { return }
         while !closed {
             try? await Task.sleep(nanoseconds: UInt64(retryAfter * 1_000_000_000))
+            // Closed while it waited: the app has given up on this client.
+            if closed { return }
             do {
                 try await connect()
                 // Every session continues from the last sequence number it applied. One the
@@ -364,6 +371,15 @@ public final class ArchipelClient {
     public func close() {
         closed = true
         transport?.close()
+        dropWaiting()
+    }
+
+    /// The connection is gone: every call that waits for an answer fails.
+    private func dropWaiting() {
+        connected = false
+        for continuation in waiting.values { continuation.resume(throwing: ConnectionClosed()) }
+        waiting.removeAll()
+        attaching.removeAll()
     }
 }
 
