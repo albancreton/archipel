@@ -113,6 +113,8 @@ public final class ArchipelClient {
     @ObservationIgnored private var states: [String: String] = [:]
 
     private var transport: (any Transport)?
+    private var generation = 0
+    @ObservationIgnored private var retrying = false
     private var nextId = 1
     private var waiting: [Int: CheckedContinuation<JSON, Error>] = [:]
     /// Attach calls under way: call id to session id. See `receive`.
@@ -128,39 +130,58 @@ public final class ArchipelClient {
 
     /// Connects and introduces the app to the daemon.
     public func connect() async throws {
+        guard !retrying else { throw ConnectionClosed() }
+        try await openConnection()
+    }
+
+    private func openConnection() async throws {
         // A closed client stays closed: no transport is opened for it, and one that was being
         // opened when it closed is closed too, or nothing would ever end it.
-        guard !closed else { throw ConnectionClosed() }
+        guard !closed, transport == nil else { throw ConnectionClosed() }
         let transport = try await open()
-        guard !closed else {
+        guard !closed, self.transport == nil else {
             transport.close()
             throw ConnectionClosed()
         }
         self.transport = transport
-        Task { await self.readLoop(transport) }
-        welcome = try await call("initialize", [
-            "protocolVersion": 2,
-            "info": ["name": .string(name), "version": "0.0.0"],
-            "capabilities": ["elicitation": ["form": [:], "url": [:]]],
-        ])
-        connected = true
+        let attempt = generation
+        Task { await self.readLoop(transport, attempt: attempt) }
+        do {
+            let result = try await call("initialize", [
+                "protocolVersion": 2,
+                "info": ["name": .string(name), "version": "0.0.0"],
+                "capabilities": ["elicitation": ["form": [:], "url": [:]]],
+            ])
+            guard generation == attempt else { throw ConnectionClosed() }
+            welcome = result
+            connected = true
+        } catch {
+            if generation == attempt { disconnect() }
+            throw error
+        }
     }
 
-    private func readLoop(_ transport: any Transport) async {
+    private func readLoop(_ transport: any Transport, attempt: Int) async {
         while let message = try? await transport.receive() {
+            guard generation == attempt else { return }
             receive(message)
         }
-        // The connection is gone. What waits for an answer on it fails, closed or not: a call
-        // left waiting keeps its task, the client and the transport for good.
-        guard self.transport.map({ ObjectIdentifier($0 as AnyObject) }) == ObjectIdentifier(transport as AnyObject) else { return }
-        dropWaiting()
-        guard !closed, retryAfter > 0 else { return }
-        while !closed {
+        guard generation == attempt else { return }
+        disconnect()
+        // A drop during initialize or catch-up already wakes the retry that opened this
+        // connection. Starting another one here leaves competing readers and their pipes.
+        guard !closed, !retrying, retryAfter > 0 else { return }
+        retrying = true
+        Task { await self.reconnect() }
+    }
+
+    private func reconnect() async {
+        defer { retrying = false }
+        while !closed, retryAfter > 0 {
             try? await Task.sleep(nanoseconds: UInt64(retryAfter * 1_000_000_000))
-            // Closed while it waited: the app has given up on this client.
-            if closed { return }
+            guard !closed, retryAfter > 0, transport == nil else { return }
             do {
-                try await connect()
+                try await openConnection()
                 // Every session continues from the last sequence number it applied. One the
                 // daemon no longer knows was deleted while the connection was down.
                 for session in Array(followed.values) {
@@ -170,9 +191,10 @@ public final class ArchipelClient {
                         removed(session.id)
                     }
                 }
-                return
+                if connected { return }
             } catch {
-                continue  // not back yet
+                // A failed attach may leave an otherwise live connection behind.
+                if transport != nil { disconnect() }
             }
         }
     }
@@ -370,16 +392,19 @@ public final class ArchipelClient {
 
     public func close() {
         closed = true
-        transport?.close()
-        dropWaiting()
+        disconnect()
     }
 
     /// The connection is gone: every call that waits for an answer fails.
-    private func dropWaiting() {
+    private func disconnect() {
+        generation += 1
+        transport?.close()
+        transport = nil
         connected = false
         for continuation in waiting.values { continuation.resume(throwing: ConnectionClosed()) }
         waiting.removeAll()
         attaching.removeAll()
+        for session in followed.values { session.wake() }
     }
 }
 
@@ -498,11 +523,12 @@ public final class ArchipelSession: Identifiable {
         let attached = try await client.call(Archipel.sessionAttach, params)
         openElsewhere = OpenElsewhere(attached["openElsewhere"])
         if attached["catchUp"]?.string == "replay" {
-            await until { self.replayEnded }
+            await until { self.replayEnded || !client.connected }
         } else {
             let head = attached["headSeq"]?.number.map(Int.init) ?? 0
-            await until { self.mirror.seq >= head }
+            await until { self.mirror.seq >= head || !client.connected }
         }
+        guard client.connected else { throw ConnectionClosed() }
     }
 
     func failed(_ error: RPCError) {
@@ -511,7 +537,7 @@ public final class ArchipelSession: Identifiable {
     }
 
     /// Lets the waits whose condition now holds go on.
-    private func wake() {
+    fileprivate func wake() {
         let ready = waiters.filter { $0.done() }
         waiters.removeAll { $0.done() }
         for waiter in ready { waiter.continuation.resume() }

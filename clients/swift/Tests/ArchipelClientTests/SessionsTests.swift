@@ -3,6 +3,7 @@ import XCTest
 
 /// A daemon stand-in that records the calls. The real daemon's side is tested in Rust.
 final class Recorder: Transport, @unchecked Sendable {
+    var stopDuringReplay = false
     private let lock = NSLock()
     private var calls: [JSON] = []
     private let (stream, feed) = AsyncStream<JSON>.makeStream()
@@ -16,6 +17,7 @@ final class Recorder: Transport, @unchecked Sendable {
         switch method {
         case "_archipel/session/attach":
             say(["id": id, "result": ["catchUp": "replay", "headSeq": 0]])
+            if stopDuringReplay { return }
             say(["method": "session/update", "params": ["sessionId": message.at("params.sessionId") ?? .null, "update": ["sessionUpdate": "replay_complete"]]])
         case "session/options":
             say(["id": id, "result": ["configOptions": [["id": "model"]]]])
@@ -273,3 +275,71 @@ final class ClosedTests: XCTestCase {
     }
 }
 
+
+/// After the first healthy connection, several attempts lose the connection during
+/// initialize. The next one waits for an answer, like ssh waiting on a network timeout.
+private final class Intermittent: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var opened: Int { lock.withLock { count } }
+    let first = Recorder()
+    let recovered = Recorder()
+    let stalled = Silent()
+    let partial = Recorder()
+
+    init() { partial.stopDuringReplay = true }
+
+    func open() -> any Transport {
+        let n = lock.withLock { count += 1; return count }
+        switch n {
+        case 1: return first
+        case 2...5: return Unreachable.Dead()
+        case 6: return stalled
+        case 7: return partial
+        default: return recovered
+        }
+    }
+}
+
+extension ClosedTests {
+    func testOnlyOneRetryWaitsForInitializeAfterRepeatedDisconnects() async throws {
+        let daemon = Intermittent()
+        let app = ArchipelClient(name: "test") { daemon.open() }
+        defer { app.close() }
+        app.retryAfter = 0.01
+        try await app.connect()
+        _ = try await app.session("s1")
+        daemon.first.close()
+        let deadline = Date().addingTimeInterval(2)
+        while daemon.opened < 6 && Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(daemon.opened, 6, "no second retry while initialize is waiting")
+        daemon.stalled.close()
+        while daemon.partial.sent.count < 2 && Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(daemon.opened, 7)
+        daemon.partial.close()
+        while daemon.recovered.sent.count < 2 && Date() < deadline { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertEqual(daemon.opened, 8)
+        XCTAssertEqual(daemon.recovered.sent.compactMap { $0["method"]?.string }, ["initialize", "_archipel/session/attach"])
+        XCTAssertTrue(app.connected)
+    }
+
+    #if os(macOS)
+    func testFinishedCommandsReleaseBothPipeEndsEvenIfStillRetained() async throws {
+        func descriptors() -> Int { (0..<1024).filter { fcntl($0, F_GETFD) != -1 }.count }
+        var retained: [CommandTransport] = []
+        let before = descriptors()
+        for _ in 0..<20 {
+            let transport = try CommandTransport(command: "/usr/bin/true")
+            retained.append(transport)
+            do {
+                _ = try await transport.receive()
+                XCTFail("unexpected reply")
+            } catch is ConnectionClosed {}
+            transport.close()
+        }
+        // Allow a few descriptors for Foundation's own process monitoring.
+        withExtendedLifetime(retained) { XCTAssertLessThan(descriptors(), before + 5) }
+    }
+    #endif
+}

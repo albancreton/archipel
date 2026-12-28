@@ -176,10 +176,14 @@ public final class CommandTransport: Transport, @unchecked Sendable {
         _ = fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1)
         let reader = output.fileHandleForReading
         let (chunks, arrived) = AsyncStream<Data>.makeStream()
+        try process.run()
         reader.readabilityHandler = { handle in
             let chunk = handle.availableData
             if chunk.isEmpty {
+                // Foundation can keep the finished Process and its pipes alive long
+                // after EOF. Release the descriptor on this last read.
                 handle.readabilityHandler = nil
+                try? handle.close()
                 arrived.finish()
             } else {
                 arrived.yield(chunk)
@@ -193,7 +197,6 @@ public final class CommandTransport: Transport, @unchecked Sendable {
                 if process.isRunning { process.terminate() }
                 try? writer.close()
             })
-        try process.run()
     }
 
     public func send(_ message: JSON) async throws { try await stream.send(message) }
