@@ -234,3 +234,37 @@ async fn a_deleted_session_leaves_nothing_for_a_session_that_gets_its_id() {
     );
     server.shutdown().await;
 }
+
+/// What an app does that sends a message and then waits for `idle`: by the time it is
+/// answered, the session has to read `running`. The adapter here answers first, as most do,
+/// and a short turn is over before the daemon has looked at anything else.
+#[tokio::test]
+async fn a_prompt_is_answered_between_the_turns_start_and_its_end() {
+    let (server, mut app, mut adapters) = daemon();
+    ask(&app, 1, "session/new", json!({"cwd": "/work"})).await;
+    let mut adapter = started(&mut adapters).await;
+    let new = next(&mut adapter).await;
+    answer(&adapter, &new, json!({"sessionId": "s1"})).await;
+    response(&mut app, 1).await;
+
+    for id in [2, 3] {
+        let prompt = json!({"sessionId": "s1", "prompt": [{"type": "text", "text": "go"}]});
+        ask(&app, id, "session/prompt", prompt).await;
+        let asked = next(&mut adapter).await;
+        answer(&adapter, &asked, json!({"messageId": "u"})).await;
+        update(&adapter, "s1", state("running")).await;
+        let idle = json!({"sessionUpdate": "state_update", "state": "idle",
+            "stopReason": "end_turn", "background": []});
+        update(&adapter, "s1", idle).await;
+
+        let (_, before) = response(&mut app, id).await;
+        let states: Vec<&Value> = before
+            .iter()
+            .map(|message| &message["params"]["update"]["state"])
+            .filter(|state| !state.is_null())
+            .collect();
+        assert_eq!(states, ["running"], "what came before the answer");
+        assert_eq!(next_state(&mut app).await["state"], "idle");
+    }
+    server.shutdown().await;
+}

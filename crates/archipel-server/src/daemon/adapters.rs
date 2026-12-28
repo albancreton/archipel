@@ -19,7 +19,7 @@ use archipel_core::store::{Mark, SessionRecord};
 use archipel_schema::ext;
 use archipel_transport::Link;
 use indexmap::IndexMap;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::{
     any::Any,
     collections::{BTreeSet, HashMap},
@@ -38,6 +38,10 @@ const MAX_WAITING: usize = 1024;
 /// why. A program's output closes a moment before the program is seen to have ended and
 /// its last words are read.
 const LAST_WORDS: Duration = Duration::from_secs(1);
+
+/// How long an adapter that has answered `initialize` has to say whether the user is signed
+/// in, before it counts as ready without having said.
+const AUTH_WAIT: Duration = Duration::from_secs(10);
 
 pub(super) struct Agent {
     pub(super) spec: AgentSpec,
@@ -71,11 +75,23 @@ pub(super) struct Adapter {
     early: Vec<Value>,
     /// The login state the adapter last reported, such as `authenticated`.
     pub(super) auth: Option<String>,
+    /// It was asked for that state after `initialize` and has not answered yet.
+    checking_auth: bool,
+}
+
+impl Adapter {
+    /// It can be used: it has answered `initialize`, and said whether it is signed in if it
+    /// is one that says.
+    pub(super) fn ready(&self) -> bool {
+        self.initialized.is_some() && !self.checking_auth
+    }
 }
 
 /// Why the daemon sent a request to an adapter, and what to do with the answer.
 pub(super) enum Call {
     Initialize,
+    /// The daemon asking an adapter whether the user is signed in, before it is used.
+    AuthStatus,
     /// An app's `session/new`.
     New {
         client: u64,
@@ -190,7 +206,7 @@ impl Daemon {
             return Started::No(why);
         }
         match &self.agents[agent_id].running {
-            Some(adapter) if adapter.initialized.is_some() => Started::Ready,
+            Some(adapter) if adapter.ready() => Started::Ready,
             Some(_) => Started::Starting,
             None => Started::No("the agent did not start".to_owned()),
         }
@@ -294,6 +310,7 @@ impl Daemon {
             listing: Vec::new(),
             early: Vec::new(),
             auth: None,
+            checking_auth: false,
         });
         // Like every request, `initialize` passes the addons.
         self.call(
@@ -303,6 +320,28 @@ impl Daemon {
             initialize_params(),
         );
         Ok(())
+    }
+
+    /// What waited for an adapter to be usable goes on. Does nothing for one that already
+    /// was, or whose answer to `initialize` is still to come.
+    pub(super) fn adapter_ready(&mut self, agent_id: &str) {
+        let Some(adapter) = self
+            .agents
+            .get_mut(agent_id)
+            .and_then(|agent| agent.running.as_mut())
+            .filter(|adapter| adapter.initialized.is_some())
+        else {
+            return;
+        };
+        adapter.checking_auth = false;
+        let listing = std::mem::take(&mut adapter.listing);
+        let waiting = std::mem::take(&mut adapter.waiting);
+        for job in listing {
+            self.ask_for_sessions(job, agent_id, None);
+        }
+        for (client, message) in waiting {
+            self.handle(client, message);
+        }
     }
 
     /// Sends a request to an adapter and remembers what to do with the answer.
@@ -344,6 +383,8 @@ impl Daemon {
             }
             Call::List { job, agent } => self.sessions_listed(job, &agent, &Value::Null),
             Call::Initialize => {}
+            // Not knowing is no reason to hold everything back.
+            Call::AuthStatus => self.adapter_ready(agent_id),
             Call::Addon { addon, id } => {
                 let outcome = addon::Outcome::Error {
                     code: wire::INTERNAL_ERROR,
@@ -446,6 +487,13 @@ impl Daemon {
                     return;
                 };
                 adapter.initialized = Some(result.clone());
+                // ACP: an adapter with this capability is asked with `auth/status`. It may
+                // also say by itself, but only some time after this, and until then it
+                // would look ready to somebody who is not signed in.
+                adapter.checking_auth = result
+                    .pointer("/capabilities/auth/status")
+                    .is_some_and(Value::is_object);
+                let asks = adapter.checking_auth;
                 tracing::info!(
                     agent = %agent_id,
                     generation,
@@ -453,14 +501,32 @@ impl Daemon {
                     version = text(result, "/info/version"),
                     "an agent's adapter answered `initialize` and is ready"
                 );
-                let listing = std::mem::take(&mut adapter.listing);
-                let waiting = std::mem::take(&mut adapter.waiting);
-                for job in listing {
-                    self.ask_for_sessions(job, agent_id, None);
+                if !asks {
+                    return self.adapter_ready(agent_id);
                 }
-                for (client, message) in waiting {
-                    self.handle(client, message);
+                let (events, agent) = (self.events.clone(), agent_id.to_owned());
+                let limit = self.start_timeout.min(AUTH_WAIT);
+                tokio::spawn(async move {
+                    tokio::select! {
+                        () = tokio::time::sleep(limit) => {}
+                        () = events.closed() => return,
+                    }
+                    let _ = events.send(Event::AuthOverdue { agent, generation }).await;
+                });
+                self.call(agent_id, Call::AuthStatus, "auth/status", json!({}));
+            }
+            Call::AuthStatus => {
+                let said = text(response, "/result/state").map(str::to_owned);
+                if let Some(adapter) = self
+                    .agents
+                    .get_mut(agent_id)
+                    .and_then(|agent| agent.running.as_mut())
+                    // `unknown` says nothing against what the adapter has said by itself.
+                    && let Some(state) = said.filter(|state| state != "unknown")
+                {
+                    adapter.auth = Some(state);
                 }
+                self.adapter_ready(agent_id);
             }
             Call::List { job, agent } => self.sessions_listed(job, &agent, response),
             Call::Fork {
@@ -982,9 +1048,7 @@ impl Daemon {
                         None if failed && missing => ext::AgentReadiness::NotInstalled,
                         None if failed => ext::AgentReadiness::Error,
                         None => ext::AgentReadiness::NotStarted,
-                        Some(adapter) if adapter.initialized.is_none() => {
-                            ext::AgentReadiness::Starting
-                        }
+                        Some(adapter) if !adapter.ready() => ext::AgentReadiness::Starting,
                         Some(adapter) if adapter.auth.as_deref() == Some("unauthenticated") => {
                             ext::AgentReadiness::NeedsLogin
                         }

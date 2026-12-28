@@ -121,6 +121,11 @@ pub(crate) enum Event {
         /// Why, when the launcher can say: how the program ended and its last words.
         why: Option<String>,
     },
+    /// An adapter has had its time to say whether the user is signed in.
+    AuthOverdue {
+        agent: String,
+        generation: u64,
+    },
     /// An adapter has had its time to answer `initialize`.
     StartOverdue {
         agent: String,
@@ -201,6 +206,9 @@ pub(crate) struct Daemon {
     replaying: Option<Replaying>,
     /// How deep the daemon is in what addons asked for. See [`Daemon::effect`].
     nesting: usize,
+    /// Held messages an addon wants released once the message at hand is done with: the
+    /// layer, the agent and the message's id.
+    after: Vec<(usize, String, u64)>,
     /// Sessions the harness has deleted while the daemon's copy could not be removed. A
     /// second `session/delete` only has the copy left to remove.
     undeleted: BTreeSet<String>,
@@ -298,6 +306,7 @@ impl Daemon {
             app_calls: HashMap::new(),
             replaying: None,
             nesting: 0,
+            after: Vec::new(),
             undeleted: BTreeSet::new(),
             aside: BTreeSet::new(),
             marks_unread: false,
@@ -322,6 +331,22 @@ impl Daemon {
                     self.clients.insert(client, entry);
                 }
                 Event::Tick => self.prune(),
+                Event::AuthOverdue { agent, generation } => {
+                    let checking = self
+                        .agents
+                        .get(&agent)
+                        .and_then(|agent| agent.running.as_ref())
+                        .is_some_and(|adapter| {
+                            adapter.generation == generation && !adapter.ready()
+                        });
+                    if checking {
+                        tracing::warn!(
+                            agent = %agent,
+                            "an agent's adapter did not say whether it is signed in"
+                        );
+                        self.adapter_ready(&agent);
+                    }
+                }
                 Event::StartOverdue { agent, generation } => {
                     let starting = self
                         .agents
@@ -360,6 +385,7 @@ impl Daemon {
                 Event::Installed { client, id, result } => self.installed(client, &id, result),
                 Event::Shutdown => return,
             }
+            self.release_the_waiting();
         }
     }
 }

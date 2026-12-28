@@ -22,6 +22,8 @@ use archipel_addon_api::Addon;
 #[must_use]
 pub fn all() -> Vec<Box<dyn Addon>> {
     vec![
+        // First, so that it is the last to see an update and an answer on their way out.
+        Box::new(acp::running_when_taken::RunningWhenTaken::default()),
         Box::new(acp::restore_settings::RestoreSettings),
         Box::new(pi::check_setting_values::CheckSettingValues),
         Box::new(pi::own_notices::OwnNotices::default()),

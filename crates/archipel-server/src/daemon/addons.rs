@@ -261,7 +261,9 @@ impl Daemon {
     /// Who made a request to an adapter.
     pub(super) fn source(&self, call: &Call) -> Source {
         match call {
-            Call::Initialize | Call::List { .. } | Call::Resume { .. } => Source::Daemon,
+            Call::Initialize | Call::AuthStatus | Call::List { .. } | Call::Resume { .. } => {
+                Source::Daemon
+            }
             Call::New { client, .. }
             | Call::Fork { client, .. }
             | Call::Delete { client, .. }
@@ -332,6 +334,7 @@ impl Daemon {
                 }
             }
             Effect::Release { .. }
+            | Effect::ReleaseAfter { .. }
             | Effect::ReleaseWith { .. }
             | Effect::Discard { .. }
             | Effect::Withdraw { .. } => {
@@ -497,11 +500,30 @@ impl Daemon {
                 };
                 self.release(index, id, how);
             }
+            addon::Effect::ReleaseAfter { id } => {
+                self.after.push((index, agent_id.to_owned(), id));
+            }
             addon::Effect::ReleaseWith { id, content } => {
                 self.release(index, id, Release::Pass(Some(content)));
             }
             addon::Effect::Discard { id } => self.release(index, id, Release::Discard),
             addon::Effect::Withdraw { id } => self.withdraw(index, id),
+        }
+    }
+
+    /// Lets go what addons held until the message at hand was done with. One that goes on
+    /// may have another released the same way.
+    pub(super) fn release_the_waiting(&mut self) {
+        let mut rounds = 0;
+        while !self.after.is_empty() && rounds < MAX_NESTED_EFFECTS {
+            for (index, agent_id, id) in std::mem::take(&mut self.after) {
+                let release = addon::Effect::Release {
+                    id,
+                    verdict: addon::Verdict::Pass,
+                };
+                self.effect(index, &agent_id, release);
+            }
+            rounds += 1;
         }
     }
 
@@ -668,7 +690,9 @@ fn effect_name(effect: &addon::Effect) -> &'static str {
         addon::Effect::AppCall { .. } => "app_call",
         addon::Effect::Tell { .. } => "tell",
         addon::Effect::Wake { .. } => "wake",
-        addon::Effect::Release { .. } | addon::Effect::ReleaseWith { .. } => "release",
+        addon::Effect::Release { .. }
+        | addon::Effect::ReleaseAfter { .. }
+        | addon::Effect::ReleaseWith { .. } => "release",
         addon::Effect::Discard { .. } => "discard",
         addon::Effect::Withdraw { .. } => "withdraw",
     }

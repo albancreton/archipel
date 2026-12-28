@@ -388,7 +388,7 @@ impl Daemon {
                     .agents
                     .get_mut(&agent)
                     .and_then(|agent| agent.running.as_mut())
-                    && adapter.initialized.is_none()
+                    && !adapter.ready()
                     && adapter
                         .waiting
                         .iter()

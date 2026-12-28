@@ -1075,6 +1075,15 @@ impl Translator {
                 let welcome = self.welcome();
                 self.send(result(&id, welcome));
             }
+            // v1 cannot be asked. What is known is whether a request was refused for it.
+            (Some("auth/status"), Some(id)) => {
+                let state = if self.logged_out {
+                    "unauthenticated"
+                } else {
+                    "unknown"
+                };
+                self.send(result(&id, json!({ "state": state })));
+            }
             (Some("session/new"), Some(id)) => {
                 let cwd = text(&params, "/cwd").unwrap_or_default().to_owned();
                 let mut params = params;

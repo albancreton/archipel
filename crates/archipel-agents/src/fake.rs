@@ -164,6 +164,8 @@ impl Fake {
     /// one of these that the recording cannot answer; the outer one says the daemon is gone.
     async fn aside(&mut self, got: &str, message: &Value) -> Option<Option<Value>> {
         Some(match got {
+            // A recording says nothing of the sign-in state, so neither does its replay.
+            "auth/status" => Some(json!({"state": "unknown"})),
             "session/list" => Some(json!({"sessions": self.recorded_session()})),
             // A copy of the recorded session under a new id, and another id the next time.
             "session/fork" => self.setup().map(|mut setup| {

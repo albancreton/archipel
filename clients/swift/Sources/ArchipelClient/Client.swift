@@ -458,7 +458,9 @@ public final class ArchipelSession: Identifiable {
     }
 
     /// Sends a message as content blocks: text, and pictures (`image`), linked files
-    /// (`resource_link`) or files with their content (`resource`).
+    /// (`resource_link`) or files with their content (`resource`). Returns when the agent has
+    /// taken it, not when it is done: by then `turnState` says that the turn runs, so waiting
+    /// for `idle` waits for its end.
     public func prompt(_ content: [JSON]) async throws {
         try await act("session/prompt", ["sessionId": .string(id), "prompt": .array(content)])
     }

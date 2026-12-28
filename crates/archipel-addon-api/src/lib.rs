@@ -532,6 +532,10 @@ pub enum Effect {
         id: u64,
         verdict: Verdict,
     },
+    /// [`Cx::release_after`].
+    ReleaseAfter {
+        id: u64,
+    },
     ReleaseWith {
         id: u64,
         content: Value,
@@ -710,6 +714,15 @@ impl<'a> Cx<'a> {
     /// request or notification, the body of an update, the result of a response or answer.
     pub fn release_with(&mut self, id: u64, content: Value) {
         self.effects.push(Effect::ReleaseWith { id, content });
+    }
+
+    /// Lets a held message go on as it is, once the daemon is done with the message it is
+    /// looking at. What a hook asks for otherwise happens before that message moves on, so
+    /// this is how a held message is made to follow it: an answer held by
+    /// [`Addon::response`] and released this way from [`Addon::update`] reaches its app
+    /// after that update.
+    pub fn release_after(&mut self, id: u64) {
+        self.effects.push(Effect::ReleaseAfter { id });
     }
 
     /// Ends the hold on a notification or an update by dropping it. A held request, response

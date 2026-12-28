@@ -469,7 +469,10 @@ export class Session {
     });
   }
 
-  /** Sends a message to the agent. Resolves when the agent has taken it, not when it is done. */
+  /**
+   * Sends a message to the agent. Resolves when the agent has taken it, not when it is done:
+   * by then `turnState` says that the turn runs, so waiting for `idle` waits for its end.
+   */
   async prompt(content: string | Json[]): Promise<void> {
     const prompt = typeof content === "string" ? [{ type: "text", text: content }] : content;
     await this.act("session/prompt", { sessionId: this.id, prompt });

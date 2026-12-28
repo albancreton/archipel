@@ -189,7 +189,7 @@ impl Daemon {
                 .get_mut(&agent)
                 .and_then(|agent| agent.running.as_mut());
             match adapter {
-                Some(adapter) if adapter.initialized.is_none() => adapter.listing.push(job),
+                Some(adapter) if !adapter.ready() => adapter.listing.push(job),
                 // Starting another agent ran addon code, which may have changed this one.
                 _ => self.ask_for_sessions(job, &agent, None),
             }

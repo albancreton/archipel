@@ -54,9 +54,12 @@ Every message carries a number (`id`) and who it is from (`from`: an app with it
 |---|---|---|---|
 | `cx.release(id, Pass)` | Goes on as it is | Goes on as it is | Goes on as it is |
 | `cx.release_with(id, content)` | Goes on with these params | Goes on with this result | Goes on with these params, or this update body |
+| `cx.release_after(id)` | As `release(id, Pass)`, once the daemon is done with the message at hand | The same | The same |
 | `cx.release(id, Answer / Refuse)` | Ends here with that outcome | Goes on with that outcome | Dropped |
 | `cx.release(id, Hold)` | Nothing: it stays held | Nothing | Nothing |
 | `cx.discard(id)` | Ends as an error, since somebody waits | Goes on as an error | Dropped |
+
+What a hook asks for happens before the message it is looking at moves on. `release_after` is for a message that has to follow that one: `acp.running-when-taken` holds the answer to a prompt and releases it this way from `update`, so that the app sees the turn run first.
 
 Nothing else waits behind a held message. A held approval is neither logged nor shown to apps until it goes on. A held update is logged when it is released, so after the ones that overtook it. While the user's answer is held, its request takes no other answer, and an app that attaches is shown it as a request without an end, since how it ends is not known yet.
 

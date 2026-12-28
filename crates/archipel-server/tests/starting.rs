@@ -298,6 +298,76 @@ async fn what_an_adapter_says_of_a_copy_before_it_answers_is_taken_in_with_the_a
     server.shutdown().await;
 }
 
+/// Starts the daemon's agent `demo` with an adapter that can be asked whether the user is
+/// signed in. Returns the adapter and that question, with a `session/new` of the app (id 1)
+/// waiting behind it.
+async fn asked_whether_signed_in(
+    app: &mut Link,
+    adapters: &mut mpsc::UnboundedReceiver<Link>,
+) -> (Link, Value) {
+    ask(app, 1, "session/new", json!({"cwd": "/work"})).await;
+    let mut adapter = launched(adapters).await;
+    let asked = next(&mut adapter).await;
+    let result = json!({"protocolVersion": 2, "capabilities": {"auth": {"status": {}}}});
+    answer(&adapter, &asked, result).await;
+    let status = next(&mut adapter).await;
+    assert_eq!(status["method"], "auth/status");
+    (adapter, status)
+}
+
+async fn readiness(app: &mut Link, id: u64) -> Value {
+    ask(app, id, ext::METHOD_AGENTS_LIST, json!({})).await;
+    let (listed, _) = response(app, id).await;
+    listed["result"]["agents"][0]["readiness"].clone()
+}
+
+async fn an_adapter_is_not_ready_before_it_has_said_whether_the_user_is_signed_in() {
+    for (said, ready) in [
+        (
+            json!({"result": {"state": "unauthenticated"}}),
+            "needs_login",
+        ),
+        (json!({"result": {"state": "authenticated"}}), "ready"),
+        (json!({"result": {"state": "unknown"}}), "ready"),
+        (
+            json!({"error": {"code": -32601, "message": "no such method"}}),
+            "ready",
+        ),
+    ] {
+        let (launcher, mut adapters) = mpsc::unbounded_channel();
+        let server = Server::builder()
+            .agent(agent("demo", None, launcher))
+            .start();
+        let (mut app, theirs) = Link::pair();
+        server.connect(theirs);
+        let (mut adapter, status) = asked_whether_signed_in(&mut app, &mut adapters).await;
+        assert_eq!(readiness(&mut app, 2).await, "starting");
+
+        let mut reply = said.clone();
+        reply["jsonrpc"] = json!("2.0");
+        reply["id"] = status["id"].clone();
+        adapter.tx.send(reply).await.unwrap();
+        // What waited goes on, whatever the answer: the adapter refuses it if it must.
+        assert_eq!(next(&mut adapter).await["method"], "session/new");
+        assert_eq!(readiness(&mut app, 3).await, ready, "{said}");
+        server.shutdown().await;
+    }
+}
+
+async fn an_adapter_that_does_not_say_whether_the_user_is_signed_in_is_used_anyway() {
+    let (launcher, mut adapters) = mpsc::unbounded_channel();
+    let server = Server::builder()
+        .agent(agent("demo", None, launcher))
+        .start_timeout(Duration::from_millis(100))
+        .start();
+    let (mut app, theirs) = Link::pair();
+    server.connect(theirs);
+    let (mut adapter, _) = asked_whether_signed_in(&mut app, &mut adapters).await;
+    assert_eq!(next(&mut adapter).await["method"], "session/new");
+    assert_eq!(readiness(&mut app, 2).await, "ready");
+    server.shutdown().await;
+}
+
 common::on_both_runtimes!(
     a_list_goes_on_without_an_agent_that_stops_before_it_has_answered,
     an_app_that_only_reads_starts_no_adapter,
@@ -305,4 +375,6 @@ common::on_both_runtimes!(
     what_an_app_that_left_asked_of_a_starting_adapter_makes_room_for_others,
     a_cancel_sent_while_a_session_is_being_woken_follows_the_prompt,
     what_an_adapter_says_of_a_copy_before_it_answers_is_taken_in_with_the_answer,
+    an_adapter_is_not_ready_before_it_has_said_whether_the_user_is_signed_in,
+    an_adapter_that_does_not_say_whether_the_user_is_signed_in_is_used_anyway,
 );
